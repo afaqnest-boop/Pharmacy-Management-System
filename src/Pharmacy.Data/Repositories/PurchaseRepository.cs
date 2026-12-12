@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Purchases;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
 
@@ -19,25 +20,25 @@ public sealed class PurchaseRepository
 
     public Purchase CreatePurchase(PurchaseCreateRequest request)
     {
-        if (request.Items.Count == 0)
-            throw new ArgumentException("يجب إضافة صنف واحد على الأقل لفاتورة المشتريات.");
         if (string.IsNullOrWhiteSpace(request.RecordedByUserId))
             throw new ArgumentException("المستخدم المسجل للفاتورة غير محدد.");
 
-        foreach (var item in request.Items)
-        {
-            if (string.IsNullOrWhiteSpace(item.MedicineId))
-                throw new ArgumentException("معرف الدواء مطلوب لكل صنف.");
-            if (item.Quantity <= 0)
-                throw new ArgumentException("كمية الشراء يجب أن تكون أكبر من صفر.");
-            if (item.UnitCostMinor < 0)
-                throw new ArgumentException("تكلفة الوحدة يجب أن تكون موجبة.");
-            if (string.IsNullOrWhiteSpace(item.ExpiryDate))
-                throw new ArgumentException("تاريخ الصلاحية مطلوب لكل صنف.");
-        }
+        PurchaseReceivingRules.ValidateItems(request.Items.Select(i =>
+            (i.MedicineId, i.Quantity, i.UnitCostMinor, i.UnitSalePriceMinor, i.ExpiryDate)).ToList());
+
+        var subtotal = request.Items.Sum(i => i.UnitCostMinor * (long)i.Quantity);
+        var totals = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, request.PaidAmountMinor);
 
         return _uow.Execute((conn, tx) =>
         {
+            // Idempotent replay: same ClientRequestId returns the original purchase without restocking.
+            if (!string.IsNullOrWhiteSpace(request.ClientRequestId))
+            {
+                var existing = TryGetByClientRequestId(conn, tx, request.ClientRequestId.Trim());
+                if (existing is not null)
+                    return existing;
+            }
+
             var now = UtcClock.NowIso();
             var purchaseDateUtc = request.PurchaseDateUtcOverride.HasValue
                 ? UtcClock.ToIso(request.PurchaseDateUtcOverride.Value)
@@ -57,7 +58,11 @@ public sealed class PurchaseRepository
                 SupplierId = string.IsNullOrWhiteSpace(request.SupplierId) ? null : request.SupplierId,
                 SupplierInvoiceRef = string.IsNullOrWhiteSpace(request.SupplierInvoiceRef) ? null : request.SupplierInvoiceRef.Trim(),
                 PurchaseDateUtc = purchaseDateUtc,
-                TotalCostMinor = request.Items.Sum(i => i.UnitCostMinor * i.Quantity),
+                TotalCostMinor = totals.NetTotalMinor,
+                DiscountMinor = totals.DiscountMinor,
+                PaidAmountMinor = totals.PaidAmountMinor,
+                PaymentStatus = totals.PaymentStatus,
+                ClientRequestId = string.IsNullOrWhiteSpace(request.ClientRequestId) ? null : request.ClientRequestId.Trim(),
                 Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
                 RecordedByUserId = request.RecordedByUserId,
                 CreatedAtUtc = now,
@@ -70,10 +75,12 @@ public sealed class PurchaseRepository
                 insPurchase.CommandText = """
                     INSERT INTO Purchases (
                         Id, PharmacyId, DeviceId, InvoiceNumber, SupplierId, SupplierInvoiceRef,
-                        PurchaseDateUtc, TotalCostMinor, Notes, RecordedByUserId, CreatedAtUtc
+                        PurchaseDateUtc, TotalCostMinor, DiscountMinor, PaidAmountMinor, PaymentStatus,
+                        ClientRequestId, Notes, RecordedByUserId, CreatedAtUtc
                     ) VALUES (
                         @Id, @PharmacyId, @DeviceId, @InvoiceNumber, @SupplierId, @SupplierInvoiceRef,
-                        @PurchaseDateUtc, @TotalCostMinor, @Notes, @RecordedByUserId, @Now
+                        @PurchaseDateUtc, @TotalCostMinor, @DiscountMinor, @PaidAmountMinor, @PaymentStatus,
+                        @ClientRequestId, @Notes, @RecordedByUserId, @Now
                     );
                     """;
                 insPurchase.Parameters.AddWithValue("@Id", purchase.Id);
@@ -84,6 +91,10 @@ public sealed class PurchaseRepository
                 insPurchase.Parameters.AddWithValue("@SupplierInvoiceRef", (object?)purchase.SupplierInvoiceRef ?? DBNull.Value);
                 insPurchase.Parameters.AddWithValue("@PurchaseDateUtc", purchase.PurchaseDateUtc);
                 insPurchase.Parameters.AddWithValue("@TotalCostMinor", purchase.TotalCostMinor);
+                insPurchase.Parameters.AddWithValue("@DiscountMinor", purchase.DiscountMinor);
+                insPurchase.Parameters.AddWithValue("@PaidAmountMinor", purchase.PaidAmountMinor);
+                insPurchase.Parameters.AddWithValue("@PaymentStatus", purchase.PaymentStatus);
+                insPurchase.Parameters.AddWithValue("@ClientRequestId", (object?)purchase.ClientRequestId ?? DBNull.Value);
                 insPurchase.Parameters.AddWithValue("@Notes", (object?)purchase.Notes ?? DBNull.Value);
                 insPurchase.Parameters.AddWithValue("@RecordedByUserId", purchase.RecordedByUserId);
                 insPurchase.Parameters.AddWithValue("@Now", now);
@@ -113,6 +124,7 @@ public sealed class PurchaseRepository
                     ExpiryDate = batch.ExpiryDate,
                     Quantity = reqItem.Quantity,
                     UnitCostMinor = reqItem.UnitCostMinor,
+                    UnitSalePriceMinor = reqItem.UnitSalePriceMinor,
                     LineTotalMinor = lineTotal
                 };
                 purchase.Items.Add(purchaseItem);
@@ -123,10 +135,10 @@ public sealed class PurchaseRepository
                     insItem.CommandText = """
                         INSERT INTO PurchaseItems (
                             Id, PurchaseId, MedicineId, BatchId, BatchNumber,
-                            ExpiryDate, Quantity, UnitCostMinor, LineTotalMinor
+                            ExpiryDate, Quantity, UnitCostMinor, UnitSalePriceMinor, LineTotalMinor
                         ) VALUES (
                             @Id, @PurchaseId, @MedicineId, @BatchId, @BatchNumber,
-                            @ExpiryDate, @Quantity, @UnitCostMinor, @LineTotalMinor
+                            @ExpiryDate, @Quantity, @UnitCostMinor, @UnitSalePriceMinor, @LineTotalMinor
                         );
                         """;
                     insItem.Parameters.AddWithValue("@Id", purchaseItem.Id);
@@ -137,23 +149,40 @@ public sealed class PurchaseRepository
                     insItem.Parameters.AddWithValue("@ExpiryDate", purchaseItem.ExpiryDate);
                     insItem.Parameters.AddWithValue("@Quantity", purchaseItem.Quantity);
                     insItem.Parameters.AddWithValue("@UnitCostMinor", purchaseItem.UnitCostMinor);
+                    insItem.Parameters.AddWithValue("@UnitSalePriceMinor", purchaseItem.UnitSalePriceMinor);
                     insItem.Parameters.AddWithValue("@LineTotalMinor", purchaseItem.LineTotalMinor);
                     insItem.ExecuteNonQuery();
                 }
 
-                // Keep Medicine default purchase price updated to latest cost
                 using (var updMed = conn.CreateCommand())
                 {
                     updMed.Transaction = tx;
-                    updMed.CommandText = """
-                        UPDATE Medicines
-                        SET DefaultPurchasePriceMinor = @Cost, UpdatedAtUtc = @Now, RowVersion = RowVersion + 1
-                        WHERE Id = @MedicineId;
-                        """;
+                    if (reqItem.UnitSalePriceMinor > 0)
+                    {
+                        updMed.CommandText = """
+                            UPDATE Medicines
+                            SET DefaultPurchasePriceMinor = @Cost,
+                                SalePriceMinor = @SalePrice,
+                                UpdatedAtUtc = @Now,
+                                RowVersion = RowVersion + 1
+                            WHERE Id = @MedicineId;
+                            """;
+                        updMed.Parameters.AddWithValue("@SalePrice", reqItem.UnitSalePriceMinor);
+                    }
+                    else
+                    {
+                        updMed.CommandText = """
+                            UPDATE Medicines
+                            SET DefaultPurchasePriceMinor = @Cost, UpdatedAtUtc = @Now, RowVersion = RowVersion + 1
+                            WHERE Id = @MedicineId;
+                            """;
+                    }
                     updMed.Parameters.AddWithValue("@Cost", reqItem.UnitCostMinor);
                     updMed.Parameters.AddWithValue("@Now", now);
                     updMed.Parameters.AddWithValue("@MedicineId", reqItem.MedicineId);
-                    updMed.ExecuteNonQuery();
+                    var updated = updMed.ExecuteNonQuery();
+                    if (updated != 1)
+                        throw new ArgumentException("أحد الأدوية المحددة غير موجود في المخزون.");
                 }
 
                 var movement = new StockMovement
@@ -198,12 +227,43 @@ public sealed class PurchaseRepository
                 insMov.ExecuteNonQuery();
             }
 
+            if (purchase.SupplierId is not null && totals.RemainingMinor > 0)
+            {
+                AdjustSupplierBalance(conn, tx, purchase.SupplierId, totals.RemainingMinor, now);
+            }
+
+            PurchasePayment? initialPayment = null;
+            if (purchase.SupplierId is not null && totals.PaidAmountMinor > 0)
+            {
+                var method = string.IsNullOrWhiteSpace(request.PaymentMethod)
+                    ? PaymentMethods.Cash
+                    : request.PaymentMethod.Trim();
+                initialPayment = InsertPaymentWithAllocations(
+                    conn, tx,
+                    purchase.SupplierId,
+                    totals.PaidAmountMinor,
+                    method,
+                    purchaseDateUtc,
+                    request.RecordedByUserId,
+                    notes: $"دفعة أولية عند الاستلام — فاتورة {invoiceNumber}",
+                    clientRequestId: PurchasePaymentRules.InitialPaymentClientRequestId(purchase.Id),
+                    allocations: [(purchase.Id, totals.PaidAmountMinor)],
+                    now);
+            }
+
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Purchase, purchase.Id, SyncOperations.Append, new
             {
                 Purchase = purchase,
                 Batches = touchedBatches,
-                StockMovements = movements
+                StockMovements = movements,
+                InitialPayment = initialPayment
             });
+
+            if (initialPayment is not null)
+            {
+                SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.PurchasePayment, initialPayment.Id,
+                    SyncOperations.Append, initialPayment);
+            }
 
             return purchase;
         });
@@ -216,8 +276,8 @@ public sealed class PurchaseRepository
         cmd.CommandText = """
             SELECT p.Id, p.PharmacyId, p.DeviceId, p.InvoiceNumber, p.SupplierId,
                    COALESCE(s.Name, 'مورد غير محدد'), p.SupplierInvoiceRef,
-                   p.PurchaseDateUtc, p.TotalCostMinor, p.Notes, p.RecordedByUserId,
-                   u.FullName, p.CreatedAtUtc
+                   p.PurchaseDateUtc, p.TotalCostMinor, p.DiscountMinor, p.PaidAmountMinor,
+                   p.PaymentStatus, p.Notes, p.RecordedByUserId, u.FullName, p.CreatedAtUtc
             FROM Purchases p
             LEFT JOIN Suppliers s ON s.Id = p.SupplierId
             INNER JOIN Users u ON u.Id = p.RecordedByUserId
@@ -241,13 +301,512 @@ public sealed class PurchaseRepository
                 SupplierInvoiceRef = r.IsDBNull(6) ? null : r.GetString(6),
                 PurchaseDateUtc = r.GetString(7),
                 TotalCostMinor = r.GetInt64(8),
-                Notes = r.IsDBNull(9) ? null : r.GetString(9),
-                RecordedByUserId = r.GetString(10),
-                RecordedByFullName = r.GetString(11),
-                CreatedAtUtc = r.GetString(12)
+                DiscountMinor = r.GetInt64(9),
+                PaidAmountMinor = r.GetInt64(10),
+                PaymentStatus = r.GetString(11),
+                Notes = r.IsDBNull(12) ? null : r.GetString(12),
+                RecordedByUserId = r.GetString(13),
+                RecordedByFullName = r.GetString(14),
+                CreatedAtUtc = r.GetString(15)
             });
         }
         return list;
+    }
+
+    public Purchase? GetById(string purchaseId)
+    {
+        using var conn = _factory.OpenConnection();
+        using var tx = conn.BeginTransaction();
+        var purchase = TryLoadPurchaseHeader(conn, tx, purchaseId);
+        if (purchase is null) return null;
+        purchase.Items = LoadItems(conn, tx, purchase.Id);
+        tx.Commit();
+        return purchase;
+    }
+
+    public List<Purchase> GetPurchasesForSupplier(string supplierId, bool outstandingOnly = false)
+    {
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            SELECT p.Id, p.PharmacyId, p.DeviceId, p.InvoiceNumber, p.SupplierId,
+                   COALESCE(s.Name, 'مورد غير محدد'), p.SupplierInvoiceRef,
+                   p.PurchaseDateUtc, p.TotalCostMinor, p.DiscountMinor, p.PaidAmountMinor,
+                   p.PaymentStatus, p.Notes, p.RecordedByUserId, u.FullName, p.CreatedAtUtc
+            FROM Purchases p
+            LEFT JOIN Suppliers s ON s.Id = p.SupplierId
+            INNER JOIN Users u ON u.Id = p.RecordedByUserId
+            WHERE p.SupplierId = @SupplierId
+              {(outstandingOnly ? "AND p.PaymentStatus IN ('Unpaid', 'Partial')" : "")}
+            ORDER BY p.PurchaseDateUtc DESC;
+            """;
+        cmd.Parameters.AddWithValue("@SupplierId", supplierId);
+        var list = new List<Purchase>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new Purchase
+            {
+                Id = r.GetString(0),
+                PharmacyId = r.GetString(1),
+                DeviceId = r.GetString(2),
+                InvoiceNumber = r.GetString(3),
+                SupplierId = r.IsDBNull(4) ? null : r.GetString(4),
+                SupplierName = r.GetString(5),
+                SupplierInvoiceRef = r.IsDBNull(6) ? null : r.GetString(6),
+                PurchaseDateUtc = r.GetString(7),
+                TotalCostMinor = r.GetInt64(8),
+                DiscountMinor = r.GetInt64(9),
+                PaidAmountMinor = r.GetInt64(10),
+                PaymentStatus = r.GetString(11),
+                Notes = r.IsDBNull(12) ? null : r.GetString(12),
+                RecordedByUserId = r.GetString(13),
+                RecordedByFullName = r.GetString(14),
+                CreatedAtUtc = r.GetString(15)
+            });
+        }
+        return list;
+    }
+
+    public List<PurchasePayment> GetPaymentsForSupplier(string supplierId)
+    {
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT p.Id, p.SupplierId, s.Name, p.AmountMinor, p.PaymentMethod, p.PaidAtUtc,
+                   p.RecordedByUserId, u.FullName, p.Notes, p.ClientRequestId, p.CreatedAtUtc
+            FROM PurchasePayments p
+            LEFT JOIN Suppliers s ON s.Id = p.SupplierId
+            INNER JOIN Users u ON u.Id = p.RecordedByUserId
+            WHERE p.SupplierId = @SupplierId
+            ORDER BY p.PaidAtUtc DESC;
+            """;
+        cmd.Parameters.AddWithValue("@SupplierId", supplierId);
+        var list = new List<PurchasePayment>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new PurchasePayment
+            {
+                Id = r.GetString(0),
+                SupplierId = r.IsDBNull(1) ? null : r.GetString(1),
+                SupplierName = r.IsDBNull(2) ? null : r.GetString(2),
+                AmountMinor = r.GetInt64(3),
+                PaymentMethod = r.GetString(4),
+                PaidAtUtc = r.GetString(5),
+                RecordedByUserId = r.GetString(6),
+                RecordedByFullName = r.GetString(7),
+                Notes = r.IsDBNull(8) ? null : r.GetString(8),
+                ClientRequestId = r.IsDBNull(9) ? null : r.GetString(9),
+                CreatedAtUtc = r.GetString(10)
+            });
+        }
+
+        foreach (var payment in list)
+            payment.Allocations = LoadPaymentAllocations(conn, payment.Id);
+
+        return list;
+    }
+
+    public SupplierAccount GetSupplierAccount(string supplierId)
+    {
+        using var conn = _factory.OpenConnection();
+        using var custCmd = conn.CreateCommand();
+        custCmd.CommandText = """
+            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc
+            FROM Suppliers WHERE Id = @Id LIMIT 1;
+            """;
+        custCmd.Parameters.AddWithValue("@Id", supplierId);
+        using var cr = custCmd.ExecuteReader();
+        if (!cr.Read())
+            throw new InvalidOperationException("المورد غير موجود.");
+
+        var supplier = new Supplier
+        {
+            Id = cr.GetString(0),
+            Name = cr.GetString(1),
+            Phone = cr.IsDBNull(2) ? null : cr.GetString(2),
+            Address = cr.IsDBNull(3) ? null : cr.GetString(3),
+            Notes = cr.IsDBNull(4) ? null : cr.GetString(4),
+            BalanceMinor = cr.GetInt64(5),
+            RowVersion = cr.GetInt64(6),
+            CreatedAtUtc = cr.GetString(7),
+            UpdatedAtUtc = cr.GetString(8),
+            DeletedAtUtc = cr.IsDBNull(9) ? null : cr.GetString(9)
+        };
+        cr.Close();
+
+        var purchases = GetPurchasesForSupplier(supplierId);
+        supplier.TotalPurchasesMinor = purchases.Sum(p => p.TotalCostMinor);
+        supplier.TotalPaidMinor = purchases.Sum(p => p.PaidAmountMinor);
+        supplier.PurchasesCount = purchases.Count;
+
+        return new SupplierAccount
+        {
+            Supplier = supplier,
+            Purchases = purchases,
+            OutstandingPurchases = purchases.Where(p => p.RemainingMinor > 0).ToList(),
+            Payments = GetPaymentsForSupplier(supplierId)
+        };
+    }
+
+    public PurchasePayment RecordSupplierPayment(SupplierPaymentRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.SupplierId))
+            throw new ArgumentException("المورد مطلوب لتسجيل الدفعة.");
+        if (string.IsNullOrWhiteSpace(request.RecordedByUserId))
+            throw new ArgumentException("المستخدم غير محدد.");
+
+        PurchasePaymentRules.ValidateAllocations(
+            request.AmountMinor,
+            request.Allocations.Select(a => (a.PurchaseId, a.AmountMinor)).ToList());
+
+        return _uow.Execute((conn, tx) =>
+        {
+            var clientRequestId = string.IsNullOrWhiteSpace(request.ClientRequestId)
+                ? null
+                : request.ClientRequestId.Trim();
+            if (clientRequestId is not null)
+            {
+                var existingId = FindPaymentIdByClientRequest(conn, tx, clientRequestId);
+                if (existingId is not null)
+                    return LoadPaymentInTx(conn, tx, existingId)!;
+            }
+
+            using (var check = conn.CreateCommand())
+            {
+                check.Transaction = tx;
+                check.CommandText = "SELECT 1 FROM Suppliers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
+                check.Parameters.AddWithValue("@Id", request.SupplierId);
+                if (check.ExecuteScalar() is null)
+                    throw new InvalidOperationException("المورد غير موجود.");
+            }
+
+            var now = UtcClock.NowIso();
+            foreach (var alloc in request.Allocations)
+            {
+                using var purchaseCmd = conn.CreateCommand();
+                purchaseCmd.Transaction = tx;
+                purchaseCmd.CommandText = """
+                    SELECT TotalCostMinor, PaidAmountMinor, SupplierId, PaymentStatus
+                    FROM Purchases WHERE Id = @Id;
+                    """;
+                purchaseCmd.Parameters.AddWithValue("@Id", alloc.PurchaseId);
+                using var r = purchaseCmd.ExecuteReader();
+                if (!r.Read())
+                    throw new InvalidOperationException("فاتورة المشتريات غير موجودة.");
+                var purchaseSupplierId = r.IsDBNull(2) ? null : r.GetString(2);
+                if (!string.Equals(purchaseSupplierId, request.SupplierId, StringComparison.Ordinal))
+                    throw new InvalidOperationException("الفاتورة لا تخص هذا المورد.");
+                var remaining = r.GetInt64(0) - r.GetInt64(1);
+                PurchasePaymentRules.ValidateSubsequentPayment(alloc.AmountMinor, remaining);
+            }
+
+            var payment = InsertPaymentWithAllocations(
+                conn, tx,
+                request.SupplierId,
+                request.AmountMinor,
+                string.IsNullOrWhiteSpace(request.PaymentMethod) ? PaymentMethods.Cash : request.PaymentMethod,
+                now,
+                request.RecordedByUserId,
+                request.Notes,
+                clientRequestId,
+                request.Allocations.Select(a => (a.PurchaseId, a.AmountMinor)).ToList(),
+                now);
+
+            foreach (var alloc in request.Allocations)
+            {
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = """
+                    UPDATE Purchases
+                    SET PaidAmountMinor = PaidAmountMinor + @Amount,
+                        PaymentStatus = CASE
+                            WHEN PaidAmountMinor + @Amount >= TotalCostMinor THEN 'Paid'
+                            WHEN PaidAmountMinor + @Amount <= 0 THEN 'Unpaid'
+                            ELSE 'Partial'
+                        END
+                    WHERE Id = @PurchaseId;
+                    """;
+                upd.Parameters.AddWithValue("@Amount", alloc.AmountMinor);
+                upd.Parameters.AddWithValue("@PurchaseId", alloc.PurchaseId);
+                upd.ExecuteNonQuery();
+            }
+
+            AdjustSupplierBalance(conn, tx, request.SupplierId, -request.AmountMinor, now);
+
+            SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.PurchasePayment, payment.Id,
+                SyncOperations.Append, payment);
+            return payment;
+        });
+    }
+
+    private static string? FindPaymentIdByClientRequest(SqliteConnection conn, SqliteTransaction tx, string clientRequestId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT Id FROM PurchasePayments WHERE ClientRequestId = @Id LIMIT 1;";
+        cmd.Parameters.AddWithValue("@Id", clientRequestId);
+        return cmd.ExecuteScalar()?.ToString();
+    }
+
+    private static PurchasePayment? LoadPaymentInTx(SqliteConnection conn, SqliteTransaction tx, string paymentId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT p.Id, p.SupplierId, s.Name, p.AmountMinor, p.PaymentMethod, p.PaidAtUtc,
+                   p.RecordedByUserId, u.FullName, p.Notes, p.ClientRequestId, p.CreatedAtUtc
+            FROM PurchasePayments p
+            LEFT JOIN Suppliers s ON s.Id = p.SupplierId
+            INNER JOIN Users u ON u.Id = p.RecordedByUserId
+            WHERE p.Id = @Id;
+            """;
+        cmd.Parameters.AddWithValue("@Id", paymentId);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        var payment = new PurchasePayment
+        {
+            Id = r.GetString(0),
+            SupplierId = r.IsDBNull(1) ? null : r.GetString(1),
+            SupplierName = r.IsDBNull(2) ? null : r.GetString(2),
+            AmountMinor = r.GetInt64(3),
+            PaymentMethod = r.GetString(4),
+            PaidAtUtc = r.GetString(5),
+            RecordedByUserId = r.GetString(6),
+            RecordedByFullName = r.GetString(7),
+            Notes = r.IsDBNull(8) ? null : r.GetString(8),
+            ClientRequestId = r.IsDBNull(9) ? null : r.GetString(9),
+            CreatedAtUtc = r.GetString(10)
+        };
+        r.Close();
+        payment.Allocations = LoadPaymentAllocations(conn, payment.Id, tx);
+        return payment;
+    }
+
+    private static List<PurchasePaymentAllocation> LoadPaymentAllocations(
+        SqliteConnection conn, string paymentId, SqliteTransaction? tx = null)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT a.Id, a.PaymentId, a.PurchaseId, p.InvoiceNumber, a.AmountMinor
+            FROM PurchasePaymentAllocations a
+            INNER JOIN Purchases p ON p.Id = a.PurchaseId
+            WHERE a.PaymentId = @PaymentId;
+            """;
+        cmd.Parameters.AddWithValue("@PaymentId", paymentId);
+        var list = new List<PurchasePaymentAllocation>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new PurchasePaymentAllocation
+            {
+                Id = r.GetString(0),
+                PaymentId = r.GetString(1),
+                PurchaseId = r.GetString(2),
+                PurchaseInvoiceNumber = r.GetString(3),
+                AmountMinor = r.GetInt64(4)
+            });
+        }
+        return list;
+    }
+
+    private static PurchasePayment InsertPaymentWithAllocations(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string? supplierId,
+        long amountMinor,
+        string paymentMethod,
+        string paidAtUtc,
+        string recordedByUserId,
+        string? notes,
+        string? clientRequestId,
+        IReadOnlyList<(string PurchaseId, long AmountMinor)> allocations,
+        string now)
+    {
+        var paymentId = Guid.NewGuid().ToString("D");
+        using (var ins = conn.CreateCommand())
+        {
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO PurchasePayments (
+                    Id, SupplierId, AmountMinor, PaymentMethod, PaidAtUtc,
+                    RecordedByUserId, Notes, ClientRequestId, CreatedAtUtc
+                ) VALUES (
+                    @Id, @SupplierId, @Amount, @Method, @PaidAt,
+                    @UserId, @Notes, @ClientRequestId, @Now
+                );
+                """;
+            ins.Parameters.AddWithValue("@Id", paymentId);
+            ins.Parameters.AddWithValue("@SupplierId", (object?)supplierId ?? DBNull.Value);
+            ins.Parameters.AddWithValue("@Amount", amountMinor);
+            ins.Parameters.AddWithValue("@Method", paymentMethod);
+            ins.Parameters.AddWithValue("@PaidAt", paidAtUtc);
+            ins.Parameters.AddWithValue("@UserId", recordedByUserId);
+            ins.Parameters.AddWithValue("@Notes", (object?)notes?.Trim() ?? DBNull.Value);
+            ins.Parameters.AddWithValue("@ClientRequestId", (object?)clientRequestId ?? DBNull.Value);
+            ins.Parameters.AddWithValue("@Now", now);
+            ins.ExecuteNonQuery();
+        }
+
+        var allocEntities = new List<PurchasePaymentAllocation>();
+        foreach (var (purchaseId, amount) in allocations)
+        {
+            var allocId = Guid.NewGuid().ToString("D");
+            using var insA = conn.CreateCommand();
+            insA.Transaction = tx;
+            insA.CommandText = """
+                INSERT INTO PurchasePaymentAllocations (Id, PaymentId, PurchaseId, AmountMinor)
+                VALUES (@Id, @PaymentId, @PurchaseId, @Amount);
+                """;
+            insA.Parameters.AddWithValue("@Id", allocId);
+            insA.Parameters.AddWithValue("@PaymentId", paymentId);
+            insA.Parameters.AddWithValue("@PurchaseId", purchaseId);
+            insA.Parameters.AddWithValue("@Amount", amount);
+            insA.ExecuteNonQuery();
+            allocEntities.Add(new PurchasePaymentAllocation
+            {
+                Id = allocId,
+                PaymentId = paymentId,
+                PurchaseId = purchaseId,
+                AmountMinor = amount
+            });
+        }
+
+        string? userName = null;
+        using (var uCmd = conn.CreateCommand())
+        {
+            uCmd.Transaction = tx;
+            uCmd.CommandText = "SELECT FullName FROM Users WHERE Id = @Id;";
+            uCmd.Parameters.AddWithValue("@Id", recordedByUserId);
+            userName = uCmd.ExecuteScalar()?.ToString();
+        }
+
+        return new PurchasePayment
+        {
+            Id = paymentId,
+            SupplierId = supplierId,
+            AmountMinor = amountMinor,
+            PaymentMethod = paymentMethod,
+            PaidAtUtc = paidAtUtc,
+            RecordedByUserId = recordedByUserId,
+            RecordedByFullName = userName,
+            Notes = notes,
+            ClientRequestId = clientRequestId,
+            CreatedAtUtc = now,
+            Allocations = allocEntities
+        };
+    }
+
+    private static void AdjustSupplierBalance(
+        SqliteConnection conn, SqliteTransaction tx, string supplierId, long deltaMinor, string now)
+    {
+        using var upd = conn.CreateCommand();
+        upd.Transaction = tx;
+        upd.CommandText = """
+            UPDATE Suppliers
+            SET BalanceMinor = BalanceMinor + @Delta,
+                UpdatedAtUtc = @Now,
+                RowVersion = RowVersion + 1
+            WHERE Id = @SupplierId AND DeletedAtUtc IS NULL;
+            """;
+        upd.Parameters.AddWithValue("@Delta", deltaMinor);
+        upd.Parameters.AddWithValue("@Now", now);
+        upd.Parameters.AddWithValue("@SupplierId", supplierId);
+        if (upd.ExecuteNonQuery() != 1)
+            throw new ArgumentException("المورد المحدد غير موجود أو محذوف.");
+
+        using var clamp = conn.CreateCommand();
+        clamp.Transaction = tx;
+        clamp.CommandText = "UPDATE Suppliers SET BalanceMinor = 0 WHERE Id = @Id AND BalanceMinor < 0;";
+        clamp.Parameters.AddWithValue("@Id", supplierId);
+        clamp.ExecuteNonQuery();
+    }
+
+    private static Purchase? TryGetByClientRequestId(SqliteConnection conn, SqliteTransaction tx, string clientRequestId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT Id FROM Purchases WHERE ClientRequestId = @ClientRequestId LIMIT 1;";
+        cmd.Parameters.AddWithValue("@ClientRequestId", clientRequestId);
+        var idObj = cmd.ExecuteScalar();
+        if (idObj is null or DBNull) return null;
+        var purchase = TryLoadPurchaseHeader(conn, tx, Convert.ToString(idObj)!);
+        if (purchase is null) return null;
+        purchase.Items = LoadItems(conn, tx, purchase.Id);
+        return purchase;
+    }
+
+    private static Purchase? TryLoadPurchaseHeader(SqliteConnection conn, SqliteTransaction tx, string purchaseId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT p.Id, p.PharmacyId, p.DeviceId, p.InvoiceNumber, p.SupplierId,
+                   COALESCE(s.Name, 'مورد غير محدد'), p.SupplierInvoiceRef,
+                   p.PurchaseDateUtc, p.TotalCostMinor, p.DiscountMinor, p.PaidAmountMinor,
+                   p.PaymentStatus, p.ClientRequestId, p.Notes, p.RecordedByUserId, p.CreatedAtUtc
+            FROM Purchases p
+            LEFT JOIN Suppliers s ON s.Id = p.SupplierId
+            WHERE p.Id = @Id
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("@Id", purchaseId);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new Purchase
+        {
+            Id = r.GetString(0),
+            PharmacyId = r.GetString(1),
+            DeviceId = r.GetString(2),
+            InvoiceNumber = r.GetString(3),
+            SupplierId = r.IsDBNull(4) ? null : r.GetString(4),
+            SupplierName = r.GetString(5),
+            SupplierInvoiceRef = r.IsDBNull(6) ? null : r.GetString(6),
+            PurchaseDateUtc = r.GetString(7),
+            TotalCostMinor = r.GetInt64(8),
+            DiscountMinor = r.GetInt64(9),
+            PaidAmountMinor = r.GetInt64(10),
+            PaymentStatus = r.GetString(11),
+            ClientRequestId = r.IsDBNull(12) ? null : r.GetString(12),
+            Notes = r.IsDBNull(13) ? null : r.GetString(13),
+            RecordedByUserId = r.GetString(14),
+            CreatedAtUtc = r.GetString(15)
+        };
+    }
+
+    private static List<PurchaseItem> LoadItems(SqliteConnection conn, SqliteTransaction tx, string purchaseId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT Id, PurchaseId, MedicineId, BatchId, BatchNumber, ExpiryDate,
+                   Quantity, UnitCostMinor, UnitSalePriceMinor, LineTotalMinor
+            FROM PurchaseItems
+            WHERE PurchaseId = @PurchaseId
+            ORDER BY rowid ASC;
+            """;
+        cmd.Parameters.AddWithValue("@PurchaseId", purchaseId);
+        var items = new List<PurchaseItem>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            items.Add(new PurchaseItem
+            {
+                Id = r.GetString(0),
+                PurchaseId = r.GetString(1),
+                MedicineId = r.GetString(2),
+                BatchId = r.GetString(3),
+                BatchNumber = r.GetString(4),
+                ExpiryDate = r.GetString(5),
+                Quantity = r.GetInt32(6),
+                UnitCostMinor = r.GetInt64(7),
+                UnitSalePriceMinor = r.GetInt64(8),
+                LineTotalMinor = r.GetInt64(9)
+            });
+        }
+        return items;
     }
 
     private static MedicineBatch UpsertBatch(

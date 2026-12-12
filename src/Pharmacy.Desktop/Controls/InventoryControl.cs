@@ -2,6 +2,7 @@ using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -115,6 +116,8 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         _gridMedicines.Columns.Add("Barcode", "الباركود");
         _gridMedicines.Columns.Add("ArabicName", "الاسم التجاري (عربي)");
         _gridMedicines.Columns.Add("ScientificName", "الاسم العلمي");
+        _gridMedicines.Columns.Add("Strength", "التركيز");
+        _gridMedicines.Columns.Add("Unit", "الشكل");
         _gridMedicines.Columns.Add("Category", "التصنيف");
         _gridMedicines.Columns.Add("PurchasePrice", "سعر الشراء");
         _gridMedicines.Columns.Add("SalePrice", "سعر البيع");
@@ -211,6 +214,8 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
                 m.Barcode ?? "-",
                 m.ArabicName,
                 m.ScientificName ?? "-",
+                m.Strength ?? "-",
+                m.Unit,
                 m.Category ?? "-",
                 Money.Format(m.DefaultPurchasePriceMinor, cur),
                 Money.Format(m.SalePriceMinor, cur),
@@ -285,7 +290,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
 
     private void OpenMedicineDialog(Medicine? existing)
     {
-        using var dlg = new MedicineEditorDialog(_services, existing);
+        using var dlg = new MedicineEditorForm(_services, existing);
         AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
         {
@@ -327,173 +332,6 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         _services.Medicines.SoftDelete(med.Id);
         _services.SyncCoordinator.NotifyLocalChange();
         RefreshData();
-    }
-
-    private sealed class MedicineEditorDialog : KryptonForm
-    {
-        private readonly AppServices _services;
-        private readonly Medicine? _existing;
-        private readonly KryptonTextBox _txtBarcode = new();
-        private readonly KryptonTextBox _txtArabicName = new();
-        private readonly KryptonTextBox _txtScientific = new();
-        private readonly KryptonTextBox _txtCategory = new();
-        private readonly KryptonTextBox _txtUnit = new();
-        private readonly KryptonNumericUpDown _numPurchasePrice = new();
-        private readonly KryptonNumericUpDown _numSalePrice = new();
-        private readonly KryptonNumericUpDown _numReorder = new();
-        private readonly KryptonNumericUpDown _numOpeningQty = new();
-        private readonly KryptonTextBox _txtOpeningBatch = new();
-        private readonly KryptonDateTimePicker _dtOpeningExpiry = new();
-
-        public MedicineEditorDialog(AppServices services, Medicine? existing)
-        {
-            _services = services;
-            _existing = existing;
-
-            Text = existing is null ? "إضافة دواء جديد" : $"تعديل الدواء: {existing.ArabicName}";
-            Size = new Size(560, existing is null ? 600 : 470);
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterParent;
-            AppTheme.ConfigureRtlForm(this);
-
-            var body = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                ColumnCount = 2,
-                BackColor = Color.White,
-                Padding = new Padding(22, 16, 22, 10)
-            };
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-
-            AppTheme.StyleTextBox(_txtBarcode);
-            AppTheme.StyleTextBox(_txtArabicName);
-            AppTheme.StyleTextBox(_txtScientific);
-            AppTheme.StyleTextBox(_txtCategory);
-            AppTheme.StyleTextBox(_txtUnit);
-            AppTheme.StyleTextBox(_txtOpeningBatch);
-
-            _numPurchasePrice.DecimalPlaces = 2; _numPurchasePrice.Maximum = 1_000_000m;
-            _numSalePrice.DecimalPlaces = 2; _numSalePrice.Maximum = 1_000_000m;
-            _numReorder.Maximum = 100_000; _numReorder.Value = 10;
-            _numOpeningQty.Maximum = 100_000; _numOpeningQty.Value = 0;
-            _dtOpeningExpiry.Format = DateTimePickerFormat.Short;
-            _dtOpeningExpiry.Value = DateTime.Today.AddYears(1);
-
-            if (existing is not null)
-            {
-                _txtBarcode.Text = existing.Barcode ?? "";
-                _txtArabicName.Text = existing.ArabicName;
-                _txtScientific.Text = existing.ScientificName ?? "";
-                _txtCategory.Text = existing.Category ?? "";
-                _txtUnit.Text = existing.Unit;
-                _numPurchasePrice.Value = Money.ToDecimal(existing.DefaultPurchasePriceMinor);
-                _numSalePrice.Value = Money.ToDecimal(existing.SalePriceMinor);
-                _numReorder.Value = existing.ReorderLevel;
-            }
-            else
-            {
-                _txtUnit.Text = "علبة";
-                _txtOpeningBatch.Text = $"B-{DateTime.Today:yyyyMM}";
-            }
-
-            AddCell(body, "اسم الدواء التجاري (عربي) *", _txtArabicName, 0, 0);
-            AddCell(body, "الباركود (امسح بالسكانر)", _txtBarcode, 1, 0);
-            AddCell(body, "الاسم العلمي", _txtScientific, 0, 1);
-            AddCell(body, "التصنيف (مثال: مسكنات، مضاد حيوي)", _txtCategory, 1, 1);
-            AddCell(body, "سعر الشراء الافتراضي", _numPurchasePrice, 0, 2);
-            AddCell(body, "سعر البيع للجمهور *", _numSalePrice, 1, 2);
-            AddCell(body, "الوحدة (علبة / شريط / زجاجة)", _txtUnit, 0, 3);
-            AddCell(body, "حد إعادة الطلب للتنبيه", _numReorder, 1, 3);
-
-            if (existing is null)
-            {
-                AddCell(body, "رصيد افتتاحي (اختياري)", _numOpeningQty, 0, 4);
-                AddCell(body, "رقم التشغيلة الافتتاحية", _txtOpeningBatch, 1, 4);
-                AddCell(body, "تاريخ صلاحية الرصيد الافتتاحي", _dtOpeningExpiry, 0, 5);
-            }
-
-            var footer = new Panel { Dock = DockStyle.Bottom, Height = 60, BackColor = Color.White, Padding = new Padding(22, 10, 22, 10) };
-            var btnSave = new KryptonButton { Text = "حفظ الدواء", Dock = DockStyle.Right, Width = 150 };
-            AppTheme.StylePrimaryButton(btnSave, 10f);
-            btnSave.Click += (_, _) => SaveMedicine();
-
-            var btnCancel = new KryptonButton { Text = "إلغاء", Dock = DockStyle.Left, Width = 100 };
-            AppTheme.StyleSecondaryButton(btnCancel, 10f);
-            btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
-
-            footer.Controls.Add(btnCancel);
-            footer.Controls.Add(btnSave);
-
-            Controls.Add(body);
-            Controls.Add(footer);
-            AcceptButton = btnSave;
-            CancelButton = btnCancel;
-        }
-
-        private static void AddCell(TableLayoutPanel table, string label, Control ctrl, int col, int row)
-        {
-            var p = new Panel { Dock = DockStyle.Fill, Height = 64, Padding = new Padding(6, 2, 6, 4) };
-            ctrl.Dock = DockStyle.Top;
-            p.Controls.Add(ctrl);
-            p.Controls.Add(new Label
-            {
-                Text = label,
-                Font = AppTheme.FontBold(9f),
-                ForeColor = AppTheme.TextPrimary,
-                Dock = DockStyle.Top,
-                Height = 22,
-                TextAlign = ContentAlignment.MiddleRight
-            });
-            table.Controls.Add(p, col, row);
-        }
-
-        private void SaveMedicine()
-        {
-            if (string.IsNullOrWhiteSpace(_txtArabicName.Text))
-            {
-                KryptonMessageBox.Show(this, "يرجى إدخال اسم الدواء.", "تنبيه", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
-                return;
-            }
-
-            try
-            {
-                var med = _existing ?? new Medicine();
-                med.ArabicName = _txtArabicName.Text.Trim();
-                med.Barcode = string.IsNullOrWhiteSpace(_txtBarcode.Text) ? null : _txtBarcode.Text.Trim();
-                med.ScientificName = _txtScientific.Text.Trim();
-                med.Category = _txtCategory.Text.Trim();
-                med.Unit = string.IsNullOrWhiteSpace(_txtUnit.Text) ? "علبة" : _txtUnit.Text.Trim();
-                med.DefaultPurchasePriceMinor = Money.FromDecimal(_numPurchasePrice.Value);
-                med.SalePriceMinor = Money.FromDecimal(_numSalePrice.Value);
-                med.ReorderLevel = (int)_numReorder.Value;
-                med.IsActive = true;
-
-                var saved = _services.Medicines.Save(med);
-
-                if (_existing is null && _numOpeningQty.Value > 0)
-                {
-                    _services.Medicines.AddOrAdjustBatch(
-                        saved.Id,
-                        _txtOpeningBatch.Text.Trim(),
-                        _dtOpeningExpiry.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                        (int)_numOpeningQty.Value,
-                        saved.DefaultPurchasePriceMinor,
-                        StockMovementTypes.Adjustment,
-                        "رصيد افتتاحي عند إضافة الدواء");
-                }
-
-                DialogResult = DialogResult.OK;
-                Close();
-            }
-            catch (Exception ex)
-            {
-                KryptonMessageBox.Show(this, $"تعذر الحفظ (تأكد من عدم تكرار الباركود):\n{ex.Message}",
-                    "خطأ", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Error);
-            }
-        }
     }
 
     private sealed class BatchAdjustmentDialog : KryptonForm

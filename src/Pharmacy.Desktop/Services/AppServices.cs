@@ -1,6 +1,7 @@
 using Pharmacy.Core.Entities;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Repositories;
+using Pharmacy.Data.Services;
 using Pharmacy.Sync;
 
 namespace Pharmacy.Desktop.Services;
@@ -16,8 +17,14 @@ public sealed class AppServices : IDisposable
     public SettingsRepository Settings { get; }
     public SupplierRepository Suppliers { get; }
     public MedicineRepository Medicines { get; }
+    public MedicineRegistrationService MedicineRegistration { get; }
     public PurchaseRepository Purchases { get; }
+    public PurchaseReceivingService PurchaseReceiving { get; }
+    public SupplierAccountService SupplierAccounts { get; }
+    public CustomerRepository Customers { get; }
+    public CustomerAccountService CustomerAccounts { get; }
     public SalesRepository Sales { get; }
+    public SalesCheckoutService SalesCheckout { get; }
     public ReportRepository Reports { get; }
     public SyncRepository SyncRepo { get; }
 
@@ -44,8 +51,14 @@ public sealed class AppServices : IDisposable
         Settings = new SettingsRepository(ConnectionFactory, UnitOfWork);
         Suppliers = new SupplierRepository(ConnectionFactory, UnitOfWork);
         Medicines = new MedicineRepository(ConnectionFactory, UnitOfWork);
+        MedicineRegistration = new MedicineRegistrationService(Medicines);
         Purchases = new PurchaseRepository(ConnectionFactory, UnitOfWork);
+        PurchaseReceiving = new PurchaseReceivingService(Purchases);
+        SupplierAccounts = new SupplierAccountService(Suppliers, Purchases);
+        Customers = new CustomerRepository(ConnectionFactory, UnitOfWork);
         Sales = new SalesRepository(ConnectionFactory, UnitOfWork);
+        SalesCheckout = new SalesCheckoutService(Sales);
+        CustomerAccounts = new CustomerAccountService(Customers, Sales);
         Reports = new ReportRepository(ConnectionFactory);
         SyncRepo = new SyncRepository(ConnectionFactory, UnitOfWork);
 

@@ -1,0 +1,42 @@
+using Pharmacy.Core.Entities;
+using Pharmacy.Core.Sales;
+using Pharmacy.Data.Repositories;
+
+namespace Pharmacy.Data.Services;
+
+/// <summary>
+/// Application service for POS checkout with cash, partial, and credit sales.
+/// </summary>
+public sealed class SalesCheckoutService
+{
+    private readonly SalesRepository _sales;
+
+    public SalesCheckoutService(SalesRepository sales)
+    {
+        _sales = sales;
+    }
+
+    public Sale CompleteSale(SaleCheckoutRequest request)
+    {
+        if (request.Items.Count == 0)
+            throw new ArgumentException("السلة فارغة. يرجى إضافة دواء واحد على الأقل.");
+
+        // Pre-validate payment rules before stock work (repository re-validates atomically).
+        var estimatedSubtotal = request.Items.Sum(i => i.UnitPriceMinor * (long)i.Quantity);
+        if (request.DiscountMinor < 0)
+            throw new ArgumentException("الخصم لا يمكن أن يكون سالباً.");
+        if (request.DiscountMinor > estimatedSubtotal)
+            throw new ArgumentException("قيمة الخصم أكبر من إجمالي الفاتورة.");
+        var estimatedNet = estimatedSubtotal - request.DiscountMinor;
+        _ = SalePaymentRules.ComputeCheckoutPayment(
+            estimatedNet,
+            request.PaidAmountMinor,
+            !string.IsNullOrWhiteSpace(request.CustomerId));
+
+        return _sales.CompleteSale(request);
+    }
+
+    public Sale? GetById(string saleId) => _sales.GetById(saleId);
+
+    public IReadOnlyList<Sale> GetRecent(int limit = 25) => _sales.GetRecent(limit);
+}

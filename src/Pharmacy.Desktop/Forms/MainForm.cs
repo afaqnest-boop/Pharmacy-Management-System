@@ -139,6 +139,7 @@ public sealed class MainForm : KryptonForm
         AddNav(nav, "reports", "\uE9D2", "التقارير", isAdmin);
         AddNav(nav, "suppliers", "\uE716", "الموردون", isAdmin);
         AddNav(nav, "purchases", "\uE7B8", "المشتريات", isAdmin);
+        AddNav(nav, "customers", "\uE77B", "العملاء", true);
         AddNav(nav, "inventory", "\uE8F1", "المخزون", true);
         AddNav(nav, "pos", "\uE7BF", "نقطة البيع", true);
         AddNav(nav, "dashboard", "\uE80F", "لوحة التحكم", true);
@@ -395,7 +396,8 @@ public sealed class MainForm : KryptonForm
             "pos" => ("نقطة البيع", "مسح الباركود أو البحث عن الدواء"),
             "inventory" => ("المخزون", "الأدوية والتشغيلات والصلاحية"),
             "purchases" => ("المشتريات", "فواتير الشراء وتوريد المخزون"),
-            "suppliers" => ("الموردون", "الموردون ضمن شاشة المشتريات الحالية"),
+            "customers" => ("العملاء", "حسابات العملاء والديون والدفعات"),
+            "suppliers" => ("الموردون", "حسابات الموردين والمستحقات والدفعات"),
             "reports" => ("التقارير", "المبيعات والمشتريات والأرباح"),
             "settings" => ("الإعدادات", "الصيدلية والمزامنة والنسخ الاحتياطي"),
             _ => ("لوحة التحكم", "ملخص تشغيل الصيدلية")
@@ -408,7 +410,7 @@ public sealed class MainForm : KryptonForm
         _header.Height = Math.Max(chrome, _btnHelp.Height) + _header.Padding.Vertical + 4;
         LayoutChrome();
 
-        var screenKey = key == "suppliers" ? "purchases" : key;
+        var screenKey = key;
         if (!_screens.TryGetValue(screenKey, out var screen))
         {
             screen = screenKey switch
@@ -417,6 +419,8 @@ public sealed class MainForm : KryptonForm
                 "pos" => new PosControl(_services),
                 "inventory" => new InventoryControl(_services),
                 "purchases" => new PurchasesControl(_services),
+                "suppliers" => new SuppliersControl(_services),
+                "customers" => new CustomersControl(_services),
                 "reports" => new ReportsControl(_services),
                 "settings" => new SettingsControl(_services, RefreshBrandHeader),
                 _ => new DashboardControl(_services)

@@ -1,0 +1,65 @@
+using Pharmacy.Core.Entities;
+using Pharmacy.Core.Sales;
+using Pharmacy.Data.Repositories;
+
+namespace Pharmacy.Data.Services;
+
+/// <summary>
+/// Customer registration and AR account operations reusable by desktop and future Web API.
+/// </summary>
+public sealed class CustomerAccountService
+{
+    private readonly CustomerRepository _customers;
+    private readonly SalesRepository _sales;
+
+    public CustomerAccountService(CustomerRepository customers, SalesRepository sales)
+    {
+        _customers = customers;
+        _sales = sales;
+    }
+
+    public CustomerOverview GetOverview() => _customers.GetOverview();
+
+    public IReadOnlyList<Customer> Search(string? search = null) => _customers.Search(search);
+
+    public Customer? GetById(string customerId) => _customers.GetById(customerId);
+
+    public Customer RegisterOrUpdate(Customer customer) => _customers.Save(customer);
+
+    public void SoftDelete(string customerId) => _customers.SoftDelete(customerId);
+
+    public CustomerAccount GetAccount(string customerId) => _sales.GetCustomerAccount(customerId);
+
+    public SalePayment CollectPayment(CustomerPaymentRequest request)
+    {
+        SalePaymentRules.ValidateAllocations(
+            request.AmountMinor,
+            request.Allocations.Select(a => (a.SaleId, a.AmountMinor)).ToList());
+        return _sales.RecordCustomerPayment(request);
+    }
+
+    /// <summary>Convenience: allocate an entire payment to a single outstanding invoice.</summary>
+    public SalePayment CollectPaymentForSale(
+        string customerId,
+        string saleId,
+        long amountMinor,
+        string paymentMethod,
+        string recordedByUserId,
+        string? notes = null,
+        string? clientRequestId = null)
+    {
+        return CollectPayment(new CustomerPaymentRequest
+        {
+            CustomerId = customerId,
+            AmountMinor = amountMinor,
+            PaymentMethod = paymentMethod,
+            RecordedByUserId = recordedByUserId,
+            Notes = notes,
+            ClientRequestId = clientRequestId,
+            Allocations =
+            [
+                new CustomerPaymentAllocationRequest { SaleId = saleId, AmountMinor = amountMinor }
+            ]
+        });
+    }
+}

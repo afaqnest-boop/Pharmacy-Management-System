@@ -2,6 +2,8 @@ using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Purchases;
+using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -17,6 +19,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         public string ExpiryDate { get; set; } = string.Empty;
         public int Quantity { get; set; }
         public long UnitCostMinor { get; set; }
+        public long UnitSalePriceMinor { get; set; }
         public long LineTotalMinor => Quantity * UnitCostMinor;
     }
 
@@ -24,6 +27,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private readonly List<DraftPurchaseItem> _draftItems = [];
     private List<Supplier> _suppliers = [];
     private List<Medicine> _medicines = [];
+    private bool _saving;
+    private string _clientRequestId = Guid.NewGuid().ToString("D");
 
     private readonly KryptonComboBox _cmbSupplier;
     private readonly KryptonTextBox _txtSupplierRef;
@@ -33,8 +38,14 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private readonly KryptonDateTimePicker _dtExpiry;
     private readonly KryptonNumericUpDown _numQty;
     private readonly KryptonNumericUpDown _numUnitCost;
+    private readonly KryptonNumericUpDown _numSalePrice;
+    private readonly KryptonNumericUpDown _numDiscount;
+    private readonly KryptonNumericUpDown _numPaid;
+    private readonly KryptonComboBox _cmbPaymentMethod;
+    private readonly Label _lblRemaining;
     private readonly KryptonDataGridView _gridDraft;
     private readonly Label _lblDraftTotal;
+    private readonly KryptonButton _btnSavePurchase;
 
     private readonly KryptonDataGridView _gridRecentPurchases;
     private readonly KryptonDataGridView _gridSuppliers;
@@ -88,16 +99,24 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         AppTheme.StyleNumeric(_numQty);
         _numUnitCost = new KryptonNumericUpDown { Width = 105, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
         AppTheme.StyleNumeric(_numUnitCost);
+        _numSalePrice = new KryptonNumericUpDown { Width = 105, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
+        AppTheme.StyleNumeric(_numSalePrice);
 
-        _cmbMedicine = new KryptonComboBox { Width = 230, DropDownStyle = ComboBoxStyle.DropDownList };
+        _cmbMedicine = new KryptonComboBox { Width = 200, DropDownStyle = ComboBoxStyle.DropDownList };
         AppTheme.StyleCombo(_cmbMedicine);
         _cmbMedicine.SelectedIndexChanged += (_, _) =>
         {
             if (_cmbMedicine.SelectedIndex >= 0 && _cmbMedicine.SelectedIndex < _medicines.Count)
             {
-                _numUnitCost.Value = Money.ToDecimal(_medicines[_cmbMedicine.SelectedIndex].DefaultPurchasePriceMinor);
+                var med = _medicines[_cmbMedicine.SelectedIndex];
+                _numUnitCost.Value = Money.ToDecimal(med.DefaultPurchasePriceMinor);
+                _numSalePrice.Value = Money.ToDecimal(med.SalePriceMinor);
             }
         };
+
+        var btnQuickMedicine = new KryptonButton { Text = "+ دواء", Size = new Size(88, 36), Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
+        AppTheme.StyleSecondaryButton(btnQuickMedicine, 9f);
+        btnQuickMedicine.Click += (_, _) => AddMedicineDialog();
 
         _txtBatchNumber = new KryptonTextBox { Width = 115, Text = $"B-{DateTime.Today:yyyyMM}" };
         AppTheme.StyleTextBox(_txtBatchNumber);
@@ -109,13 +128,46 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         AppTheme.StylePrimaryButton(btnAddLine, 9.5f);
         btnAddLine.Click += (_, _) => AddDraftItem();
 
-        itemFlow.Controls.Add(WrapField("الدواء", _cmbMedicine, 232));
+        itemFlow.Controls.Add(WrapField("الدواء", _cmbMedicine, 204));
+        itemFlow.Controls.Add(btnQuickMedicine);
         itemFlow.Controls.Add(WrapField("رقم التشغيلة", _txtBatchNumber, 118));
         itemFlow.Controls.Add(WrapField("تاريخ الصلاحية", _dtExpiry, 188));
         itemFlow.Controls.Add(WrapField("الكمية", _numQty, 84));
         itemFlow.Controls.Add(WrapField("تكلفة الوحدة", _numUnitCost, 108));
+        itemFlow.Controls.Add(WrapField("سعر البيع", _numSalePrice, 108));
         itemFlow.Controls.Add(btnAddLine);
         itemEntryCard.Controls.Add(itemFlow);
+
+        var paymentCard = AppTheme.CreateCardPanel(new Padding(14));
+        paymentCard.Dock = DockStyle.Top;
+        paymentCard.Height = AppTheme.FieldStackHeight() + 28;
+        var paymentFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.White };
+        _numDiscount = new KryptonNumericUpDown { Width = 110, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
+        AppTheme.StyleNumeric(_numDiscount);
+        _numDiscount.ValueChanged += (_, _) => UpdatePaymentSummary();
+        _numPaid = new KryptonNumericUpDown { Width = 110, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
+        AppTheme.StyleNumeric(_numPaid);
+        _numPaid.ValueChanged += (_, _) => UpdatePaymentSummary();
+        _cmbPaymentMethod = new KryptonComboBox { Width = 130, DropDownStyle = ComboBoxStyle.DropDownList };
+        _cmbPaymentMethod.Items.AddRange(["نقدي", "بطاقة", "تحويل بنكي", "أخرى"]);
+        AppTheme.StyleCombo(_cmbPaymentMethod);
+        _cmbPaymentMethod.SelectedIndex = 0;
+        _lblRemaining = new Label
+        {
+            Text = "المتبقي للمورد: 0.00",
+            Font = AppTheme.FontBold(10.5f),
+            ForeColor = AppTheme.PrimaryDark,
+            AutoSize = false,
+            Width = 220,
+            Height = AppTheme.FieldStackHeight(),
+            TextAlign = ContentAlignment.MiddleRight,
+            Margin = new Padding(8, 2, 0, 0)
+        };
+        paymentFlow.Controls.Add(WrapField("خصم الفاتورة", _numDiscount, 120));
+        paymentFlow.Controls.Add(WrapField("المبلغ المدفوع", _numPaid, 120));
+        paymentFlow.Controls.Add(WrapField("طريقة الدفع", _cmbPaymentMethod, 140));
+        paymentFlow.Controls.Add(_lblRemaining);
+        paymentCard.Controls.Add(paymentFlow);
 
         var draftCard = AppTheme.CreateCardPanel(new Padding(14));
         draftCard.Dock = DockStyle.Fill;
@@ -127,6 +179,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridDraft.Columns.Add("Expiry", "الصلاحية");
         _gridDraft.Columns.Add("Qty", "الكمية");
         _gridDraft.Columns.Add("UnitCost", "تكلفة الوحدة");
+        _gridDraft.Columns.Add("SalePrice", "سعر البيع");
         _gridDraft.Columns.Add("LineTotal", "الإجمالي");
 
         var draftFooter = new Panel { Dock = DockStyle.Bottom, Height = 58, BackColor = Color.White, Padding = new Padding(0, 10, 0, 0) };
@@ -141,9 +194,9 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             TextAlign = ContentAlignment.MiddleRight
         };
 
-        var btnSavePurchase = new KryptonButton { Text = "حفظ فاتورة المشتريات وتحديث المخزون", Dock = DockStyle.Left, Width = 260 };
-        AppTheme.StyleSuccessButton(btnSavePurchase, 10f);
-        btnSavePurchase.Click += (_, _) => SavePurchaseInvoice();
+        _btnSavePurchase = new KryptonButton { Text = "حفظ فاتورة المشتريات وتحديث المخزون", Dock = DockStyle.Left, Width = 260 };
+        AppTheme.StyleSuccessButton(_btnSavePurchase, 10f);
+        _btnSavePurchase.Click += (_, _) => SavePurchaseInvoice();
 
         var btnRemoveDraft = new KryptonButton { Text = "حذف السطر المحدد", Dock = DockStyle.Left, Width = 135 };
         AppTheme.StyleDangerButton(btnRemoveDraft, 9f);
@@ -160,13 +213,15 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
         draftFooter.Controls.Add(btnRemoveDraft);
         draftFooter.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 10 });
-        draftFooter.Controls.Add(btnSavePurchase);
+        draftFooter.Controls.Add(_btnSavePurchase);
         draftFooter.Controls.Add(_lblDraftTotal);
 
         draftCard.Controls.Add(_gridDraft);
         draftCard.Controls.Add(draftFooter);
 
         tabNew.Controls.Add(draftCard);
+        tabNew.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 10 });
+        tabNew.Controls.Add(paymentCard);
         tabNew.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 10 });
         tabNew.Controls.Add(itemEntryCard);
         tabNew.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 10 });
@@ -204,7 +259,10 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridRecentPurchases.Columns.Add("Date", "التاريخ");
         _gridRecentPurchases.Columns.Add("Supplier", "المورد");
         _gridRecentPurchases.Columns.Add("Ref", "مرجع المورد");
-        _gridRecentPurchases.Columns.Add("Total", "الإجمالي");
+        _gridRecentPurchases.Columns.Add("Total", "الصافي");
+        _gridRecentPurchases.Columns.Add("Paid", "المدفوع");
+        _gridRecentPurchases.Columns.Add("Remaining", "المتبقي");
+        _gridRecentPurchases.Columns.Add("Status", "حالة الدفع");
         purchasesCard.Controls.Add(_gridRecentPurchases);
         _gridRecentPurchases.BringToFront();
 
@@ -233,6 +291,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridSuppliers.Columns.Add("Name", "اسم المورد");
         _gridSuppliers.Columns.Add("Phone", "الهاتف");
         _gridSuppliers.Columns.Add("Address", "العنوان");
+        _gridSuppliers.Columns.Add("Balance", "الرصيد المستحق");
 
         suppliersCard.Controls.Add(_gridSuppliers);
         suppliersCard.Controls.Add(supHeader);
@@ -274,19 +333,15 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     public void RefreshData()
     {
         _suppliers = _services.Suppliers.GetAll();
-        _medicines = _services.Medicines.Search(activeOnly: true);
+        ReloadMedicineSelector(preserveSelectedId: null);
 
         _cmbSupplier.Items.Clear();
         _cmbSupplier.Items.Add("-- بدون مورد محدد --");
         foreach (var s in _suppliers) _cmbSupplier.Items.Add(s.Name);
         _cmbSupplier.SelectedIndex = 0;
 
-        _cmbMedicine.Items.Clear();
-        foreach (var m in _medicines) _cmbMedicine.Items.Add(m.ArabicName);
-        if (_medicines.Count > 0) _cmbMedicine.SelectedIndex = 0;
-
         var cur = _services.CurrentSettings.CurrencySymbol;
-        var recent = _services.Purchases.GetRecent(60);
+        var recent = _services.PurchaseReceiving.GetRecent(60);
         _gridRecentPurchases.Rows.Clear();
         foreach (var p in recent)
         {
@@ -295,23 +350,68 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 UtcClock.FormatLocalDateTime(p.PurchaseDateUtc),
                 p.SupplierName ?? "-",
                 p.SupplierInvoiceRef ?? "-",
-                Money.Format(p.TotalCostMinor, cur));
+                Money.Format(p.TotalCostMinor, cur),
+                Money.Format(p.PaidAmountMinor, cur),
+                Money.Format(p.RemainingMinor, cur),
+                PurchaseReceivingRules.DescribePaymentStatus(p.PaymentStatus));
         }
 
         _gridSuppliers.Rows.Clear();
         foreach (var s in _suppliers)
         {
-            _gridSuppliers.Rows.Add(s.Id, s.Name, s.Phone ?? "-", s.Address ?? "-");
+            _gridSuppliers.Rows.Add(s.Id, s.Name, s.Phone ?? "-", s.Address ?? "-", Money.Format(s.BalanceMinor, cur));
         }
 
         RenderDraft();
+    }
+
+    private void ReloadMedicineSelector(string? preserveSelectedId)
+    {
+        _medicines = _services.MedicineRegistration.GetActiveCatalog().ToList();
+        _cmbMedicine.Items.Clear();
+        foreach (var m in _medicines)
+        {
+            var label = string.IsNullOrWhiteSpace(m.Strength)
+                ? m.ArabicName
+                : $"{m.ArabicName} ({m.Strength})";
+            _cmbMedicine.Items.Add(label);
+        }
+
+        if (_medicines.Count == 0)
+        {
+            _cmbMedicine.SelectedIndex = -1;
+            return;
+        }
+
+        var idx = 0;
+        if (!string.IsNullOrWhiteSpace(preserveSelectedId))
+        {
+            var found = _medicines.FindIndex(m => m.Id == preserveSelectedId);
+            if (found >= 0) idx = found;
+        }
+        _cmbMedicine.SelectedIndex = idx;
+    }
+
+    private void AddMedicineDialog()
+    {
+        using var dlg = new MedicineEditorForm(_services);
+        AppTheme.PolishText(dlg);
+        if (dlg.ShowDialog(FindForm()) != DialogResult.OK || dlg.SavedMedicine is null)
+            return;
+
+        _services.SyncCoordinator.NotifyLocalChange();
+        ReloadMedicineSelector(dlg.SavedMedicine.Id);
+        _numUnitCost.Value = Money.ToDecimal(dlg.SavedMedicine.DefaultPurchasePriceMinor);
+        _numSalePrice.Value = Money.ToDecimal(dlg.SavedMedicine.SalePriceMinor);
     }
 
     private void AddDraftItem()
     {
         if (_cmbMedicine.SelectedIndex < 0 || _cmbMedicine.SelectedIndex >= _medicines.Count)
         {
-            KryptonMessageBox.Show(this, "يرجى إضافة أدوية أولاً في شاشة الأدوية والمخزون.", "تنبيه",
+            KryptonMessageBox.Show(this,
+                "لا توجد أدوية في الكتالوج. اضغط «+ دواء» لتسجيل دواء جديد، أو أضفه من شاشة الأدوية والمخزون.",
+                "تنبيه",
                 KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
             return;
         }
@@ -324,7 +424,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             BatchNumber = string.IsNullOrWhiteSpace(_txtBatchNumber.Text) ? $"B-{DateTime.Today:yyyyMM}" : _txtBatchNumber.Text.Trim(),
             ExpiryDate = _dtExpiry.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             Quantity = (int)_numQty.Value,
-            UnitCostMinor = Money.FromDecimal(_numUnitCost.Value)
+            UnitCostMinor = Money.FromDecimal(_numUnitCost.Value),
+            UnitSalePriceMinor = Money.FromDecimal(_numSalePrice.Value)
         });
 
         RenderDraft();
@@ -342,13 +443,37 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 item.ExpiryDate,
                 item.Quantity,
                 Money.Format(item.UnitCostMinor, cur),
+                Money.Format(item.UnitSalePriceMinor, cur),
                 Money.Format(item.LineTotalMinor, cur));
         }
         _lblDraftTotal.Text = $"إجمالي فاتورة المشتريات: {Money.Format(_draftItems.Sum(i => i.LineTotalMinor), cur)}";
+        UpdatePaymentSummary();
+    }
+
+    private void UpdatePaymentSummary()
+    {
+        var cur = _services.CurrentSettings.CurrencySymbol;
+        var subtotal = _draftItems.Sum(i => i.LineTotalMinor);
+        try
+        {
+            var totals = PurchaseReceivingRules.ComputeTotals(
+                subtotal,
+                Money.FromDecimal(_numDiscount.Value),
+                Money.FromDecimal(_numPaid.Value));
+            _lblRemaining.Text = $"المتبقي للمورد: {Money.Format(totals.RemainingMinor, cur)} · {PurchaseReceivingRules.DescribePaymentStatus(totals.PaymentStatus)}";
+            _lblRemaining.ForeColor = AppTheme.PrimaryDark;
+        }
+        catch (ArgumentException ex)
+        {
+            _lblRemaining.Text = ex.Message;
+            _lblRemaining.ForeColor = AppTheme.Danger;
+        }
     }
 
     private void SavePurchaseInvoice()
     {
+        if (_saving) return;
+
         if (_draftItems.Count == 0)
         {
             KryptonMessageBox.Show(this, "أضف صنفاً واحداً على الأقل قبل الحفظ.", "تنبيه",
@@ -358,40 +483,69 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
         try
         {
+            _saving = true;
+            _btnSavePurchase.Enabled = false;
+
             string? supplierId = _cmbSupplier.SelectedIndex > 0 && _cmbSupplier.SelectedIndex <= _suppliers.Count
                 ? _suppliers[_cmbSupplier.SelectedIndex - 1].Id
                 : null;
 
-            var purchase = _services.Purchases.CreatePurchase(new PurchaseCreateRequest
+            var paymentMethod = _cmbPaymentMethod.SelectedIndex switch
+            {
+                1 => PaymentMethods.Card,
+                2 => PaymentMethods.BankTransfer,
+                3 => PaymentMethods.Other,
+                _ => PaymentMethods.Cash
+            };
+
+            var purchase = _services.PurchaseReceiving.Receive(new PurchaseCreateRequest
             {
                 SupplierId = supplierId,
                 SupplierInvoiceRef = _txtSupplierRef.Text.Trim(),
                 Notes = _txtNotes.Text.Trim(),
                 RecordedByUserId = _services.CurrentUser!.Id,
+                DiscountMinor = Money.FromDecimal(_numDiscount.Value),
+                PaidAmountMinor = Money.FromDecimal(_numPaid.Value),
+                PaymentMethod = paymentMethod,
+                ClientRequestId = _clientRequestId,
                 Items = _draftItems.Select(d => new PurchaseCreateItemRequest
                 {
                     MedicineId = d.MedicineId,
                     BatchNumber = d.BatchNumber,
                     ExpiryDate = d.ExpiryDate,
                     Quantity = d.Quantity,
-                    UnitCostMinor = d.UnitCostMinor
+                    UnitCostMinor = d.UnitCostMinor,
+                    UnitSalePriceMinor = d.UnitSalePriceMinor
                 }).ToList()
             });
 
             _services.SyncCoordinator.NotifyLocalChange();
 
+            var cur = _services.CurrentSettings.CurrencySymbol;
             KryptonMessageBox.Show(this,
-                $"تم حفظ فاتورة المشتريات رقم {purchase.InvoiceNumber} وتحديث أرصدة المخزون بنجاح.",
+                $"تم حفظ فاتورة المشتريات رقم {purchase.InvoiceNumber}.\n" +
+                $"الصافي: {Money.Format(purchase.TotalCostMinor, cur)}\n" +
+                $"المدفوع: {Money.Format(purchase.PaidAmountMinor, cur)}\n" +
+                $"المتبقي: {Money.Format(purchase.RemainingMinor, cur)} ({PurchaseReceivingRules.DescribePaymentStatus(purchase.PaymentStatus)})\n" +
+                "تم تحديث أرصدة المخزون بنجاح.",
                 "تم الحفظ", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
 
             _draftItems.Clear();
             _txtSupplierRef.Clear();
             _txtNotes.Clear();
+            _numDiscount.Value = 0;
+            _numPaid.Value = 0;
+            _clientRequestId = Guid.NewGuid().ToString("D");
             RefreshData();
         }
         catch (Exception ex)
         {
             KryptonMessageBox.Show(this, ex.Message, "خطأ", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Error);
+        }
+        finally
+        {
+            _saving = false;
+            _btnSavePurchase.Enabled = true;
         }
     }
 

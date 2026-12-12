@@ -1,0 +1,64 @@
+using Pharmacy.Core.Entities;
+using Pharmacy.Core.Purchases;
+using Pharmacy.Data.Repositories;
+
+namespace Pharmacy.Data.Services;
+
+/// <summary>
+/// Supplier registration and AP account operations reusable by desktop and future Web API.
+/// </summary>
+public sealed class SupplierAccountService
+{
+    private readonly SupplierRepository _suppliers;
+    private readonly PurchaseRepository _purchases;
+
+    public SupplierAccountService(SupplierRepository suppliers, PurchaseRepository purchases)
+    {
+        _suppliers = suppliers;
+        _purchases = purchases;
+    }
+
+    public SupplierOverview GetOverview() => _suppliers.GetOverview();
+
+    public IReadOnlyList<Supplier> Search(string? search = null) => _suppliers.GetAll(search);
+
+    public Supplier? GetById(string supplierId) => _suppliers.GetById(supplierId);
+
+    public Supplier RegisterOrUpdate(Supplier supplier) => _suppliers.Save(supplier);
+
+    public void SoftDelete(string supplierId) => _suppliers.SoftDelete(supplierId);
+
+    public SupplierAccount GetAccount(string supplierId) => _purchases.GetSupplierAccount(supplierId);
+
+    public PurchasePayment CollectPayment(SupplierPaymentRequest request)
+    {
+        PurchasePaymentRules.ValidateAllocations(
+            request.AmountMinor,
+            request.Allocations.Select(a => (a.PurchaseId, a.AmountMinor)).ToList());
+        return _purchases.RecordSupplierPayment(request);
+    }
+
+    public PurchasePayment CollectPaymentForPurchase(
+        string supplierId,
+        string purchaseId,
+        long amountMinor,
+        string paymentMethod,
+        string recordedByUserId,
+        string? notes = null,
+        string? clientRequestId = null)
+    {
+        return CollectPayment(new SupplierPaymentRequest
+        {
+            SupplierId = supplierId,
+            AmountMinor = amountMinor,
+            PaymentMethod = paymentMethod,
+            RecordedByUserId = recordedByUserId,
+            Notes = notes,
+            ClientRequestId = clientRequestId,
+            Allocations =
+            [
+                new SupplierPaymentAllocationRequest { PurchaseId = purchaseId, AmountMinor = amountMinor }
+            ]
+        });
+    }
+}

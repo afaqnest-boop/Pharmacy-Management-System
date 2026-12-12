@@ -20,8 +20,11 @@ public static class SyncAggregateTypes
     public const string Medicine = "Medicine";
     public const string MedicineBatch = "MedicineBatch";
     public const string Supplier = "Supplier";
+    public const string Customer = "Customer";
     public const string Sale = "Sale";
+    public const string SalePayment = "SalePayment";
     public const string Purchase = "Purchase";
+    public const string PurchasePayment = "PurchasePayment";
     public const string StockMovement = "StockMovement";
     public const string User = "User";
     public const string AppSettings = "AppSettings";

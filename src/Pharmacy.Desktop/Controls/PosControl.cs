@@ -662,21 +662,23 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         var netTotal = subtotal - discount;
         var cur = _services.CurrentSettings.CurrencySymbol;
 
-        using var dlg = new CheckoutDialog(subtotal, discount, netTotal, cur);
-        AppTheme.PolishText(dlg);
-        if (dlg.ShowDialog(FindForm()) != DialogResult.OK)
-            return;
-
         try
         {
-            var sale = _services.Sales.CompleteSale(new SaleCheckoutRequest
+            using var dlg = new CheckoutDialog(_services, subtotal, discount, netTotal, cur);
+            AppTheme.PolishText(dlg);
+            if (dlg.ShowDialog(FindForm()) != DialogResult.OK)
+                return;
+
+            var sale = _services.SalesCheckout.CompleteSale(new SaleCheckoutRequest
             {
-                CustomerName = dlg.CustomerName,
+                CustomerId = dlg.CustomerId,
+                CustomerName = string.IsNullOrWhiteSpace(dlg.CustomerName) ? null : dlg.CustomerName,
                 DiscountMinor = discount,
                 DiscountReason = discount > 0 ? discountReason : null,
                 PaidAmountMinor = dlg.PaidAmountMinor,
                 PaymentMethod = dlg.PaymentMethod,
                 CashierUserId = _services.CurrentUser!.Id,
+                ClientRequestId = Guid.NewGuid().ToString("D"),
                 Items = _cart.Select(c => new SaleCheckoutItemRequest
                 {
                     MedicineId = c.MedicineId,

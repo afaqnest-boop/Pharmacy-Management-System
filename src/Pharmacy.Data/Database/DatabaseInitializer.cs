@@ -52,6 +52,26 @@ public sealed class DatabaseInitializer
             ApplyMigration4(conn);
         }
 
+        if (GetCurrentVersion(conn) < 5)
+        {
+            ApplyMigration5(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 6)
+        {
+            ApplyMigration6(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 7)
+        {
+            ApplyMigration7(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 8)
+        {
+            ApplyMigration8(conn);
+        }
+
         SeedDefaultsIfNeeded(conn);
 
         if (!string.IsNullOrWhiteSpace(bundledCloudConfigPath) && File.Exists(bundledCloudConfigPath))
@@ -475,6 +495,464 @@ public sealed class DatabaseInitializer
         using var mig = conn.CreateCommand();
         mig.Transaction = tx;
         mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (4, 'SaleDiscountReason', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Adds purchase payment/discount fields, optional sale price on purchase lines,
+    /// supplier AP balance, and idempotency key for receiving. Existing purchases are
+    /// marked fully paid so historical invoices do not create phantom supplier debt.
+    /// </summary>
+    private static void ApplyMigration5(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+
+        if (TableExists(conn, tx, "Purchases"))
+        {
+            if (!ColumnExists(conn, tx, "Purchases", "DiscountMinor"))
+            {
+                using var alter = conn.CreateCommand();
+                alter.Transaction = tx;
+                alter.CommandText = "ALTER TABLE Purchases ADD COLUMN DiscountMinor INTEGER NOT NULL DEFAULT 0;";
+                alter.ExecuteNonQuery();
+            }
+
+            if (!ColumnExists(conn, tx, "Purchases", "PaidAmountMinor"))
+            {
+                using var alter = conn.CreateCommand();
+                alter.Transaction = tx;
+                alter.CommandText = "ALTER TABLE Purchases ADD COLUMN PaidAmountMinor INTEGER NOT NULL DEFAULT 0;";
+                alter.ExecuteNonQuery();
+            }
+
+            if (!ColumnExists(conn, tx, "Purchases", "PaymentStatus"))
+            {
+                using var alter = conn.CreateCommand();
+                alter.Transaction = tx;
+                alter.CommandText = "ALTER TABLE Purchases ADD COLUMN PaymentStatus TEXT NOT NULL DEFAULT 'Unpaid';";
+                alter.ExecuteNonQuery();
+            }
+
+            if (!ColumnExists(conn, tx, "Purchases", "ClientRequestId"))
+            {
+                using var alter = conn.CreateCommand();
+                alter.Transaction = tx;
+                alter.CommandText = "ALTER TABLE Purchases ADD COLUMN ClientRequestId TEXT NULL;";
+                alter.ExecuteNonQuery();
+            }
+
+            // Historical rows predate AP tracking — treat them as already settled.
+            using (var settle = conn.CreateCommand())
+            {
+                settle.Transaction = tx;
+                settle.CommandText = """
+                    UPDATE Purchases
+                    SET PaidAmountMinor = TotalCostMinor,
+                        PaymentStatus = 'Paid'
+                    WHERE PaidAmountMinor = 0
+                      AND DiscountMinor = 0
+                      AND PaymentStatus = 'Unpaid'
+                      AND ClientRequestId IS NULL;
+                    """;
+                settle.ExecuteNonQuery();
+            }
+
+            using (var idx = conn.CreateCommand())
+            {
+                idx.Transaction = tx;
+                idx.CommandText = """
+                    CREATE UNIQUE INDEX IF NOT EXISTS UX_Purchases_ClientRequestId
+                    ON Purchases(ClientRequestId)
+                    WHERE ClientRequestId IS NOT NULL;
+                    """;
+                idx.ExecuteNonQuery();
+            }
+        }
+
+        if (TableExists(conn, tx, "PurchaseItems") && !ColumnExists(conn, tx, "PurchaseItems", "UnitSalePriceMinor"))
+        {
+            using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = "ALTER TABLE PurchaseItems ADD COLUMN UnitSalePriceMinor INTEGER NOT NULL DEFAULT 0;";
+            alter.ExecuteNonQuery();
+        }
+
+        if (TableExists(conn, tx, "Suppliers") && !ColumnExists(conn, tx, "Suppliers", "BalanceMinor"))
+        {
+            using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = "ALTER TABLE Suppliers ADD COLUMN BalanceMinor INTEGER NOT NULL DEFAULT 0;";
+            alter.ExecuteNonQuery();
+        }
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (5, 'PurchaseReceivingPayments', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Adds optional Strength (e.g. 500mg) to the medicine catalog. Existing rows keep NULL.
+    /// </summary>
+    private static void ApplyMigration6(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        if (TableExists(conn, tx, "Medicines") && !ColumnExists(conn, tx, "Medicines", "Strength"))
+        {
+            using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = "ALTER TABLE Medicines ADD COLUMN Strength TEXT NULL;";
+            alter.ExecuteNonQuery();
+        }
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (6, 'MedicineStrength', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Customers, sale AR fields, payment ledger with explicit allocations.
+    /// Historical completed sales are marked Paid; PaidAmountMinor normalized to never exceed NetTotal.
+    /// </summary>
+    private static void ApplyMigration7(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+
+        if (!TableExists(conn, tx, "Customers"))
+        {
+            using var create = conn.CreateCommand();
+            create.Transaction = tx;
+            create.CommandText = """
+                CREATE TABLE Customers (
+                    Id TEXT PRIMARY KEY,
+                    Name TEXT NOT NULL,
+                    Phone TEXT NULL,
+                    Address TEXT NULL,
+                    Notes TEXT NULL,
+                    BalanceMinor INTEGER NOT NULL DEFAULT 0,
+                    RowVersion INTEGER NOT NULL DEFAULT 1,
+                    CreatedAtUtc TEXT NOT NULL,
+                    UpdatedAtUtc TEXT NOT NULL,
+                    DeletedAtUtc TEXT NULL
+                );
+                """;
+            create.ExecuteNonQuery();
+        }
+
+        using (var idx = conn.CreateCommand())
+        {
+            idx.Transaction = tx;
+            idx.CommandText = """
+                CREATE INDEX IF NOT EXISTS IX_Customers_Name_Active
+                ON Customers(Name)
+                WHERE DeletedAtUtc IS NULL;
+                """;
+            idx.ExecuteNonQuery();
+        }
+
+        if (TableExists(conn, tx, "Sales"))
+        {
+            if (!ColumnExists(conn, tx, "Sales", "CustomerId"))
+            {
+                using var alter = conn.CreateCommand();
+                alter.Transaction = tx;
+                alter.CommandText = "ALTER TABLE Sales ADD COLUMN CustomerId TEXT NULL;";
+                alter.ExecuteNonQuery();
+            }
+
+            if (!ColumnExists(conn, tx, "Sales", "PaymentStatus"))
+            {
+                using var alter = conn.CreateCommand();
+                alter.Transaction = tx;
+                alter.CommandText = "ALTER TABLE Sales ADD COLUMN PaymentStatus TEXT NOT NULL DEFAULT 'Paid';";
+                alter.ExecuteNonQuery();
+            }
+
+            if (!ColumnExists(conn, tx, "Sales", "ClientRequestId"))
+            {
+                using var alter = conn.CreateCommand();
+                alter.Transaction = tx;
+                alter.CommandText = "ALTER TABLE Sales ADD COLUMN ClientRequestId TEXT NULL;";
+                alter.ExecuteNonQuery();
+            }
+
+            // Normalize historical cash tenders: PaidAmountMinor = applied amount (<= NetTotal).
+            using (var normalize = conn.CreateCommand())
+            {
+                normalize.Transaction = tx;
+                normalize.CommandText = """
+                    UPDATE Sales
+                    SET ChangeAmountMinor = CASE
+                            WHEN PaidAmountMinor > NetTotalMinor THEN PaidAmountMinor - NetTotalMinor
+                            ELSE ChangeAmountMinor
+                        END,
+                        PaidAmountMinor = CASE
+                            WHEN PaidAmountMinor > NetTotalMinor THEN NetTotalMinor
+                            ELSE PaidAmountMinor
+                        END,
+                        PaymentStatus = 'Paid'
+                    WHERE Status = 'Completed'
+                      AND ClientRequestId IS NULL
+                      AND PaymentStatus = 'Paid';
+                    """;
+                normalize.ExecuteNonQuery();
+            }
+
+            using (var idx = conn.CreateCommand())
+            {
+                idx.Transaction = tx;
+                idx.CommandText = """
+                    CREATE UNIQUE INDEX IF NOT EXISTS UX_Sales_ClientRequestId
+                    ON Sales(ClientRequestId)
+                    WHERE ClientRequestId IS NOT NULL;
+                    """;
+                idx.ExecuteNonQuery();
+            }
+
+            using (var idx = conn.CreateCommand())
+            {
+                idx.Transaction = tx;
+                idx.CommandText = """
+                    CREATE INDEX IF NOT EXISTS IX_Sales_CustomerId
+                    ON Sales(CustomerId)
+                    WHERE CustomerId IS NOT NULL;
+                    """;
+                idx.ExecuteNonQuery();
+            }
+        }
+
+        if (!TableExists(conn, tx, "SalePayments"))
+        {
+            using var create = conn.CreateCommand();
+            create.Transaction = tx;
+            create.CommandText = """
+                CREATE TABLE SalePayments (
+                    Id TEXT PRIMARY KEY,
+                    CustomerId TEXT NULL,
+                    AmountMinor INTEGER NOT NULL,
+                    PaymentMethod TEXT NOT NULL DEFAULT 'Cash',
+                    PaidAtUtc TEXT NOT NULL,
+                    RecordedByUserId TEXT NOT NULL,
+                    Notes TEXT NULL,
+                    ClientRequestId TEXT NULL,
+                    CreatedAtUtc TEXT NOT NULL,
+                    FOREIGN KEY (CustomerId) REFERENCES Customers(Id),
+                    FOREIGN KEY (RecordedByUserId) REFERENCES Users(Id)
+                );
+                """;
+            create.ExecuteNonQuery();
+        }
+
+        using (var idx = conn.CreateCommand())
+        {
+            idx.Transaction = tx;
+            idx.CommandText = """
+                CREATE UNIQUE INDEX IF NOT EXISTS UX_SalePayments_ClientRequestId
+                ON SalePayments(ClientRequestId)
+                WHERE ClientRequestId IS NOT NULL;
+                """;
+            idx.ExecuteNonQuery();
+        }
+
+        if (!TableExists(conn, tx, "SalePaymentAllocations"))
+        {
+            using var create = conn.CreateCommand();
+            create.Transaction = tx;
+            create.CommandText = """
+                CREATE TABLE SalePaymentAllocations (
+                    Id TEXT PRIMARY KEY,
+                    PaymentId TEXT NOT NULL,
+                    SaleId TEXT NOT NULL,
+                    AmountMinor INTEGER NOT NULL,
+                    FOREIGN KEY (PaymentId) REFERENCES SalePayments(Id),
+                    FOREIGN KEY (SaleId) REFERENCES Sales(Id)
+                );
+                """;
+            create.ExecuteNonQuery();
+        }
+
+        using (var idx = conn.CreateCommand())
+        {
+            idx.Transaction = tx;
+            idx.CommandText = """
+                CREATE INDEX IF NOT EXISTS IX_SalePaymentAllocations_SaleId
+                ON SalePaymentAllocations(SaleId);
+                """;
+            idx.ExecuteNonQuery();
+        }
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (7, 'SalesCustomersAndPayments', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Supplier AP ledger: PurchasePayments + allocations.
+    /// Backfills one payment per historical purchase with PaidAmountMinor &gt; 0 and a SupplierId.
+    /// Does not modify Suppliers.BalanceMinor or purchase totals/statuses.
+    /// Historical payment method is Other (unknown). RecordedByUserId comes from the purchase.
+    /// </summary>
+    private static void ApplyMigration8(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+
+        if (!TableExists(conn, tx, "PurchasePayments"))
+        {
+            using var create = conn.CreateCommand();
+            create.Transaction = tx;
+            create.CommandText = """
+                CREATE TABLE PurchasePayments (
+                    Id TEXT PRIMARY KEY,
+                    SupplierId TEXT NULL,
+                    AmountMinor INTEGER NOT NULL,
+                    PaymentMethod TEXT NOT NULL DEFAULT 'Other',
+                    PaidAtUtc TEXT NOT NULL,
+                    RecordedByUserId TEXT NOT NULL,
+                    Notes TEXT NULL,
+                    ClientRequestId TEXT NULL,
+                    CreatedAtUtc TEXT NOT NULL,
+                    FOREIGN KEY (SupplierId) REFERENCES Suppliers(Id),
+                    FOREIGN KEY (RecordedByUserId) REFERENCES Users(Id)
+                );
+                """;
+            create.ExecuteNonQuery();
+        }
+
+        using (var idx = conn.CreateCommand())
+        {
+            idx.Transaction = tx;
+            idx.CommandText = """
+                CREATE UNIQUE INDEX IF NOT EXISTS UX_PurchasePayments_ClientRequestId
+                ON PurchasePayments(ClientRequestId)
+                WHERE ClientRequestId IS NOT NULL;
+                """;
+            idx.ExecuteNonQuery();
+        }
+
+        using (var idx = conn.CreateCommand())
+        {
+            idx.Transaction = tx;
+            idx.CommandText = """
+                CREATE INDEX IF NOT EXISTS IX_PurchasePayments_SupplierId
+                ON PurchasePayments(SupplierId)
+                WHERE SupplierId IS NOT NULL;
+                """;
+            idx.ExecuteNonQuery();
+        }
+
+        if (!TableExists(conn, tx, "PurchasePaymentAllocations"))
+        {
+            using var create = conn.CreateCommand();
+            create.Transaction = tx;
+            create.CommandText = """
+                CREATE TABLE PurchasePaymentAllocations (
+                    Id TEXT PRIMARY KEY,
+                    PaymentId TEXT NOT NULL,
+                    PurchaseId TEXT NOT NULL,
+                    AmountMinor INTEGER NOT NULL,
+                    FOREIGN KEY (PaymentId) REFERENCES PurchasePayments(Id),
+                    FOREIGN KEY (PurchaseId) REFERENCES Purchases(Id)
+                );
+                """;
+            create.ExecuteNonQuery();
+        }
+
+        using (var idx = conn.CreateCommand())
+        {
+            idx.Transaction = tx;
+            idx.CommandText = """
+                CREATE INDEX IF NOT EXISTS IX_PurchasePaymentAllocations_PurchaseId
+                ON PurchasePaymentAllocations(PurchaseId);
+                """;
+            idx.ExecuteNonQuery();
+        }
+
+        // Idempotent backfill: one ledger row per paid purchase with a supplier.
+        if (TableExists(conn, tx, "Purchases") && ColumnExists(conn, tx, "Purchases", "PaidAmountMinor"))
+        {
+            using var select = conn.CreateCommand();
+            select.Transaction = tx;
+            select.CommandText = """
+                SELECT p.Id, p.SupplierId, p.PaidAmountMinor, p.PurchaseDateUtc, p.CreatedAtUtc, p.RecordedByUserId, p.InvoiceNumber
+                FROM Purchases p
+                WHERE p.PaidAmountMinor > 0
+                  AND p.SupplierId IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM PurchasePayments pp
+                      WHERE pp.ClientRequestId = 'purchase-init:' || p.Id
+                  );
+                """;
+            using var r = select.ExecuteReader();
+            var rows = new List<(string Id, string SupplierId, long Paid, string PaidAt, string Created, string UserId, string Inv)>();
+            while (r.Read())
+            {
+                rows.Add((
+                    r.GetString(0),
+                    r.GetString(1),
+                    r.GetInt64(2),
+                    r.GetString(3),
+                    r.GetString(4),
+                    r.GetString(5),
+                    r.GetString(6)));
+            }
+            r.Close();
+
+            foreach (var row in rows)
+            {
+                var paymentId = Guid.NewGuid().ToString("D");
+                var clientRequestId = "purchase-init:" + row.Id;
+
+                using (var insPay = conn.CreateCommand())
+                {
+                    insPay.Transaction = tx;
+                    insPay.CommandText = """
+                        INSERT INTO PurchasePayments (
+                            Id, SupplierId, AmountMinor, PaymentMethod, PaidAtUtc,
+                            RecordedByUserId, Notes, ClientRequestId, CreatedAtUtc
+                        ) VALUES (
+                            @Id, @SupplierId, @Amount, 'Other', @PaidAt,
+                            @UserId, @Notes, @ClientRequestId, @Created
+                        );
+                        """;
+                    insPay.Parameters.AddWithValue("@Id", paymentId);
+                    insPay.Parameters.AddWithValue("@SupplierId", row.SupplierId);
+                    insPay.Parameters.AddWithValue("@Amount", row.Paid);
+                    insPay.Parameters.AddWithValue("@PaidAt", row.PaidAt);
+                    insPay.Parameters.AddWithValue("@UserId", row.UserId);
+                    insPay.Parameters.AddWithValue("@Notes",
+                        $"دفعة أولية عند الاستلام (ترحيل تاريخي) — فاتورة {row.Inv}");
+                    insPay.Parameters.AddWithValue("@ClientRequestId", clientRequestId);
+                    insPay.Parameters.AddWithValue("@Created", row.Created);
+                    insPay.ExecuteNonQuery();
+                }
+
+                using var insAlloc = conn.CreateCommand();
+                insAlloc.Transaction = tx;
+                insAlloc.CommandText = """
+                    INSERT INTO PurchasePaymentAllocations (Id, PaymentId, PurchaseId, AmountMinor)
+                    VALUES (@Id, @PaymentId, @PurchaseId, @Amount);
+                    """;
+                insAlloc.Parameters.AddWithValue("@Id", Guid.NewGuid().ToString("D"));
+                insAlloc.Parameters.AddWithValue("@PaymentId", paymentId);
+                insAlloc.Parameters.AddWithValue("@PurchaseId", row.Id);
+                insAlloc.Parameters.AddWithValue("@Amount", row.Paid);
+                insAlloc.ExecuteNonQuery();
+            }
+        }
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (8, 'SupplierAccountsAndPayments', @Now);";
         mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
         mig.ExecuteNonQuery();
         tx.Commit();
