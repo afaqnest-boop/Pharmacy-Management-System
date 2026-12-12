@@ -31,7 +31,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         // Top toolbar card
         var topCard = AppTheme.CreateCardPanel(new Padding(14, 10, 14, 10));
         topCard.Dock = DockStyle.Top;
-        topCard.Height = 68;
+        topCard.Height = AppTheme.InputHeight() + 28;
 
         var topFlow = new FlowLayoutPanel
         {
@@ -41,9 +41,8 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             WrapContents = false
         };
 
-        _txtSearch = new KryptonTextBox { Width = 280, Height = 34, Margin = new Padding(8, 6, 0, 0) };
-        AppTheme.StyleTextBox(_txtSearch, 10f);
-        _txtSearch.StateCommon.Content.Padding = new Padding(6, 4, 6, 4);
+        _txtSearch = new KryptonTextBox { Width = 280, Margin = new Padding(8, 4, 0, 0) };
+        AppTheme.StyleTextBox(_txtSearch, 10.5f);
         _txtSearch.TextChanged += (_, _) => ApplyFilter();
 
         var lblSearchHint = new Label
@@ -62,6 +61,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             Margin = new Padding(12, 8, 0, 0)
         };
         _cmbFilter.Items.AddRange(["جميع الأدوية", "نواقص المخزون", "قريبة الانتهاء (90 يوم)", "منتهية الصلاحية"]);
+        AppTheme.StyleCombo(_cmbFilter);
         _cmbFilter.SelectedIndex = 0;
         _cmbFilter.SelectedIndexChanged += (_, _) => ApplyFilter();
 
@@ -286,6 +286,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
     private void OpenMedicineDialog(Medicine? existing)
     {
         using var dlg = new MedicineEditorDialog(_services, existing);
+        AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
         {
             _services.SyncCoordinator.NotifyLocalChange();
@@ -304,6 +305,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         }
 
         using var dlg = new BatchAdjustmentDialog(_services, med);
+        AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
         {
             _services.SyncCoordinator.NotifyLocalChange();

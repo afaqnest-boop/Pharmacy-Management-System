@@ -1,3 +1,5 @@
+using Pharmacy.Core.Common;
+
 namespace Pharmacy.Core.Entities;
 
 public static class StockMovementTypes
@@ -55,7 +57,7 @@ public sealed class PharmacySettings
     public string PharmacyName { get; set; } = "صيدلية الشفاء";
     public string Phone { get; set; } = string.Empty;
     public string Address { get; set; } = string.Empty;
-    public string CurrencySymbol { get; set; } = "ج.م";
+    public string CurrencySymbol { get; set; } = Money.DefaultSymbol;
     public string ReceiptFooter { get; set; } = "نتمنى لكم دوام الصحة والعافية";
     public string PrinterFormat { get; set; } = PrinterFormats.Thermal80mm;
     public string PrinterName { get; set; } = string.Empty; // Empty = Windows Default

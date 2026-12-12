@@ -5,6 +5,7 @@ namespace Pharmacy.Core.Common;
 public static class Money
 {
     public const int MinorUnitsPerMajor = 100;
+    public const string DefaultSymbol = "ر.ي";
 
     public static long FromDecimal(decimal amount) =>
         (long)Math.Round(amount * MinorUnitsPerMajor, 0, MidpointRounding.AwayFromZero);
@@ -15,7 +16,10 @@ public static class Money
     public static string Format(long minorUnits, string? currencySymbol = null)
     {
         var value = ToDecimal(minorUnits).ToString("N2", CultureInfo.InvariantCulture);
-        return string.IsNullOrWhiteSpace(currencySymbol) ? value : $"{value} {currencySymbol}";
+        if (string.IsNullOrWhiteSpace(currencySymbol))
+            return "\u200E" + value;
+        // Isolate the digits and the Arabic abbreviation so "ر.ي" does not split or flip.
+        return "\u200E" + value + "\u00A0\u202A" + currencySymbol + "\u202C";
     }
 }
 

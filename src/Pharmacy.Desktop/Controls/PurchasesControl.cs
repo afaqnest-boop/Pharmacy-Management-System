@@ -48,25 +48,20 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         RightToLeft = RightToLeft.Yes;
         Padding = new Padding(16);
 
-        var tabs = new TabControl
-        {
-            Dock = DockStyle.Fill,
-            RightToLeft = RightToLeft.Yes,
-            RightToLeftLayout = true,
-            Font = AppTheme.FontBold(10f)
-        };
+        var tabs = new PharmacyTabHost { Dock = DockStyle.Fill };
 
         // === TAB 1: New Purchase Invoice ===
-        var tabNew = new TabPage("تسجيل فاتورة مشتريات جديدة") { BackColor = AppTheme.CanvasBg, Padding = new Padding(10) };
+        var tabNew = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(4), RightToLeft = RightToLeft.Yes };
 
         var headerCard = AppTheme.CreateCardPanel(new Padding(14));
         headerCard.Dock = DockStyle.Top;
-        headerCard.Height = 96;
+        headerCard.Height = AppTheme.FieldStackHeight() + 28;
 
         var headerFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.White };
 
         _cmbSupplier = new KryptonComboBox { Width = 220, DropDownStyle = ComboBoxStyle.DropDownList };
-        var btnQuickSupplier = new KryptonButton { Text = "+ مورد جديد", Size = new Size(105, 32), Margin = new Padding(8, 22, 0, 0) };
+        AppTheme.StyleCombo(_cmbSupplier);
+        var btnQuickSupplier = new KryptonButton { Text = "+ مورد جديد", Size = new Size(105, 36), Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
         AppTheme.StyleSecondaryButton(btnQuickSupplier, 9f);
         btnQuickSupplier.Click += (_, _) => AddSupplierDialog();
 
@@ -84,15 +79,18 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
         var itemEntryCard = AppTheme.CreateCardPanel(new Padding(14));
         itemEntryCard.Dock = DockStyle.Top;
-        itemEntryCard.Height = 98;
+        itemEntryCard.Height = AppTheme.FieldStackHeight() + 28;
         itemEntryCard.Margin = new Padding(0, 10, 0, 10);
 
         var itemFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.White };
 
         _numQty = new KryptonNumericUpDown { Width = 80, Minimum = 1, Maximum = 100_000, Value = 10 };
+        AppTheme.StyleNumeric(_numQty);
         _numUnitCost = new KryptonNumericUpDown { Width = 105, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
+        AppTheme.StyleNumeric(_numUnitCost);
 
         _cmbMedicine = new KryptonComboBox { Width = 230, DropDownStyle = ComboBoxStyle.DropDownList };
+        AppTheme.StyleCombo(_cmbMedicine);
         _cmbMedicine.SelectedIndexChanged += (_, _) =>
         {
             if (_cmbMedicine.SelectedIndex >= 0 && _cmbMedicine.SelectedIndex < _medicines.Count)
@@ -104,15 +102,16 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _txtBatchNumber = new KryptonTextBox { Width = 115, Text = $"B-{DateTime.Today:yyyyMM}" };
         AppTheme.StyleTextBox(_txtBatchNumber);
 
-        _dtExpiry = new KryptonDateTimePicker { Width = 125, Format = DateTimePickerFormat.Short, Value = DateTime.Today.AddYears(1) };
+        _dtExpiry = new KryptonDateTimePicker { Width = 176, Format = DateTimePickerFormat.Short, Value = DateTime.Today.AddYears(1) };
+        AppTheme.StyleDate(_dtExpiry);
 
-        var btnAddLine = new KryptonButton { Text = "+ إضافة للفاتورة", Size = new Size(135, 34), Margin = new Padding(8, 22, 0, 0) };
+        var btnAddLine = new KryptonButton { Text = "+ إضافة للفاتورة", Size = new Size(150, 36), Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
         AppTheme.StylePrimaryButton(btnAddLine, 9.5f);
         btnAddLine.Click += (_, _) => AddDraftItem();
 
         itemFlow.Controls.Add(WrapField("الدواء", _cmbMedicine, 232));
         itemFlow.Controls.Add(WrapField("رقم التشغيلة", _txtBatchNumber, 118));
-        itemFlow.Controls.Add(WrapField("تاريخ الصلاحية", _dtExpiry, 128));
+        itemFlow.Controls.Add(WrapField("تاريخ الصلاحية", _dtExpiry, 188));
         itemFlow.Controls.Add(WrapField("الكمية", _numQty, 84));
         itemFlow.Controls.Add(WrapField("تكلفة الوحدة", _numUnitCost, 108));
         itemFlow.Controls.Add(btnAddLine);
@@ -174,7 +173,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         tabNew.Controls.Add(headerCard);
 
         // === TAB 2: Recent Purchases & Suppliers ===
-        var tabHistory = new TabPage("سجل فواتير المشتريات والموردين") { BackColor = AppTheme.CanvasBg, Padding = new Padding(10) };
+        var tabHistory = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(4), RightToLeft = RightToLeft.Yes };
 
         var historySplit = new TableLayoutPanel
         {
@@ -242,23 +241,31 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         historySplit.Controls.Add(suppliersCard, 1, 0);
         tabHistory.Controls.Add(historySplit);
 
-        tabs.TabPages.Add(tabNew);
-        tabs.TabPages.Add(tabHistory);
+        tabs.AddPage("فاتورة جديدة", tabNew);
+        tabs.AddPage("السجل والموردون", tabHistory);
         Controls.Add(tabs);
     }
 
     private static Panel WrapField(string label, Control ctrl, int width)
     {
-        var p = new Panel { Width = width, Height = 62, Margin = new Padding(8, 2, 0, 0), BackColor = Color.White };
+        ctrl.Height = Math.Max(ctrl.Height, AppTheme.InputHeight());
         ctrl.Dock = DockStyle.Top;
+        var p = new Panel
+        {
+            Width = Math.Max(width, ctrl.Width + 8),
+            Height = AppTheme.FieldStackHeight(),
+            Margin = new Padding(8, 2, 0, 0),
+            BackColor = Color.White
+        };
         p.Controls.Add(ctrl);
         p.Controls.Add(new Label
         {
             Text = label,
-            Font = AppTheme.FontBold(8.5f),
+            Font = AppTheme.FontBold(10.5f),
             ForeColor = AppTheme.TextMuted,
             Dock = DockStyle.Top,
-            Height = 20,
+            Height = AppTheme.CaptionHeight(),
+            RightToLeft = RightToLeft.No,
             TextAlign = ContentAlignment.MiddleRight
         });
         return p;
@@ -441,10 +448,12 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
         footer.Controls.Add(btnCancel);
         footer.Controls.Add(btnSave);
-        dlg.Controls.Add(body);
-        dlg.Controls.Add(footer);
+        var host = AppTheme.ClientHost(dlg);
+        host.Controls.Add(body);
+        host.Controls.Add(footer);
         dlg.AcceptButton = btnSave;
 
+        AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
             RefreshData();
     }

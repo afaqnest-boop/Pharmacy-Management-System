@@ -31,6 +31,11 @@ public sealed class SalesRepository
             throw new ArgumentException("المستخدم غير محدد.");
         if (request.DiscountMinor < 0)
             throw new ArgumentException("الخصم لا يمكن أن يكون سالباً.");
+        var discountReason = string.IsNullOrWhiteSpace(request.DiscountReason)
+            ? null
+            : request.DiscountReason.Trim();
+        if (request.DiscountMinor > 0 && string.IsNullOrWhiteSpace(discountReason))
+            throw new ArgumentException("أدخل سبب الخصم");
 
         return _uow.Execute((conn, tx) =>
         {
@@ -187,6 +192,7 @@ public sealed class SalesRepository
                 CustomerName = string.IsNullOrWhiteSpace(request.CustomerName) ? null : request.CustomerName.Trim(),
                 SubtotalMinor = subtotalMinor,
                 DiscountMinor = request.DiscountMinor,
+                DiscountReason = discountReason,
                 NetTotalMinor = netTotalMinor,
                 PaidAmountMinor = paidMinor,
                 ChangeAmountMinor = changeMinor,
@@ -204,11 +210,11 @@ public sealed class SalesRepository
                 insSale.CommandText = """
                     INSERT INTO Sales (
                         Id, PharmacyId, DeviceId, InvoiceNumber, SaleDateUtc, CustomerName,
-                        SubtotalMinor, DiscountMinor, NetTotalMinor, PaidAmountMinor, ChangeAmountMinor,
+                        SubtotalMinor, DiscountMinor, DiscountReason, NetTotalMinor, PaidAmountMinor, ChangeAmountMinor,
                         PaymentMethod, Status, CashierUserId, CreatedAtUtc
                     ) VALUES (
                         @Id, @PharmacyId, @DeviceId, @InvoiceNumber, @SaleDateUtc, @CustomerName,
-                        @SubtotalMinor, @DiscountMinor, @NetTotalMinor, @PaidAmountMinor, @ChangeAmountMinor,
+                        @SubtotalMinor, @DiscountMinor, @DiscountReason, @NetTotalMinor, @PaidAmountMinor, @ChangeAmountMinor,
                         @PaymentMethod, @Status, @CashierUserId, @Now
                     );
                     """;
@@ -220,6 +226,7 @@ public sealed class SalesRepository
                 insSale.Parameters.AddWithValue("@CustomerName", (object?)sale.CustomerName ?? DBNull.Value);
                 insSale.Parameters.AddWithValue("@SubtotalMinor", sale.SubtotalMinor);
                 insSale.Parameters.AddWithValue("@DiscountMinor", sale.DiscountMinor);
+                insSale.Parameters.AddWithValue("@DiscountReason", (object?)sale.DiscountReason ?? DBNull.Value);
                 insSale.Parameters.AddWithValue("@NetTotalMinor", sale.NetTotalMinor);
                 insSale.Parameters.AddWithValue("@PaidAmountMinor", sale.PaidAmountMinor);
                 insSale.Parameters.AddWithValue("@ChangeAmountMinor", sale.ChangeAmountMinor);
@@ -410,7 +417,7 @@ public sealed class SalesRepository
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT s.Id, s.PharmacyId, s.DeviceId, s.InvoiceNumber, s.SaleDateUtc, s.CustomerName,
-                   s.SubtotalMinor, s.DiscountMinor, s.NetTotalMinor, s.PaidAmountMinor, s.ChangeAmountMinor,
+                   s.SubtotalMinor, s.DiscountMinor, s.DiscountReason, s.NetTotalMinor, s.PaidAmountMinor, s.ChangeAmountMinor,
                    s.PaymentMethod, s.Status, s.CashierUserId, u.FullName, s.CreatedAtUtc
             FROM Sales s
             INNER JOIN Users u ON u.Id = s.CashierUserId
@@ -433,14 +440,15 @@ public sealed class SalesRepository
                     CustomerName = r.IsDBNull(5) ? null : r.GetString(5),
                     SubtotalMinor = r.GetInt64(6),
                     DiscountMinor = r.GetInt64(7),
-                    NetTotalMinor = r.GetInt64(8),
-                    PaidAmountMinor = r.GetInt64(9),
-                    ChangeAmountMinor = r.GetInt64(10),
-                    PaymentMethod = r.GetString(11),
-                    Status = r.GetString(12),
-                    CashierUserId = r.GetString(13),
-                    CashierFullName = r.GetString(14),
-                    CreatedAtUtc = r.GetString(15)
+                    DiscountReason = r.IsDBNull(8) ? null : r.GetString(8),
+                    NetTotalMinor = r.GetInt64(9),
+                    PaidAmountMinor = r.GetInt64(10),
+                    ChangeAmountMinor = r.GetInt64(11),
+                    PaymentMethod = r.GetString(12),
+                    Status = r.GetString(13),
+                    CashierUserId = r.GetString(14),
+                    CashierFullName = r.GetString(15),
+                    CreatedAtUtc = r.GetString(16)
                 };
             }
         }
@@ -482,7 +490,7 @@ public sealed class SalesRepository
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT s.Id, s.PharmacyId, s.DeviceId, s.InvoiceNumber, s.SaleDateUtc, s.CustomerName,
-                   s.SubtotalMinor, s.DiscountMinor, s.NetTotalMinor, s.PaidAmountMinor, s.ChangeAmountMinor,
+                   s.SubtotalMinor, s.DiscountMinor, s.DiscountReason, s.NetTotalMinor, s.PaidAmountMinor, s.ChangeAmountMinor,
                    s.PaymentMethod, s.Status, s.CashierUserId, u.FullName, s.CreatedAtUtc
             FROM Sales s
             INNER JOIN Users u ON u.Id = s.CashierUserId
@@ -505,14 +513,15 @@ public sealed class SalesRepository
                 CustomerName = r.IsDBNull(5) ? null : r.GetString(5),
                 SubtotalMinor = r.GetInt64(6),
                 DiscountMinor = r.GetInt64(7),
-                NetTotalMinor = r.GetInt64(8),
-                PaidAmountMinor = r.GetInt64(9),
-                ChangeAmountMinor = r.GetInt64(10),
-                PaymentMethod = r.GetString(11),
-                Status = r.GetString(12),
-                CashierUserId = r.GetString(13),
-                CashierFullName = r.GetString(14),
-                CreatedAtUtc = r.GetString(15)
+                DiscountReason = r.IsDBNull(8) ? null : r.GetString(8),
+                NetTotalMinor = r.GetInt64(9),
+                PaidAmountMinor = r.GetInt64(10),
+                ChangeAmountMinor = r.GetInt64(11),
+                PaymentMethod = r.GetString(12),
+                Status = r.GetString(13),
+                CashierUserId = r.GetString(14),
+                CashierFullName = r.GetString(15),
+                CreatedAtUtc = r.GetString(16)
             });
         }
         return list;

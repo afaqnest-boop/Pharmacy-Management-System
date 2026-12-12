@@ -82,6 +82,7 @@ public sealed class CheckoutDialog : KryptonForm
         };
         _cmbPayment.Items.Add("نقدي (كاش)");
         _cmbPayment.Items.Add("بطاقة / دفع إلكتروني");
+        AppTheme.StyleCombo(_cmbPayment);
         _cmbPayment.SelectedIndex = 0;
         AddLabeledControl(body, "طريقة الدفع", _cmbPayment, 64);
 
@@ -94,6 +95,7 @@ public sealed class CheckoutDialog : KryptonForm
             Minimum = 0m,
             Value = Money.ToDecimal(netTotalMinor)
         };
+        AppTheme.StyleNumeric(_numPaid, 12f);
         _numPaid.StateCommon.Content.Font = AppTheme.FontBold(12f);
         _numPaid.ValueChanged += (_, _) => UpdateChange();
         AddLabeledControl(body, $"المبلغ المدفوع ({currency})", _numPaid, 66);
@@ -144,6 +146,8 @@ public sealed class CheckoutDialog : KryptonForm
             Dock = DockStyle.Top,
             Height = 26
         };
+        AppTheme.StyleCheck(_chkPrintReceipt);
+        AppTheme.StyleCheck(_chkPreviewReceipt);
         printWrap.Controls.Add(_chkPreviewReceipt);
         printWrap.Controls.Add(_chkPrintReceipt);
         body.Controls.Add(printWrap);
@@ -168,10 +172,12 @@ public sealed class CheckoutDialog : KryptonForm
         footer.Controls.Add(btnCancel);
         footer.Controls.Add(btnConfirm);
 
-        Controls.Add(body);
-        Controls.Add(footer);
-        Controls.Add(header);
+        var host = AppTheme.ClientHost(this);
+        host.Controls.Add(body);
+        host.Controls.Add(footer);
+        host.Controls.Add(header);
 
+        AppTheme.PolishText(this);
         AcceptButton = btnConfirm;
         CancelButton = btnCancel;
         Shown += (_, _) => _numPaid.Focus();

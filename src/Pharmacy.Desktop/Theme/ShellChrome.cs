@@ -19,9 +19,10 @@ public sealed class SidebarNavItem : Control
     public SidebarNavItem()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-        Height = 46;
+        Height = 50;
         Cursor = Cursors.Hand;
         Margin = new Padding(0, 2, 0, 2);
+        AccessibleRole = AccessibleRole.PushButton;
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hot = true; Invalidate(); base.OnMouseEnter(e); }
@@ -49,7 +50,7 @@ public sealed class SidebarNavItem : Control
         }
 
         using var iconFont = new Font("Segoe MDL2 Assets", 12f);
-        using var textFont = AppTheme.FontBold(10.5f);
+        using var textFont = AppTheme.FontBold(11.5f);
         using var brush = new SolidBrush(Active || _hot ? Color.White : AppTheme.SidebarText);
         using var iconFormat = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
         var iconRect = rtl ? new RectangleF(Width - 48, 0, 28, Height) : new RectangleF(20, 0, 28, Height);
@@ -59,7 +60,7 @@ public sealed class SidebarNavItem : Control
         {
             Alignment = rtl ? StringAlignment.Far : StringAlignment.Near,
             LineAlignment = StringAlignment.Center,
-            FormatFlags = rtl ? StringFormatFlags.DirectionRightToLeft : 0,
+            FormatFlags = (rtl ? StringFormatFlags.DirectionRightToLeft : 0) | StringFormatFlags.NoWrap,
             Trimming = StringTrimming.EllipsisCharacter
         };
         g.DrawString(Label, textFont, brush, textRect, textFormat);
@@ -95,7 +96,7 @@ public sealed class MetricCard : Control
     public MetricCard()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-        Height = 118;
+        Height = 138;
         Margin = new Padding(8);
         BackColor = AppTheme.CardBg;
     }
@@ -124,22 +125,31 @@ public sealed class MetricCard : Control
         var bar = rtl ? new Rectangle(Width - 8, 16, 4, Height - 32) : new Rectangle(4, 16, 4, Height - 32);
         g.FillRectangle(accent, bar);
 
-        using var titleFont = AppTheme.FontRegular(9.5f);
-        using var valueFont = AppTheme.FontHeading(16f);
-        using var hintFont = AppTheme.FontRegular(8.5f);
+        using var titleFont = AppTheme.FontRegular(11f);
+        using var valueFont = AppTheme.FontHeading(18f);
+        using var hintFont = AppTheme.FontRegular(10.5f);
         using var titleBrush = new SolidBrush(AppTheme.TextMuted);
         using var valueBrush = new SolidBrush(AppTheme.TextPrimary);
         using var hintBrush = new SolidBrush(Accent);
         using var format = new StringFormat
         {
             Alignment = rtl ? StringAlignment.Far : StringAlignment.Near,
-            FormatFlags = rtl ? StringFormatFlags.DirectionRightToLeft : 0,
+            LineAlignment = StringAlignment.Near,
+            FormatFlags = (rtl ? StringFormatFlags.DirectionRightToLeft : 0) | StringFormatFlags.NoWrap,
             Trimming = StringTrimming.EllipsisCharacter
         };
-        var text = new RectangleF(16, 16, Width - 36, Height - 28);
-        g.DrawString(Title, titleFont, titleBrush, new RectangleF(text.X, text.Y, text.Width, 22), format);
-        g.DrawString(ValueText, valueFont, valueBrush, new RectangleF(text.X, text.Y + 28, text.Width, 32), format);
-        g.DrawString(Hint, hintFont, hintBrush, new RectangleF(text.X, text.Y + 66, text.Width, 22), format);
+        // Cairo's reported line height is taller than the glyphs. Size the
+        // three lines from the point size so the hint stays inside the card.
+        float Line(float points) => points * g.DpiY / 72f * 1.55f;
+        var titleH = Line(11f);
+        var valueH = Line(18f);
+        var hintH = Line(10.5f);
+        var x = 16f;
+        var w = Math.Max(20, Width - 32);
+        var y = 12f;
+        g.DrawString(Title, titleFont, titleBrush, new RectangleF(x, y, w, titleH), format);
+        g.DrawString(ValueText, valueFont, valueBrush, new RectangleF(x, y + titleH, w, valueH), format);
+        g.DrawString(Hint, hintFont, hintBrush, new RectangleF(x, y + titleH + valueH + 2, w, hintH), format);
     }
 }
 
@@ -177,11 +187,11 @@ public sealed class LightSalesChart : Control
             return;
         }
 
-        var plot = new Rectangle(48, 16, Width - 64, Height - 48);
+        var plot = new Rectangle(48, 12, Width - 64, Height - 56);
         var max = Points.Max(p => p.Value);
         if (max <= 0) max = 1;
         using var gridPen = new Pen(AppTheme.BorderColor);
-        using var labelFont = AppTheme.FontRegular(8f);
+        using var labelFont = AppTheme.FontRegular(10f);
         using var labelBrush = new SolidBrush(AppTheme.TextMuted);
         for (var i = 0; i <= 3; i++)
         {
@@ -203,13 +213,24 @@ public sealed class LightSalesChart : Control
 
         if (pts.Length >= 2)
         {
-            using var line = new Pen(AppTheme.Primary, 2.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            var fillPts = new PointF[pts.Length + 2];
+            Array.Copy(pts, fillPts, pts.Length);
+            fillPts[^2] = new PointF(pts[^1].X, plot.Bottom);
+            fillPts[^1] = new PointF(pts[0].X, plot.Bottom);
+            using var area = new SolidBrush(Color.FromArgb(36, AppTheme.Primary));
+            g.FillPolygon(area, fillPts);
+
+            using var line = new Pen(AppTheme.Primary, 2.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
             g.DrawLines(line, pts);
         }
 
         using var dot = new SolidBrush(AppTheme.Primary);
+        using var halo = new Pen(Color.White, 2f);
         foreach (var p in pts)
-            g.FillEllipse(dot, p.X - 3.5f, p.Y - 3.5f, 7, 7);
+        {
+            g.FillEllipse(dot, p.X - 4.5f, p.Y - 4.5f, 9, 9);
+            g.DrawEllipse(halo, p.X - 4.5f, p.Y - 4.5f, 9, 9);
+        }
     }
 }
 
@@ -241,22 +262,22 @@ public sealed class RecentSalesList : Control
     {
         var g = e.Graphics;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-        using var titleFont = AppTheme.FontBold(9.5f);
-        using var subFont = AppTheme.FontRegular(8.5f);
+        using var titleFont = AppTheme.FontBold(11f);
+        using var subFont = AppTheme.FontRegular(10.5f);
         using var text = new SolidBrush(AppTheme.TextPrimary);
         using var muted = new SolidBrush(AppTheme.TextMuted);
         using var line = new Pen(AppTheme.BorderColor);
         var rtl = RightToLeft == RightToLeft.Yes;
         using var format = new StringFormat
         {
-            Alignment = StringAlignment.Near,
-            FormatFlags = rtl ? StringFormatFlags.DirectionRightToLeft : 0,
+            Alignment = rtl ? StringAlignment.Far : StringAlignment.Near,
+            FormatFlags = (rtl ? StringFormatFlags.DirectionRightToLeft : 0) | StringFormatFlags.NoWrap,
             Trimming = StringTrimming.EllipsisCharacter
         };
 
         if (Rows.Count == 0)
         {
-            g.DrawString("لا توجد عمليات بيع حديثة.", titleFont, muted, new RectangleF(8, 12, Width - 16, 28), format);
+            g.DrawString("لا توجد عمليات بيع حديثة.", titleFont, muted, new RectangleF(12, 14, Width - 24, titleFont.Height + 6), format);
             return;
         }
 
@@ -264,9 +285,9 @@ public sealed class RecentSalesList : Control
         foreach (var row in Rows)
         {
             if (y > Height - 8) break;
-            g.DrawString(row.Title, titleFont, text, new RectangleF(8, y, Width - 16, 20), format);
-            g.DrawString($"{row.Detail}   ·   {row.When}", subFont, muted, new RectangleF(8, y + 20, Width - 16, 18), format);
-            y += 46;
+            g.DrawString(row.Title, titleFont, text, new RectangleF(12, y, Width - 24, titleFont.Height + 2), format);
+            g.DrawString($"{row.Detail}   ·   {row.When}", subFont, muted, new RectangleF(12, y + titleFont.Height, Width - 24, subFont.Height + 2), format);
+            y += titleFont.Height + subFont.Height + 8;
             g.DrawLine(line, 8, y, Width - 8, y);
             y += 6;
         }

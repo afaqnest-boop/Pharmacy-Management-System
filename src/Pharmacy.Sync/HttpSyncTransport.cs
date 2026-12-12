@@ -29,14 +29,15 @@ public sealed class HttpSyncTransport : ISyncTransport, IDisposable
         get
         {
             var s = _settingsRepository.GetSettings();
-            return s.SyncEnabled && TryBuildBaseUri(s.CloudBaseUrl, out _);
+            return TryBuildBaseUri(s.CloudBaseUrl, out _)
+                && !string.IsNullOrWhiteSpace(s.CloudApiToken);
         }
     }
 
     public async Task<bool> CheckHealthAsync(CancellationToken ct = default)
     {
         var s = _settingsRepository.GetSettings();
-        if (!s.SyncEnabled || !TryBuildBaseUri(s.CloudBaseUrl, out var baseUri))
+        if (!TryBuildBaseUri(s.CloudBaseUrl, out var baseUri) || string.IsNullOrWhiteSpace(s.CloudApiToken))
             return false;
 
         try
@@ -74,7 +75,10 @@ public sealed class HttpSyncTransport : ISyncTransport, IDisposable
 
         if (!resp.IsSuccessStatusCode)
         {
-            throw new HttpRequestException($"فشل إرسال الدفعة للسحابة (HTTP {(int)resp.StatusCode}): {body}");
+            if (resp.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+                throw new HttpRequestException("فشل المصادقة مع الخادم. تحقق من مفتاح الأمان ثم أعد المحاولة.");
+
+            throw new HttpRequestException($"فشل إرسال الدفعة للسحابة (HTTP {(int)resp.StatusCode}).");
         }
 
         return JsonSerializer.Deserialize<SyncPushResponse>(body, JsonOptions)

@@ -47,6 +47,11 @@ public sealed class DatabaseInitializer
             ApplyMigration3(conn);
         }
 
+        if (GetCurrentVersion(conn) < 4)
+        {
+            ApplyMigration4(conn);
+        }
+
         SeedDefaultsIfNeeded(conn);
 
         if (!string.IsNullOrWhiteSpace(bundledCloudConfigPath) && File.Exists(bundledCloudConfigPath))
@@ -452,6 +457,53 @@ public sealed class DatabaseInitializer
         }
     }
 
+    /// <summary>
+    /// Adds an optional discount-reason column for internal sale review (not printed on receipts).
+    /// Existing rows keep NULL; no data is wiped.
+    /// </summary>
+    private static void ApplyMigration4(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        if (TableExists(conn, tx, "Sales") && !ColumnExists(conn, tx, "Sales", "DiscountReason"))
+        {
+            using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = "ALTER TABLE Sales ADD COLUMN DiscountReason TEXT NULL;";
+            alter.ExecuteNonQuery();
+        }
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (4, 'SaleDiscountReason', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    private static bool TableExists(SqliteConnection conn, SqliteTransaction tx, string table)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = @Name LIMIT 1;";
+        cmd.Parameters.AddWithValue("@Name", table);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    private static bool ColumnExists(SqliteConnection conn, SqliteTransaction tx, string table, string column)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = $"PRAGMA table_info({table});";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
     private static void SeedDefaultsIfNeeded(SqliteConnection conn)
     {
         var now = UtcClock.NowIso();
@@ -501,7 +553,7 @@ public sealed class DatabaseInitializer
             ["PharmacyName"] = "صيدلية الشفاء",
             ["Phone"] = "",
             ["Address"] = "",
-            ["CurrencySymbol"] = "ج.م",
+            ["CurrencySymbol"] = Money.DefaultSymbol,
             ["ReceiptFooter"] = "نتمنى لكم دوام الصحة والعافية",
             ["PrinterFormat"] = PrinterFormats.Thermal80mm,
             ["PrinterName"] = "",
@@ -524,6 +576,16 @@ public sealed class DatabaseInitializer
             ins.Parameters.AddWithValue("@Now", now);
             ins.ExecuteNonQuery();
         }
+
+        using var currency = conn.CreateCommand();
+        currency.CommandText = """
+            UPDATE AppSettings
+            SET Value = @Value, UpdatedAtUtc = @Now
+            WHERE Key = 'CurrencySymbol' AND Value IN ('ج.م', '');
+            """;
+        currency.Parameters.AddWithValue("@Value", Money.DefaultSymbol);
+        currency.Parameters.AddWithValue("@Now", now);
+        currency.ExecuteNonQuery();
     }
 
     private static void TryApplyBundledCloudConfig(SqliteConnection conn, string configPath)

@@ -60,6 +60,7 @@ public sealed class SalesPurchasesAndReportsTests
             CustomerName = "أحمد علي",
             CashierUserId = admin.Id,
             DiscountMinor = Money.FromDecimal(20m),
+            DiscountReason = "عرض ترويجي",
             PaidAmountMinor = Money.FromDecimal(600m),
             Items =
             [
@@ -76,6 +77,8 @@ public sealed class SalesPurchasesAndReportsTests
         Assert.Equal(Money.FromDecimal(600m), sale.SubtotalMinor);
         Assert.Equal(Money.FromDecimal(580m), sale.NetTotalMinor);
         Assert.Equal(Money.FromDecimal(20m), sale.ChangeAmountMinor);
+        Assert.Equal("عرض ترويجي", sale.DiscountReason);
+        Assert.Equal("عرض ترويجي", fx.Sales.GetById(sale.Id)?.DiscountReason);
         Assert.Equal(2, sale.Items.Count);
         Assert.Equal(3, sale.Items[0].Quantity);
         Assert.Equal(Money.FromDecimal(70m), sale.Items[0].UnitCostMinor);

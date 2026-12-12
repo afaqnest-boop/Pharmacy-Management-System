@@ -65,7 +65,7 @@ public sealed class FirstRunWelcomeForm : KryptonForm
         _txtName = AddField(body, "اسم الصيدلية", s.PharmacyName);
         _txtPhone = AddField(body, "رقم الهاتف (اختياري)", s.Phone);
         _txtAddress = AddField(body, "العنوان (اختياري)", s.Address);
-        _txtCurrency = AddField(body, "رمز العملة (مثال: ج.م / ر.س / د.ع / $)", s.CurrencySymbol);
+        _txtCurrency = AddField(body, "رمز العملة", s.CurrencySymbol);
 
         var footer = new Panel
         {
@@ -86,10 +86,12 @@ public sealed class FirstRunWelcomeForm : KryptonForm
         footer.Controls.Add(btnSkip);
         footer.Controls.Add(btnSave);
 
-        Controls.Add(body);
-        Controls.Add(footer);
-        Controls.Add(header);
+        var host = AppTheme.ClientHost(this);
+        host.Controls.Add(body);
+        host.Controls.Add(footer);
+        host.Controls.Add(header);
 
+        AppTheme.PolishText(this);
         AcceptButton = btnSave;
     }
 
