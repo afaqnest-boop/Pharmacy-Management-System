@@ -1,0 +1,65 @@
+namespace Pharmacy.Core.Entities;
+
+public static class PaymentMethods
+{
+    public const string Cash = "Cash";
+    public const string Card = "Card";
+}
+
+public static class SaleStatuses
+{
+    public const string Completed = "Completed";
+    public const string Voided = "Voided";
+}
+
+public sealed class Sale
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("D");
+    public string PharmacyId { get; set; } = string.Empty;
+    public string DeviceId { get; set; } = string.Empty;
+    public string InvoiceNumber { get; set; } = string.Empty;
+    public string SaleDateUtc { get; set; } = string.Empty;
+    public string? CustomerName { get; set; }
+    public long SubtotalMinor { get; set; }
+    public long DiscountMinor { get; set; }
+    public long NetTotalMinor { get; set; }
+    public long PaidAmountMinor { get; set; }
+    public long ChangeAmountMinor { get; set; }
+    public string PaymentMethod { get; set; } = PaymentMethods.Cash;
+    public string Status { get; set; } = SaleStatuses.Completed;
+    public string CashierUserId { get; set; } = string.Empty;
+    public string? CashierFullName { get; set; }
+    public string CreatedAtUtc { get; set; } = string.Empty;
+    public List<SaleItem> Items { get; set; } = [];
+}
+
+public sealed class SaleItem
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("D");
+    public string SaleId { get; set; } = string.Empty;
+    public string MedicineId { get; set; } = string.Empty;
+    public string MedicineArabicName { get; set; } = string.Empty;
+    public string? BatchId { get; set; }
+    public int Quantity { get; set; }
+    public long UnitPriceMinor { get; set; }
+    public long UnitCostMinor { get; set; }
+    public long LineTotalMinor { get; set; }
+}
+
+public sealed class SaleCheckoutRequest
+{
+    public string? CustomerName { get; set; }
+    public long DiscountMinor { get; set; }
+    public long PaidAmountMinor { get; set; }
+    public string PaymentMethod { get; set; } = PaymentMethods.Cash;
+    public string CashierUserId { get; set; } = string.Empty;
+    public DateTime? SaleDateUtcOverride { get; set; }
+    public List<SaleCheckoutItemRequest> Items { get; set; } = [];
+}
+
+public sealed class SaleCheckoutItemRequest
+{
+    public string MedicineId { get; set; } = string.Empty;
+    public int Quantity { get; set; }
+    public long UnitPriceMinor { get; set; }
+}

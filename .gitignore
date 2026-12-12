@@ -1,0 +1,39 @@
+## Build
+**/bin/
+**/obj/
+**/out/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+
+## NuGet
+**/packages/
+*.nupkg
+project.lock.json
+
+## Test / coverage
+TestResults/
+coverage/
+*.coverage
+*.coveragexml
+
+## OS / IDE
+Thumbs.db
+Desktop.ini
+.DS_Store
+.idea/
+*.swp
+
+## Local / secrets
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+error.log
+login-qa.png
+
+## Third-party source (app uses Krypton.Toolkit NuGet)
+Krypton-master/

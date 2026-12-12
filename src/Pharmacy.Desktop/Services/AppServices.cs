@@ -1,0 +1,86 @@
+using Pharmacy.Core.Entities;
+using Pharmacy.Data.Database;
+using Pharmacy.Data.Repositories;
+using Pharmacy.Sync;
+
+namespace Pharmacy.Desktop.Services;
+
+public sealed class AppServices : IDisposable
+{
+    public SqliteConnectionFactory ConnectionFactory { get; }
+    public SqliteUnitOfWork UnitOfWork { get; }
+    public DatabaseInitializer Initializer { get; }
+    public DatabaseBackupService BackupService { get; }
+
+    public UserRepository Users { get; }
+    public SettingsRepository Settings { get; }
+    public SupplierRepository Suppliers { get; }
+    public MedicineRepository Medicines { get; }
+    public PurchaseRepository Purchases { get; }
+    public SalesRepository Sales { get; }
+    public ReportRepository Reports { get; }
+    public SyncRepository SyncRepo { get; }
+
+    public ConnectivityMonitor Connectivity { get; }
+    public HttpSyncTransport SyncTransport { get; }
+    public SyncCoordinator SyncCoordinator { get; }
+
+    public User? CurrentUser { get; set; }
+    public PharmacySettings CurrentSettings { get; private set; }
+
+    public AppServices(string? databasePath = null)
+    {
+        var dbPath = databasePath ?? SqliteConnectionFactory.GetDefaultDatabasePath();
+        ConnectionFactory = new SqliteConnectionFactory(dbPath);
+        UnitOfWork = new SqliteUnitOfWork(ConnectionFactory);
+        Initializer = new DatabaseInitializer(ConnectionFactory);
+        BackupService = new DatabaseBackupService(ConnectionFactory);
+
+        // Zero-config first-run bootstrap + optional bundled cloud.config.json next to executable
+        var bundledCloudConfig = Path.Combine(AppContext.BaseDirectory, "cloud.config.json");
+        Initializer.Initialize(bundledCloudConfig);
+
+        Users = new UserRepository(ConnectionFactory, UnitOfWork);
+        Settings = new SettingsRepository(ConnectionFactory, UnitOfWork);
+        Suppliers = new SupplierRepository(ConnectionFactory, UnitOfWork);
+        Medicines = new MedicineRepository(ConnectionFactory, UnitOfWork);
+        Purchases = new PurchaseRepository(ConnectionFactory, UnitOfWork);
+        Sales = new SalesRepository(ConnectionFactory, UnitOfWork);
+        Reports = new ReportRepository(ConnectionFactory);
+        SyncRepo = new SyncRepository(ConnectionFactory, UnitOfWork);
+
+        CurrentSettings = Settings.GetSettings();
+
+        // Silent automatic daily backup (14-day retention)
+        try
+        {
+            var backupDir = SqliteConnectionFactory.GetDefaultBackupDirectory();
+            var backedUpDate = BackupService.RunAutoDailyBackupIfDue(backupDir, CurrentSettings.LastAutoBackupDate);
+            if (!string.IsNullOrEmpty(backedUpDate))
+            {
+                Settings.UpdateLastAutoBackupDate(backedUpDate);
+                CurrentSettings.LastAutoBackupDate = backedUpDate;
+            }
+        }
+        catch
+        {
+            // Never interrupt app startup if backup folder is temporarily unavailable
+        }
+
+        Connectivity = new ConnectivityMonitor();
+        SyncTransport = new HttpSyncTransport(Settings);
+        SyncCoordinator = new SyncCoordinator(SyncRepo, Settings, SyncTransport, Connectivity);
+    }
+
+    public void RefreshSettings()
+    {
+        CurrentSettings = Settings.GetSettings();
+    }
+
+    public void Dispose()
+    {
+        SyncCoordinator.Dispose();
+        SyncTransport.Dispose();
+        Connectivity.Dispose();
+    }
+}
