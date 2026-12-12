@@ -7,8 +7,15 @@ public sealed class Supplier
     public string? Phone { get; set; }
     public string? Address { get; set; }
     public string? Notes { get; set; }
+    /// <summary>Amount the pharmacy currently owes this supplier (minor units).</summary>
+    public long BalanceMinor { get; set; }
     public long RowVersion { get; set; } = 1;
     public string CreatedAtUtc { get; set; } = string.Empty;
     public string UpdatedAtUtc { get; set; } = string.Empty;
     public string? DeletedAtUtc { get; set; }
+
+    // Read-model aggregates
+    public long TotalPurchasesMinor { get; set; }
+    public long TotalPaidMinor { get; set; }
+    public int PurchasesCount { get; set; }
 }

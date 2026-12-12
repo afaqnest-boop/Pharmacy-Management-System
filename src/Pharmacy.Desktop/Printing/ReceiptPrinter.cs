@@ -1,6 +1,7 @@
 using System.Drawing.Printing;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Sales;
 using Pharmacy.Desktop.Theme;
 
 namespace Pharmacy.Desktop.Printing;
@@ -184,7 +185,10 @@ public static class ReceiptPrinter
         DrawPair("الصافي المطلوب:", Money.Format(sale.NetTotalMinor, cur), fTitle, 24);
         DrawPair("المدفوع:", Money.Format(sale.PaidAmountMinor, cur), fReg);
         if (sale.ChangeAmountMinor > 0)
-            DrawPair("المتبقي للعميل:", Money.Format(sale.ChangeAmountMinor, cur), fBold);
+            DrawPair("الباقي للعميل:", Money.Format(sale.ChangeAmountMinor, cur), fBold);
+        if (sale.RemainingMinor > 0)
+            DrawPair("المستحق على العميل:", Money.Format(sale.RemainingMinor, cur), fBold);
+        DrawPair("حالة الدفع:", SalePaymentRules.DescribePaymentStatus(sale.PaymentStatus), fReg);
 
         DrawLine();
         if (!string.IsNullOrWhiteSpace(settings.ReceiptFooter))
@@ -278,7 +282,10 @@ public static class ReceiptPrinter
         SummaryLine("الإجمالي الصافي:", Money.Format(sale.NetTotalMinor, cur), fBold);
         SummaryLine("المدفوع:", Money.Format(sale.PaidAmountMinor, cur), fReg);
         if (sale.ChangeAmountMinor > 0)
-            SummaryLine("المتبقي:", Money.Format(sale.ChangeAmountMinor, cur), fBold);
+            SummaryLine("الباقي للعميل:", Money.Format(sale.ChangeAmountMinor, cur), fBold);
+        if (sale.RemainingMinor > 0)
+            SummaryLine("المستحق على العميل:", Money.Format(sale.RemainingMinor, cur), fBold);
+        SummaryLine("حالة الدفع:", SalePaymentRules.DescribePaymentStatus(sale.PaymentStatus), fReg);
 
         y += 16;
         g.DrawLine(penSolid, left, y, left + width, y);

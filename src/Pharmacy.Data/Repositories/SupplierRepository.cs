@@ -17,34 +17,66 @@ public sealed class SupplierRepository
         _uow = uow;
     }
 
+    public SupplierOverview GetOverview()
+    {
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT
+                (SELECT COUNT(*) FROM Suppliers WHERE DeletedAtUtc IS NULL),
+                (SELECT COUNT(*) FROM Suppliers WHERE DeletedAtUtc IS NULL AND BalanceMinor > 0),
+                (SELECT COALESCE(SUM(BalanceMinor), 0) FROM Suppliers WHERE DeletedAtUtc IS NULL);
+            """;
+        using var r = cmd.ExecuteReader();
+        r.Read();
+        return new SupplierOverview
+        {
+            TotalSuppliers = r.GetInt32(0),
+            SuppliersWithDebt = r.GetInt32(1),
+            TotalOutstandingMinor = r.GetInt64(2)
+        };
+    }
+
     public List<Supplier> GetAll(string? search = null)
     {
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        if (string.IsNullOrWhiteSpace(search))
-        {
-            cmd.CommandText = """
-                SELECT Id, Name, Phone, Address, Notes, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc
-                FROM Suppliers
-                WHERE DeletedAtUtc IS NULL
-                ORDER BY Name ASC;
-                """;
-        }
-        else
-        {
-            cmd.CommandText = """
-                SELECT Id, Name, Phone, Address, Notes, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc
-                FROM Suppliers
-                WHERE DeletedAtUtc IS NULL AND (Name LIKE @Q OR Phone LIKE @Q)
-                ORDER BY Name ASC;
-                """;
+        var filter = string.IsNullOrWhiteSpace(search)
+            ? ""
+            : "AND (s.Name LIKE @Q OR IFNULL(s.Phone, '') LIKE @Q)";
+        cmd.CommandText = $"""
+            SELECT s.Id, s.Name, s.Phone, s.Address, s.Notes, s.BalanceMinor, s.RowVersion,
+                   s.CreatedAtUtc, s.UpdatedAtUtc, s.DeletedAtUtc,
+                   COALESCE((SELECT SUM(p.TotalCostMinor) FROM Purchases p WHERE p.SupplierId = s.Id), 0),
+                   COALESCE((SELECT SUM(p.PaidAmountMinor) FROM Purchases p WHERE p.SupplierId = s.Id), 0),
+                   COALESCE((SELECT COUNT(*) FROM Purchases p WHERE p.SupplierId = s.Id), 0)
+            FROM Suppliers s
+            WHERE s.DeletedAtUtc IS NULL
+            {filter}
+            ORDER BY s.Name ASC;
+            """;
+        if (!string.IsNullOrWhiteSpace(search))
             cmd.Parameters.AddWithValue("@Q", $"%{search.Trim()}%");
-        }
 
         var list = new List<Supplier>();
         using var r = cmd.ExecuteReader();
         while (r.Read()) list.Add(Map(r));
         return list;
+    }
+
+    public Supplier? GetById(string supplierId)
+    {
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc
+            FROM Suppliers
+            WHERE Id = @Id
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("@Id", supplierId);
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? Map(r) : null;
     }
 
     public Supplier Save(Supplier supplier)
@@ -69,12 +101,13 @@ public sealed class SupplierRepository
                 supplier.RowVersion = 1;
                 supplier.CreatedAtUtc = now;
                 supplier.UpdatedAtUtc = now;
+                supplier.BalanceMinor = 0;
 
                 using var ins = conn.CreateCommand();
                 ins.Transaction = tx;
                 ins.CommandText = """
-                    INSERT INTO Suppliers (Id, Name, Phone, Address, Notes, RowVersion, CreatedAtUtc, UpdatedAtUtc)
-                    VALUES (@Id, @Name, @Phone, @Address, @Notes, 1, @Now, @Now);
+                    INSERT INTO Suppliers (Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc)
+                    VALUES (@Id, @Name, @Phone, @Address, @Notes, 0, 1, @Now, @Now);
                     """;
                 ins.Parameters.AddWithValue("@Id", supplier.Id);
                 ins.Parameters.AddWithValue("@Name", supplier.Name.Trim());
@@ -105,6 +138,13 @@ public sealed class SupplierRepository
                 upd.Parameters.AddWithValue("@RowVersion", supplier.RowVersion);
                 upd.Parameters.AddWithValue("@Now", now);
                 upd.ExecuteNonQuery();
+
+                // Preserve BalanceMinor from DB (not overwritten by profile edits).
+                using var balCmd = conn.CreateCommand();
+                balCmd.Transaction = tx;
+                balCmd.CommandText = "SELECT BalanceMinor FROM Suppliers WHERE Id = @Id;";
+                balCmd.Parameters.AddWithValue("@Id", supplier.Id);
+                supplier.BalanceMinor = Convert.ToInt64(balCmd.ExecuteScalar() ?? 0L);
             }
 
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Supplier, supplier.Id, SyncOperations.Upsert, supplier);
@@ -116,6 +156,16 @@ public sealed class SupplierRepository
     {
         _uow.Execute((conn, tx) =>
         {
+            using var check = conn.CreateCommand();
+            check.Transaction = tx;
+            check.CommandText = "SELECT BalanceMinor FROM Suppliers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
+            check.Parameters.AddWithValue("@Id", supplierId);
+            var bal = check.ExecuteScalar();
+            if (bal is null)
+                throw new InvalidOperationException("المورد غير موجود.");
+            if (Convert.ToInt64(bal) > 0)
+                throw new InvalidOperationException("لا يمكن حذف مورد عليه رصيد مستحق.");
+
             var now = UtcClock.NowIso();
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -144,9 +194,13 @@ public sealed class SupplierRepository
         Phone = r.IsDBNull(2) ? null : r.GetString(2),
         Address = r.IsDBNull(3) ? null : r.GetString(3),
         Notes = r.IsDBNull(4) ? null : r.GetString(4),
-        RowVersion = r.GetInt64(5),
-        CreatedAtUtc = r.GetString(6),
-        UpdatedAtUtc = r.GetString(7),
-        DeletedAtUtc = r.IsDBNull(8) ? null : r.GetString(8)
+        BalanceMinor = r.GetInt64(5),
+        RowVersion = r.GetInt64(6),
+        CreatedAtUtc = r.GetString(7),
+        UpdatedAtUtc = r.GetString(8),
+        DeletedAtUtc = r.IsDBNull(9) ? null : r.GetString(9),
+        TotalPurchasesMinor = r.FieldCount > 10 ? r.GetInt64(10) : 0,
+        TotalPaidMinor = r.FieldCount > 11 ? r.GetInt64(11) : 0,
+        PurchasesCount = r.FieldCount > 12 ? Convert.ToInt32(r.GetInt64(12)) : 0
     };
 }

@@ -9,6 +9,8 @@ namespace Pharmacy.Tests;
 
 public sealed class TestDatabaseFixture : IDisposable
 {
+    private readonly bool _deleteOnDispose;
+
     public string DbPath { get; }
     public SqliteConnectionFactory Factory { get; }
     public SqliteUnitOfWork UnitOfWork { get; }
@@ -18,13 +20,15 @@ public sealed class TestDatabaseFixture : IDisposable
     public SupplierRepository Suppliers { get; }
     public MedicineRepository Medicines { get; }
     public PurchaseRepository Purchases { get; }
+    public CustomerRepository Customers { get; }
     public SalesRepository Sales { get; }
     public ReportRepository Reports { get; }
     public SyncRepository SyncRepo { get; }
 
-    public TestDatabaseFixture()
+    public TestDatabaseFixture(string? databasePath = null, bool deleteOnDispose = true)
     {
-        DbPath = Path.Combine(Path.GetTempPath(), $"pharmacy_test_{Guid.NewGuid():N}.db");
+        _deleteOnDispose = deleteOnDispose;
+        DbPath = databasePath ?? Path.Combine(Path.GetTempPath(), $"pharmacy_test_{Guid.NewGuid():N}.db");
         Factory = new SqliteConnectionFactory(DbPath);
         UnitOfWork = new SqliteUnitOfWork(Factory);
         Initializer = new DatabaseInitializer(Factory);
@@ -35,6 +39,7 @@ public sealed class TestDatabaseFixture : IDisposable
         Suppliers = new SupplierRepository(Factory, UnitOfWork);
         Medicines = new MedicineRepository(Factory, UnitOfWork);
         Purchases = new PurchaseRepository(Factory, UnitOfWork);
+        Customers = new CustomerRepository(Factory, UnitOfWork);
         Sales = new SalesRepository(Factory, UnitOfWork);
         Reports = new ReportRepository(Factory);
         SyncRepo = new SyncRepository(Factory, UnitOfWork);
@@ -43,6 +48,7 @@ public sealed class TestDatabaseFixture : IDisposable
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();
+        if (!_deleteOnDispose) return;
         TryDelete(DbPath);
         TryDelete(DbPath + "-wal");
         TryDelete(DbPath + "-shm");

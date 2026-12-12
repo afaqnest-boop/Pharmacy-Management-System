@@ -1,3 +1,5 @@
+using Pharmacy.Core.Purchases;
+
 namespace Pharmacy.Core.Entities;
 
 public sealed class Purchase
@@ -10,7 +12,13 @@ public sealed class Purchase
     public string? SupplierName { get; set; }
     public string? SupplierInvoiceRef { get; set; }
     public string PurchaseDateUtc { get; set; } = string.Empty;
+    /// <summary>Net payable after discount (kept as TotalCostMinor for report compatibility).</summary>
     public long TotalCostMinor { get; set; }
+    public long DiscountMinor { get; set; }
+    public long PaidAmountMinor { get; set; }
+    public long RemainingMinor => Math.Max(0, TotalCostMinor - PaidAmountMinor);
+    public string PaymentStatus { get; set; } = PurchasePaymentStatuses.Unpaid;
+    public string? ClientRequestId { get; set; }
     public string? Notes { get; set; }
     public string RecordedByUserId { get; set; } = string.Empty;
     public string? RecordedByFullName { get; set; }
@@ -29,6 +37,7 @@ public sealed class PurchaseItem
     public string ExpiryDate { get; set; } = string.Empty; // yyyy-MM-dd
     public int Quantity { get; set; }
     public long UnitCostMinor { get; set; }
+    public long UnitSalePriceMinor { get; set; }
     public long LineTotalMinor { get; set; }
 }
 
@@ -39,6 +48,12 @@ public sealed class PurchaseCreateRequest
     public string? Notes { get; set; }
     public string RecordedByUserId { get; set; } = string.Empty;
     public DateTime? PurchaseDateUtcOverride { get; set; }
+    public long DiscountMinor { get; set; }
+    public long PaidAmountMinor { get; set; }
+    /// <summary>Method for the initial amount paid at receive. Defaults to Cash.</summary>
+    public string PaymentMethod { get; set; } = PaymentMethods.Cash;
+    /// <summary>Optional idempotency key to prevent duplicate stock increases on double-submit.</summary>
+    public string? ClientRequestId { get; set; }
     public List<PurchaseCreateItemRequest> Items { get; set; } = [];
 }
 
@@ -49,4 +64,6 @@ public sealed class PurchaseCreateItemRequest
     public string ExpiryDate { get; set; } = string.Empty; // yyyy-MM-dd
     public int Quantity { get; set; }
     public long UnitCostMinor { get; set; }
+    /// <summary>When &gt; 0, updates Medicines.SalePriceMinor for the received medicine.</summary>
+    public long UnitSalePriceMinor { get; set; }
 }

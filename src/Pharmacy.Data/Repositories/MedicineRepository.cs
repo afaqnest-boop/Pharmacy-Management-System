@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Medicines;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
 
@@ -25,11 +26,11 @@ public sealed class MedicineRepository
         var activeFilter = activeOnly ? "AND m.IsActive = 1" : "";
         var searchFilter = string.IsNullOrWhiteSpace(query)
             ? ""
-            : "AND (m.ArabicName LIKE @Q OR m.ScientificName LIKE @Q OR m.Barcode LIKE @Q OR m.Category LIKE @Q)";
+            : "AND (m.ArabicName LIKE @Q OR m.ScientificName LIKE @Q OR m.Barcode LIKE @Q OR m.Category LIKE @Q OR m.Strength LIKE @Q)";
 
         cmd.CommandText = $"""
             SELECT
-                m.Id, m.Barcode, m.ArabicName, m.ScientificName, m.Category, m.Unit,
+                m.Id, m.Barcode, m.ArabicName, m.ScientificName, m.Category, m.Strength, m.Unit,
                 m.DefaultPurchasePriceMinor, m.SalePriceMinor, m.ReorderLevel,
                 m.IsActive, m.RowVersion, m.CreatedAtUtc, m.UpdatedAtUtc, m.DeletedAtUtc,
                 COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0 AND b.ExpiryDate >= @Today), 0) AS TotalQty,
@@ -57,7 +58,7 @@ public sealed class MedicineRepository
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT
-                m.Id, m.Barcode, m.ArabicName, m.ScientificName, m.Category, m.Unit,
+                m.Id, m.Barcode, m.ArabicName, m.ScientificName, m.Category, m.Strength, m.Unit,
                 m.DefaultPurchasePriceMinor, m.SalePriceMinor, m.ReorderLevel,
                 m.IsActive, m.RowVersion, m.CreatedAtUtc, m.UpdatedAtUtc, m.DeletedAtUtc,
                 COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0 AND b.ExpiryDate >= @Today), 0) AS TotalQty,
@@ -78,7 +79,7 @@ public sealed class MedicineRepository
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT
-                m.Id, m.Barcode, m.ArabicName, m.ScientificName, m.Category, m.Unit,
+                m.Id, m.Barcode, m.ArabicName, m.ScientificName, m.Category, m.Strength, m.Unit,
                 m.DefaultPurchasePriceMinor, m.SalePriceMinor, m.ReorderLevel,
                 m.IsActive, m.RowVersion, m.CreatedAtUtc, m.UpdatedAtUtc, m.DeletedAtUtc,
                 COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0), 0) AS TotalQty,
@@ -114,77 +115,93 @@ public sealed class MedicineRepository
 
     public Medicine Save(Medicine medicine)
     {
-        if (string.IsNullOrWhiteSpace(medicine.ArabicName))
-            throw new ArgumentException("اسم الدواء بالعربية مطلوب.");
-        if (medicine.SalePriceMinor < 0 || medicine.DefaultPurchasePriceMinor < 0)
-            throw new ArgumentException("الأسعار يجب أن تكون موجبة.");
+        MedicineRegistrationRules.ValidateForRegistration(
+            medicine.ArabicName,
+            medicine.SalePriceMinor,
+            medicine.DefaultPurchasePriceMinor,
+            medicine.ReorderLevel,
+            medicine.Barcode);
 
-        return _uow.Execute((conn, tx) =>
+        try
         {
-            var now = UtcClock.NowIso();
-            if (string.IsNullOrWhiteSpace(medicine.Id))
-                medicine.Id = Guid.NewGuid().ToString("D");
-
-            var barcode = string.IsNullOrWhiteSpace(medicine.Barcode) ? null : medicine.Barcode.Trim();
-
-            using var check = conn.CreateCommand();
-            check.Transaction = tx;
-            check.CommandText = "SELECT RowVersion FROM Medicines WHERE Id = @Id;";
-            check.Parameters.AddWithValue("@Id", medicine.Id);
-            var existingVer = check.ExecuteScalar();
-
-            if (existingVer is null)
+            return _uow.Execute((conn, tx) =>
             {
-                medicine.RowVersion = 1;
-                medicine.CreatedAtUtc = now;
-                medicine.UpdatedAtUtc = now;
+                var now = UtcClock.NowIso();
+                if (string.IsNullOrWhiteSpace(medicine.Id))
+                    medicine.Id = Guid.NewGuid().ToString("D");
 
-                using var ins = conn.CreateCommand();
-                ins.Transaction = tx;
-                ins.CommandText = """
-                    INSERT INTO Medicines (
-                        Id, Barcode, ArabicName, ScientificName, Category, Unit,
-                        DefaultPurchasePriceMinor, SalePriceMinor, ReorderLevel,
-                        IsActive, RowVersion, CreatedAtUtc, UpdatedAtUtc
-                    ) VALUES (
-                        @Id, @Barcode, @ArabicName, @ScientificName, @Category, @Unit,
-                        @PurchasePrice, @SalePrice, @ReorderLevel,
-                        @IsActive, 1, @Now, @Now
-                    );
-                    """;
-                BindMedicineParams(ins, medicine, barcode, now);
-                ins.ExecuteNonQuery();
-            }
-            else
-            {
-                medicine.RowVersion = Convert.ToInt64(existingVer) + 1;
-                medicine.UpdatedAtUtc = now;
+                var barcode = string.IsNullOrWhiteSpace(medicine.Barcode) ? null : medicine.Barcode.Trim();
+                medicine.Barcode = barcode;
 
-                using var upd = conn.CreateCommand();
-                upd.Transaction = tx;
-                upd.CommandText = """
-                    UPDATE Medicines
-                    SET Barcode = @Barcode,
-                        ArabicName = @ArabicName,
-                        ScientificName = @ScientificName,
-                        Category = @Category,
-                        Unit = @Unit,
-                        DefaultPurchasePriceMinor = @PurchasePrice,
-                        SalePriceMinor = @SalePrice,
-                        ReorderLevel = @ReorderLevel,
-                        IsActive = @IsActive,
-                        RowVersion = @RowVersion,
-                        UpdatedAtUtc = @Now
-                    WHERE Id = @Id;
-                    """;
-                BindMedicineParams(upd, medicine, barcode, now);
-                upd.Parameters.AddWithValue("@RowVersion", medicine.RowVersion);
-                upd.ExecuteNonQuery();
-            }
+                using var check = conn.CreateCommand();
+                check.Transaction = tx;
+                check.CommandText = "SELECT RowVersion FROM Medicines WHERE Id = @Id;";
+                check.Parameters.AddWithValue("@Id", medicine.Id);
+                var existingVer = check.ExecuteScalar();
 
-            SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Medicine, medicine.Id, SyncOperations.Upsert, medicine);
-            return medicine;
-        });
+                if (existingVer is null)
+                {
+                    medicine.RowVersion = 1;
+                    medicine.CreatedAtUtc = now;
+                    medicine.UpdatedAtUtc = now;
+
+                    using var ins = conn.CreateCommand();
+                    ins.Transaction = tx;
+                    ins.CommandText = """
+                        INSERT INTO Medicines (
+                            Id, Barcode, ArabicName, ScientificName, Category, Strength, Unit,
+                            DefaultPurchasePriceMinor, SalePriceMinor, ReorderLevel,
+                            IsActive, RowVersion, CreatedAtUtc, UpdatedAtUtc
+                        ) VALUES (
+                            @Id, @Barcode, @ArabicName, @ScientificName, @Category, @Strength, @Unit,
+                            @PurchasePrice, @SalePrice, @ReorderLevel,
+                            @IsActive, 1, @Now, @Now
+                        );
+                        """;
+                    BindMedicineParams(ins, medicine, barcode, now);
+                    ins.ExecuteNonQuery();
+                }
+                else
+                {
+                    medicine.RowVersion = Convert.ToInt64(existingVer) + 1;
+                    medicine.UpdatedAtUtc = now;
+
+                    using var upd = conn.CreateCommand();
+                    upd.Transaction = tx;
+                    upd.CommandText = """
+                        UPDATE Medicines
+                        SET Barcode = @Barcode,
+                            ArabicName = @ArabicName,
+                            ScientificName = @ScientificName,
+                            Category = @Category,
+                            Strength = @Strength,
+                            Unit = @Unit,
+                            DefaultPurchasePriceMinor = @PurchasePrice,
+                            SalePriceMinor = @SalePrice,
+                            ReorderLevel = @ReorderLevel,
+                            IsActive = @IsActive,
+                            RowVersion = @RowVersion,
+                            UpdatedAtUtc = @Now
+                        WHERE Id = @Id;
+                        """;
+                    BindMedicineParams(upd, medicine, barcode, now);
+                    upd.Parameters.AddWithValue("@RowVersion", medicine.RowVersion);
+                    upd.ExecuteNonQuery();
+                }
+
+                SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Medicine, medicine.Id, SyncOperations.Upsert, medicine);
+                return medicine;
+            });
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == 19 || ex.Message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase))
+        {
+            var code = MedicineRegistrationRules.NormalizeBarcode(medicine.Barcode);
+            throw new ArgumentException(
+                string.IsNullOrEmpty(code)
+                    ? "تعذر حفظ الدواء بسبب تعارض في البيانات."
+                    : MedicineRegistrationRules.DuplicateBarcodeMessage(code),
+                ex);
+        }
     }
 
     public void SoftDelete(string medicineId)
@@ -381,7 +398,8 @@ public sealed class MedicineRepository
         cmd.Parameters.AddWithValue("@ArabicName", m.ArabicName.Trim());
         cmd.Parameters.AddWithValue("@ScientificName", (object?)m.ScientificName?.Trim() ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Category", (object?)m.Category?.Trim() ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@Unit", string.IsNullOrWhiteSpace(m.Unit) ? "علبة" : m.Unit.Trim());
+        cmd.Parameters.AddWithValue("@Strength", (object?)m.Strength?.Trim() ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Unit", string.IsNullOrWhiteSpace(m.Unit) ? "أقراص" : m.Unit.Trim());
         cmd.Parameters.AddWithValue("@PurchasePrice", m.DefaultPurchasePriceMinor);
         cmd.Parameters.AddWithValue("@SalePrice", m.SalePriceMinor);
         cmd.Parameters.AddWithValue("@ReorderLevel", m.ReorderLevel);
@@ -396,17 +414,18 @@ public sealed class MedicineRepository
         ArabicName = r.GetString(2),
         ScientificName = r.IsDBNull(3) ? null : r.GetString(3),
         Category = r.IsDBNull(4) ? null : r.GetString(4),
-        Unit = r.GetString(5),
-        DefaultPurchasePriceMinor = r.GetInt64(6),
-        SalePriceMinor = r.GetInt64(7),
-        ReorderLevel = r.GetInt32(8),
-        IsActive = r.GetInt32(9) == 1,
-        RowVersion = r.GetInt64(10),
-        CreatedAtUtc = r.GetString(11),
-        UpdatedAtUtc = r.GetString(12),
-        DeletedAtUtc = r.IsDBNull(13) ? null : r.GetString(13),
-        TotalQuantity = r.GetInt32(14),
-        NearestExpiryDate = r.IsDBNull(15) ? null : r.GetString(15)
+        Strength = r.IsDBNull(5) ? null : r.GetString(5),
+        Unit = r.GetString(6),
+        DefaultPurchasePriceMinor = r.GetInt64(7),
+        SalePriceMinor = r.GetInt64(8),
+        ReorderLevel = r.GetInt32(9),
+        IsActive = r.GetInt32(10) == 1,
+        RowVersion = r.GetInt64(11),
+        CreatedAtUtc = r.GetString(12),
+        UpdatedAtUtc = r.GetString(13),
+        DeletedAtUtc = r.IsDBNull(14) ? null : r.GetString(14),
+        TotalQuantity = r.GetInt32(15),
+        NearestExpiryDate = r.IsDBNull(16) ? null : r.GetString(16)
     };
 
     private static MedicineBatch MapBatch(SqliteDataReader r) => new()

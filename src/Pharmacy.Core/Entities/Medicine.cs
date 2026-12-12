@@ -7,7 +7,10 @@ public sealed class Medicine
     public string ArabicName { get; set; } = string.Empty;
     public string? ScientificName { get; set; }
     public string? Category { get; set; }
-    public string Unit { get; set; } = "علبة";
+    /// <summary>Dosage strength such as 500mg (optional catalog attribute).</summary>
+    public string? Strength { get; set; }
+    /// <summary>Dosage form / packaging unit such as أقراص، كبسول، شراب.</summary>
+    public string Unit { get; set; } = "أقراص";
     public long DefaultPurchasePriceMinor { get; set; }
     public long SalePriceMinor { get; set; }
     public int ReorderLevel { get; set; } = 10;

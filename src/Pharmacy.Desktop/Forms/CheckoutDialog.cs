@@ -1,34 +1,55 @@
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Sales;
+using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
 namespace Pharmacy.Desktop.Forms;
 
 public sealed class CheckoutDialog : KryptonForm
 {
+    private readonly AppServices _services;
     private readonly long _netTotalMinor;
     private readonly string _currency;
-    private readonly KryptonTextBox _txtCustomer;
+    private List<Customer> _customers = [];
+    private readonly KryptonComboBox _cmbCustomer;
     private readonly KryptonComboBox _cmbPayment;
     private readonly KryptonNumericUpDown _numPaid;
-    private readonly Label _lblChangeVal;
+    private readonly Label _lblBalanceVal;
     private readonly KryptonCheckBox _chkPrintReceipt;
     private readonly KryptonCheckBox _chkPreviewReceipt;
 
-    public string CustomerName => _txtCustomer.Text.Trim();
-    public string PaymentMethod => _cmbPayment.SelectedIndex == 1 ? PaymentMethods.Card : PaymentMethods.Cash;
+    public string? CustomerId =>
+        _cmbCustomer.SelectedIndex > 0 && _cmbCustomer.SelectedIndex <= _customers.Count
+            ? _customers[_cmbCustomer.SelectedIndex - 1].Id
+            : null;
+
+    public string CustomerName =>
+        CustomerId is null
+            ? ""
+            : _customers[_cmbCustomer.SelectedIndex - 1].Name;
+
+    public string PaymentMethod => _cmbPayment.SelectedIndex switch
+    {
+        1 => PaymentMethods.Card,
+        2 => PaymentMethods.BankTransfer,
+        3 => PaymentMethods.Other,
+        _ => PaymentMethods.Cash
+    };
+
     public long PaidAmountMinor => Money.FromDecimal(_numPaid.Value);
     public bool ShouldPrintReceipt => _chkPrintReceipt.Checked;
     public bool ShouldPreviewOnly => _chkPreviewReceipt.Checked;
 
-    public CheckoutDialog(long subtotalMinor, long discountMinor, long netTotalMinor, string currency)
+    public CheckoutDialog(AppServices services, long subtotalMinor, long discountMinor, long netTotalMinor, string currency)
     {
+        _services = services;
         _netTotalMinor = netTotalMinor;
         _currency = currency;
 
         Text = "إتمام عملية البيع وإصدار الفاتورة";
-        Size = new Size(460, 490);
+        Size = new Size(480, 560);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -69,12 +90,20 @@ public sealed class CheckoutDialog : KryptonForm
             Padding = new Padding(26, 16, 26, 12)
         };
 
-        // Customer Name
-        _txtCustomer = new KryptonTextBox { Dock = DockStyle.Top, Height = 34 };
-        AppTheme.StyleTextBox(_txtCustomer, 10f);
-        AddLabeledControl(body, "اسم المشتري (اختياري)", _txtCustomer, 64);
+        var customerRow = new Panel { Dock = DockStyle.Top, Height = 64, Padding = new Padding(0, 0, 0, 8) };
+        _cmbCustomer = new KryptonComboBox
+        {
+            Dock = DockStyle.Fill,
+            DropDownStyle = ComboBoxStyle.DropDownList
+        };
+        AppTheme.StyleCombo(_cmbCustomer);
+        var btnQuickCustomer = new KryptonButton { Text = "+ عميل", Dock = DockStyle.Left, Width = 88 };
+        AppTheme.StyleSecondaryButton(btnQuickCustomer, 9f);
+        btnQuickCustomer.Click += (_, _) => QuickAddCustomer();
+        customerRow.Controls.Add(_cmbCustomer);
+        customerRow.Controls.Add(btnQuickCustomer);
+        AddLabeledPanel(body, "العميل (إلزامي للدفع الجزئي / الآجل)", customerRow, 72);
 
-        // Payment Method
         _cmbPayment = new KryptonComboBox
         {
             Dock = DockStyle.Top,
@@ -82,11 +111,12 @@ public sealed class CheckoutDialog : KryptonForm
         };
         _cmbPayment.Items.Add("نقدي (كاش)");
         _cmbPayment.Items.Add("بطاقة / دفع إلكتروني");
+        _cmbPayment.Items.Add("تحويل بنكي");
+        _cmbPayment.Items.Add("أخرى");
         AppTheme.StyleCombo(_cmbPayment);
         _cmbPayment.SelectedIndex = 0;
         AddLabeledControl(body, "طريقة الدفع", _cmbPayment, 64);
 
-        // Paid Amount
         _numPaid = new KryptonNumericUpDown
         {
             Dock = DockStyle.Top,
@@ -97,27 +127,25 @@ public sealed class CheckoutDialog : KryptonForm
         };
         AppTheme.StyleNumeric(_numPaid, 12f);
         _numPaid.StateCommon.Content.Font = AppTheme.FontBold(12f);
-        _numPaid.ValueChanged += (_, _) => UpdateChange();
-        AddLabeledControl(body, $"المبلغ المدفوع ({currency})", _numPaid, 66);
+        AddLabeledControl(body, $"المبلغ المستلم ({currency})", _numPaid, 66);
 
-        // Change Display
-        var changePanel = new Panel
+        var balancePanel = new Panel
         {
             Dock = DockStyle.Top,
             Height = 46,
             BackColor = Color.FromArgb(248, 250, 252),
             Padding = new Padding(12, 6, 12, 6)
         };
-        var lblChangeTitle = new Label
+        var lblBalanceTitle = new Label
         {
-            Text = "المتبقي للعميل:",
+            Text = "الباقي / المتبقي:",
             Font = AppTheme.FontBold(10f),
             ForeColor = AppTheme.TextMuted,
             Dock = DockStyle.Right,
-            Width = 130,
+            Width = 140,
             TextAlign = ContentAlignment.MiddleRight
         };
-        _lblChangeVal = new Label
+        _lblBalanceVal = new Label
         {
             Text = Money.Format(0, currency),
             Font = AppTheme.FontHeading(13f),
@@ -125,12 +153,11 @@ public sealed class CheckoutDialog : KryptonForm
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleLeft
         };
-        changePanel.Controls.Add(_lblChangeVal);
-        changePanel.Controls.Add(lblChangeTitle);
-        body.Controls.Add(changePanel);
-        changePanel.BringToFront();
+        balancePanel.Controls.Add(_lblBalanceVal);
+        balancePanel.Controls.Add(lblBalanceTitle);
+        body.Controls.Add(balancePanel);
+        balancePanel.BringToFront();
 
-        // Print options
         var printWrap = new Panel { Dock = DockStyle.Top, Height = 64, Padding = new Padding(0, 10, 0, 0) };
         _chkPrintReceipt = new KryptonCheckBox
         {
@@ -177,10 +204,51 @@ public sealed class CheckoutDialog : KryptonForm
         host.Controls.Add(footer);
         host.Controls.Add(header);
 
+        // Load customers and wire balance updates only after _numPaid / _lblBalanceVal exist.
+        // SelectedIndexChanged during ReloadCustomers previously called UpdateBalance too early (NRE).
+        ReloadCustomers(null);
+        _cmbCustomer.SelectedIndexChanged += (_, _) => UpdateBalance();
+        _numPaid.ValueChanged += (_, _) => UpdateBalance();
+        UpdateBalance();
+
         AppTheme.PolishText(this);
         AcceptButton = btnConfirm;
         CancelButton = btnCancel;
-        Shown += (_, _) => _numPaid.Focus();
+        Shown += (_, _) =>
+        {
+            UpdateBalance();
+            _numPaid.Focus();
+        };
+    }
+
+    private void ReloadCustomers(string? selectId)
+    {
+        _customers = _services.CustomerAccounts.Search().ToList();
+        _cmbCustomer.Items.Clear();
+        _cmbCustomer.Items.Add("-- زبون نقدي (بدون حساب) --");
+        foreach (var c in _customers)
+        {
+            var phone = string.IsNullOrWhiteSpace(c.Phone) ? "" : $" · {c.Phone}";
+            _cmbCustomer.Items.Add($"{c.Name}{phone}");
+        }
+
+        var idx = 0;
+        if (!string.IsNullOrWhiteSpace(selectId))
+        {
+            var found = _customers.FindIndex(c => c.Id == selectId);
+            if (found >= 0) idx = found + 1;
+        }
+        _cmbCustomer.SelectedIndex = idx;
+    }
+
+    private void QuickAddCustomer()
+    {
+        using var dlg = new CustomerEditorForm(_services);
+        AppTheme.PolishText(dlg);
+        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.SavedCustomer is null)
+            return;
+        ReloadCustomers(dlg.SavedCustomer.Id);
+        UpdateBalance();
     }
 
     private static void AddLabeledControl(Panel parent, string label, Control control, int height)
@@ -201,21 +269,65 @@ public sealed class CheckoutDialog : KryptonForm
         wrap.BringToFront();
     }
 
-    private void UpdateChange()
+    private static void AddLabeledPanel(Panel parent, string label, Control control, int height)
     {
-        var paid = Money.FromDecimal(_numPaid.Value);
-        var diff = paid - _netTotalMinor;
-        _lblChangeVal.Text = Money.Format(diff, _currency);
-        _lblChangeVal.ForeColor = diff < 0 ? AppTheme.Danger : AppTheme.Success;
+        var wrap = new Panel { Dock = DockStyle.Top, Height = height, Padding = new Padding(0, 0, 0, 8) };
+        var lbl = new Label
+        {
+            Text = label,
+            Font = AppTheme.FontBold(9.5f),
+            ForeColor = AppTheme.TextPrimary,
+            Dock = DockStyle.Top,
+            Height = 22,
+            TextAlign = ContentAlignment.MiddleRight
+        };
+        control.Dock = DockStyle.Fill;
+        wrap.Controls.Add(control);
+        wrap.Controls.Add(lbl);
+        parent.Controls.Add(wrap);
+        wrap.BringToFront();
+    }
+
+    private void UpdateBalance()
+    {
+        try
+        {
+            var totals = SalePaymentRules.ComputeCheckoutPayment(_netTotalMinor, PaidAmountMinor, CustomerId is not null);
+            if (totals.ChangeMinor > 0)
+            {
+                _lblBalanceVal.Text = $"متبقي للعميل (الباقي): {Money.Format(totals.ChangeMinor, _currency)}";
+                _lblBalanceVal.ForeColor = AppTheme.Success;
+            }
+            else if (totals.RemainingMinor > 0)
+            {
+                _lblBalanceVal.Text = $"مستحق على العميل: {Money.Format(totals.RemainingMinor, _currency)} · {SalePaymentRules.DescribePaymentStatus(totals.PaymentStatus)}";
+                _lblBalanceVal.ForeColor = AppTheme.Danger;
+            }
+            else
+            {
+                _lblBalanceVal.Text = "مدفوعة بالكامل";
+                _lblBalanceVal.ForeColor = AppTheme.Success;
+            }
+        }
+        catch (ArgumentException ex)
+        {
+            _lblBalanceVal.Text = ex.Message;
+            _lblBalanceVal.ForeColor = AppTheme.Danger;
+        }
     }
 
     private void ConfirmCheckout()
     {
-        if (PaidAmountMinor < _netTotalMinor)
+        try
         {
-            KryptonMessageBox.Show(this, "المبلغ المدفوع أقل من صافي الفاتورة المطلوب.", "تنبيه",
+            _ = SalePaymentRules.ComputeCheckoutPayment(_netTotalMinor, PaidAmountMinor, CustomerId is not null);
+        }
+        catch (ArgumentException ex)
+        {
+            KryptonMessageBox.Show(this, ex.Message, "تنبيه",
                 KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
-            _numPaid.Focus();
+            if (CustomerId is null) _cmbCustomer.Focus();
+            else _numPaid.Focus();
             return;
         }
 
