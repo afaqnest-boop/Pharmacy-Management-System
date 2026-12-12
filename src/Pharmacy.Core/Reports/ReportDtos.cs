@@ -1,0 +1,116 @@
+namespace Pharmacy.Core.Reports;
+
+public sealed class DashboardSummary
+{
+    public long TodaySalesMinor { get; set; }
+    public int TodaySalesCount { get; set; }
+    public long TodayPurchasesMinor { get; set; }
+    public int TodayPurchasesCount { get; set; }
+    public long TodayProfitMinor { get; set; }
+    public int LowStockCount { get; set; }
+    public int ExpiringSoonCount { get; set; }
+    public int TotalMedicinesCount { get; set; }
+}
+
+public sealed class SaleReportRow
+{
+    public string SaleId { get; set; } = string.Empty;
+    public string InvoiceNumber { get; set; } = string.Empty;
+    public string SaleDateUtc { get; set; } = string.Empty;
+    public string CustomerName { get; set; } = string.Empty;
+    public string CashierName { get; set; } = string.Empty;
+    public string PaymentMethod { get; set; } = string.Empty;
+    public int TotalUnits { get; set; }
+    public long SubtotalMinor { get; set; }
+    public long DiscountMinor { get; set; }
+    public long NetTotalMinor { get; set; }
+    public long EstimatedCostMinor { get; set; }
+    public long EstimatedProfitMinor => NetTotalMinor - EstimatedCostMinor;
+    public string Status { get; set; } = string.Empty;
+}
+
+public sealed class SalesReportSummary
+{
+    public int InvoiceCount { get; set; }
+    public int TotalUnitsSold { get; set; }
+    public long TotalSalesMinor { get; set; }
+    public long TotalDiscountsMinor { get; set; }
+    public long TotalCostMinor { get; set; }
+    public long TotalProfitMinor => TotalSalesMinor - TotalCostMinor;
+    public List<SaleReportRow> Rows { get; set; } = [];
+}
+
+public sealed class PurchaseReportRow
+{
+    public string PurchaseId { get; set; } = string.Empty;
+    public string InvoiceNumber { get; set; } = string.Empty;
+    public string PurchaseDateUtc { get; set; } = string.Empty;
+    public string SupplierName { get; set; } = string.Empty;
+    public string SupplierInvoiceRef { get; set; } = string.Empty;
+    public string RecordedByName { get; set; } = string.Empty;
+    public int TotalUnits { get; set; }
+    public long TotalCostMinor { get; set; }
+}
+
+public sealed class PurchasesReportSummary
+{
+    public int InvoiceCount { get; set; }
+    public int TotalUnitsPurchased { get; set; }
+    public long TotalPurchasesMinor { get; set; }
+    public List<PurchaseReportRow> Rows { get; set; } = [];
+}
+
+public sealed class DailyFinancialPoint
+{
+    public string DateKey { get; set; } = string.Empty; // yyyy-MM-dd (local)
+    public long SalesMinor { get; set; }
+    public long PurchasesMinor { get; set; }
+    public long ProfitMinor { get; set; }
+    public int SalesCount { get; set; }
+    public int PurchasesCount { get; set; }
+}
+
+public sealed class TopSellingMedicineRow
+{
+    public string MedicineId { get; set; } = string.Empty;
+    public string ArabicName { get; set; } = string.Empty;
+    public int TotalQuantitySold { get; set; }
+    public long TotalRevenueMinor { get; set; }
+    public long TotalProfitMinor { get; set; }
+}
+
+public sealed class FinancialPeriodSummary
+{
+    public long TotalSalesMinor { get; set; }
+    public int SalesInvoiceCount { get; set; }
+    public long TotalPurchasesMinor { get; set; }
+    public int PurchaseInvoiceCount { get; set; }
+    public long CostOfGoodsSoldMinor { get; set; }
+    public long GrossProfitMinor => TotalSalesMinor - CostOfGoodsSoldMinor;
+    public long NetCashFlowMinor => TotalSalesMinor - TotalPurchasesMinor;
+    public List<DailyFinancialPoint> DailyBreakdown { get; set; } = [];
+    public List<TopSellingMedicineRow> TopMedicines { get; set; } = [];
+}
+
+public sealed class StockAlertItem
+{
+    public string MedicineId { get; set; } = string.Empty;
+    public string? Barcode { get; set; }
+    public string ArabicName { get; set; } = string.Empty;
+    public string? Category { get; set; }
+    public int CurrentQuantity { get; set; }
+    public int ReorderLevel { get; set; }
+    public int Deficit => Math.Max(0, ReorderLevel - CurrentQuantity);
+}
+
+public sealed class ExpiryAlertItem
+{
+    public string BatchId { get; set; } = string.Empty;
+    public string MedicineId { get; set; } = string.Empty;
+    public string ArabicName { get; set; } = string.Empty;
+    public string BatchNumber { get; set; } = string.Empty;
+    public string ExpiryDate { get; set; } = string.Empty;
+    public int QuantityRemaining { get; set; }
+    public int DaysUntilExpiry { get; set; }
+    public bool IsExpired => DaysUntilExpiry < 0;
+}

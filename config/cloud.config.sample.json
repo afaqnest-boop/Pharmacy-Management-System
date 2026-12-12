@@ -1,0 +1,6 @@
+{
+  "cloudBaseUrl": "https://api.your-pharmacy-cloud.example",
+  "cloudApiToken": "REPLACE_WITH_PHASE2_DEVICE_TOKEN",
+  "pharmacyId": "",
+  "deviceCode": "D01"
+}
