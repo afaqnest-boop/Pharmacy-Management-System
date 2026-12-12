@@ -43,20 +43,20 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         // 1. Filter Bar Card
         var filterCard = AppTheme.CreateCardPanel(new Padding(14, 10, 14, 10));
         filterCard.Dock = DockStyle.Top;
-        filterCard.Height = 116;
-
+        var inputH = AppTheme.InputHeight();
         var row1 = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 46,
+            Height = inputH * 2 + 18,
             FlowDirection = FlowDirection.RightToLeft,
             BackColor = Color.White,
-            WrapContents = false
+            WrapContents = true
         };
+        filterCard.Height = row1.Height + 68;
 
         _cmbReportType = new KryptonComboBox
         {
-            Width = 260,
+            Width = 360,
             DropDownStyle = ComboBoxStyle.DropDownList,
             Margin = new Padding(8, 6, 0, 0)
         };
@@ -67,24 +67,27 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
             "أكثر الأدوية مبيعاً خلال الفترة",
             "تقرير النواقص وتنبيهات الصلاحية"
         ]);
+        AppTheme.StyleCombo(_cmbReportType);
         _cmbReportType.SelectedIndex = 0;
         _cmbReportType.SelectedIndexChanged += (_, _) => RunReport();
 
         _dtFrom = new KryptonDateTimePicker
         {
-            Width = 140,
+            Width = 188,
             Format = DateTimePickerFormat.Short,
             Value = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1),
             Margin = new Padding(8, 6, 0, 0)
         };
+        AppTheme.StyleDate(_dtFrom);
 
         _dtTo = new KryptonDateTimePicker
         {
-            Width = 140,
+            Width = 188,
             Format = DateTimePickerFormat.Short,
             Value = DateTime.Today,
             Margin = new Padding(8, 6, 0, 0)
         };
+        AppTheme.StyleDate(_dtTo);
 
         var btnRun = new KryptonButton { Text = "عرض التقرير", Size = new Size(120, 34), Margin = new Padding(10, 4, 0, 0) };
         AppTheme.StylePrimaryButton(btnRun, 9.5f);
@@ -141,7 +144,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         var kpiRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 122,
+            Height = 150,
             ColumnCount = 4,
             RowCount = 1,
             BackColor = AppTheme.CanvasBg,
@@ -159,6 +162,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         _lblKpi3Val = v3; _lblKpi3Sub = s3;
         _lblKpi4Val = v4; _lblKpi4Sub = s4;
 
+        kpiRow.Height = c1.Height + 20;
         c1.Dock = DockStyle.Fill; c1.Margin = new Padding(6, 0, 0, 0);
         c2.Dock = DockStyle.Fill; c2.Margin = new Padding(6, 0, 6, 0);
         c3.Dock = DockStyle.Fill; c3.Margin = new Padding(6, 0, 6, 0);
@@ -176,10 +180,11 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         _lblTableTitle = new Label
         {
             Text = "تفاصيل التقرير",
-            Font = AppTheme.FontBold(11f),
+            Font = AppTheme.FontBold(12f),
             ForeColor = AppTheme.TextPrimary,
             Dock = DockStyle.Top,
-            Height = 32,
+            Height = AppTheme.CaptionHeight(12f),
+            RightToLeft = RightToLeft.No,
             TextAlign = ContentAlignment.MiddleRight
         };
 
@@ -191,18 +196,27 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         Controls.Add(filterCard);
     }
 
-    private static Label MakeInlineLabel(string text) => new()
+    private static Label MakeInlineLabel(string text)
     {
-        Text = text,
-        Font = AppTheme.FontBold(9.5f),
-        ForeColor = AppTheme.TextMuted,
-        AutoSize = true,
-        Padding = new Padding(4, 10, 4, 0)
-    };
+        var font = AppTheme.FontBold(10.5f);
+        var width = TextRenderer.MeasureText(text, font).Width + 12;
+        return new Label
+        {
+            Text = text,
+            Font = font,
+            ForeColor = AppTheme.TextMuted,
+            AutoSize = false,
+            Width = width,
+            Height = AppTheme.InputHeight(),
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.No,
+            Margin = new Padding(4, 4, 4, 0)
+        };
+    }
 
     private KryptonButton MakePresetButton(string text, Action onClick)
     {
-        var btn = new KryptonButton { Text = text, Size = new Size(105, 30), Margin = new Padding(6, 4, 0, 0) };
+        var btn = new KryptonButton { Text = text, Size = new Size(105, 36), Margin = new Padding(6, 2, 0, 0) };
         AppTheme.StyleSecondaryButton(btn, 9f);
         btn.Click += (_, _) => onClick();
         return btn;

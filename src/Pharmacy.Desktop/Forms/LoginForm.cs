@@ -27,8 +27,8 @@ public sealed class LoginForm : KryptonForm
             : services.CurrentSettings.PharmacyName;
 
         Text = "تسجيل الدخول - نظام إدارة الصيدلية";
-        Size = new Size(560, 680);
-        MinimumSize = new Size(520, 640);
+        Size = new Size(720, 860);
+        MinimumSize = new Size(680, 800);
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -56,10 +56,10 @@ public sealed class LoginForm : KryptonForm
             RightToLeft = RightToLeft.Yes
         };
         stage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        stage.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
+        stage.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 500));
         stage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         stage.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
-        stage.RowStyles.Add(new RowStyle(SizeType.Absolute, 560));
+        stage.RowStyles.Add(new RowStyle(SizeType.Absolute, 680));
         stage.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
         backdrop.Controls.Add(stage);
 
@@ -84,7 +84,7 @@ public sealed class LoginForm : KryptonForm
 
         // Compact vertical rhythm — no large empty stretch between button and hint.
         // brand, gap, welcome, subtitle, gap, userLbl, user, gap, passLbl, pass, gap, error, gap, button, gap, hint
-        float[] heights = [56, 18, 34, 24, 16, 20, 48, 14, 20, 48, 10, 0, 12, 46, 14, 36];
+        float[] heights = [76, 8, 48, 64, 6, 32, 52, 6, 32, 52, 6, 0, 6, 52, 8, 76];
         _stack.RowCount = 16;
         for (var i = 0; i < heights.Length; i++)
             _stack.RowStyles.Add(new RowStyle(SizeType.Absolute, heights[i]));
@@ -103,27 +103,28 @@ public sealed class LoginForm : KryptonForm
         var lblPharmacy = new Label
         {
             Text = pharmacyName,
-            Font = AppTheme.FontHeading(13f),
+            Font = AppTheme.FontHeading(14f),
             ForeColor = AppTheme.TextPrimary,
             Dock = DockStyle.Top,
-            Height = 28,
             TextAlign = ContentAlignment.BottomRight
         };
+        lblPharmacy.Height = lblPharmacy.Font.Height + 6;
         var lblApp = new Label
         {
             Text = "نظام إدارة الصيدلية",
-            Font = AppTheme.FontRegular(9f),
+            Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextMuted,
             Dock = DockStyle.Top,
-            Height = 20,
             TextAlign = ContentAlignment.TopRight
         };
+        lblApp.Height = lblApp.Font.Height + 4;
         // Top-docked: add app line first, then pharmacy name last so name sits above.
         brandText.Controls.Add(lblApp);
         brandText.Controls.Add(lblPharmacy);
         brandCluster.Controls.Add(brandText);
         brandCluster.Controls.Add(markHost);
         brandRow.Controls.Add(brandCluster);
+        _stack.RowStyles[0].Height = lblPharmacy.Height + lblApp.Height + 8;
         _stack.Controls.Add(brandRow, 0, 0);
         _stack.Controls.Add(Spacer(), 0, 1);
 
@@ -140,7 +141,7 @@ public sealed class LoginForm : KryptonForm
         _stack.Controls.Add(new Label
         {
             Text = "سجّل الدخول للمتابعة إلى نظام إدارة الصيدلية.",
-            Font = AppTheme.FontRegular(9.5f),
+            Font = AppTheme.FontRegular(11f),
             ForeColor = AppTheme.TextMuted,
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.TopRight
@@ -157,6 +158,8 @@ public sealed class LoginForm : KryptonForm
         _passwordField = new LoginFieldShell("\uE72E", password: true, actionGlyph: "\uE7B3") { Dock = DockStyle.Fill };
         _passwordField.ActionClick += (_, _) => TogglePassword();
         _stack.Controls.Add(_passwordField, 0, 9);
+        _stack.RowStyles[6].Height = _usernameField.Height + 4;
+        _stack.RowStyles[9].Height = _passwordField.Height + 4;
         _stack.Controls.Add(Spacer(), 0, 10);
 
         _errorHost = new Panel
@@ -171,18 +174,18 @@ public sealed class LoginForm : KryptonForm
             e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             var rect = new Rectangle(0, 0, _errorHost.Width - 1, _errorHost.Height - 1);
             using var path = SidebarNavItem.Rounded(rect, 8);
-            using var fill = new SolidBrush(Color.FromArgb(254, 242, 242));
-            using var border = new Pen(Color.FromArgb(254, 202, 202));
+            using var fill = new SolidBrush(AppTheme.PrimaryLight);
+            using var border = new Pen(AppTheme.Primary);
             e.Graphics.FillPath(fill, path);
             e.Graphics.DrawPath(border, path);
         };
         _lblError = new Label
         {
             Dock = DockStyle.Fill,
-            Font = AppTheme.FontRegular(9f),
-            ForeColor = AppTheme.Danger,
+            Font = AppTheme.FontRegular(10.5f),
+            ForeColor = AppTheme.SidebarBg,
             TextAlign = ContentAlignment.MiddleRight,
-            BackColor = Color.FromArgb(254, 242, 242),
+            BackColor = AppTheme.PrimaryLight,
             Padding = new Padding(10, 0, 10, 0)
         };
         _errorHost.Controls.Add(_lblError);
@@ -205,12 +208,13 @@ public sealed class LoginForm : KryptonForm
         {
             Dock = DockStyle.Fill,
             Message = _services.CurrentSettings.FirstRunCompleted
-                ? "البيانات محفوظة محلياً على هذا الجهاز  ·  يعمل دون إنترنت"
-                : "الدخول الأول: admin / 1234  ·  البيانات تُحفظ محلياً"
+                ? "البيانات محفوظة محلياً على هذا الجهاز\nيعمل دون إنترنت"
+                : "الدخول الأول: admin / 1234\nالبيانات تُحفظ محلياً على هذا الجهاز"
         };
         _stack.Controls.Add(hint, 0, 15);
 
         _cardInner.Controls.Add(_stack);
+        AppTheme.PolishText(this);
         AcceptButton = _btnLogin;
         Shown += (_, _) => _usernameField.Input.Focus();
     }
@@ -230,7 +234,7 @@ public sealed class LoginForm : KryptonForm
     private static Label FieldLabel(string text) => new()
     {
         Text = text,
-        Font = AppTheme.FontBold(9f),
+        Font = AppTheme.FontBold(10.5f),
         ForeColor = AppTheme.TextPrimary,
         Dock = DockStyle.Fill,
         TextAlign = ContentAlignment.BottomRight
@@ -248,7 +252,7 @@ public sealed class LoginForm : KryptonForm
     {
         _lblError.Text = message;
         _errorHost.Visible = true;
-        _stack.RowStyles[11].Height = 34;
+        _stack.RowStyles[11].Height = 42;
         _errorHost.Invalidate();
     }
 

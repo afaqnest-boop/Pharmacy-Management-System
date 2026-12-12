@@ -22,6 +22,8 @@ public sealed class Sale
     public string? CustomerName { get; set; }
     public long SubtotalMinor { get; set; }
     public long DiscountMinor { get; set; }
+    /// <summary>Internal review only — never printed on the customer receipt.</summary>
+    public string? DiscountReason { get; set; }
     public long NetTotalMinor { get; set; }
     public long PaidAmountMinor { get; set; }
     public long ChangeAmountMinor { get; set; }
@@ -50,6 +52,7 @@ public sealed class SaleCheckoutRequest
 {
     public string? CustomerName { get; set; }
     public long DiscountMinor { get; set; }
+    public string? DiscountReason { get; set; }
     public long PaidAmountMinor { get; set; }
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
     public string CashierUserId { get; set; } = string.Empty;

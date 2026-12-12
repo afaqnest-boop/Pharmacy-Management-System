@@ -26,7 +26,7 @@ public sealed class LoginBackdrop : Panel
 
         using var glow = new SolidBrush(Color.FromArgb(40, 13, 148, 136));
         g.FillEllipse(glow, Width * 0.52f, -Height * 0.2f, Width * 0.72f, Height * 0.58f);
-        using var glow2 = new SolidBrush(Color.FromArgb(26, 2, 132, 199));
+        using var glow2 = new SolidBrush(Color.FromArgb(28, 15, 23, 42));
         g.FillEllipse(glow2, -Width * 0.28f, Height * 0.52f, Width * 0.58f, Height * 0.62f);
 
         using var ring = new Pen(Color.FromArgb(24, 255, 255, 255), 1.5f);
@@ -114,9 +114,10 @@ public sealed class LoginFieldShell : Panel
     public LoginFieldShell(string glyph, bool password = false, string? actionGlyph = null)
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-        Height = 48;
-        MinimumSize = new Size(120, 48);
-        MaximumSize = new Size(10000, 48);
+        var height = Math.Max(52, AppTheme.InputHeight(11f));
+        Height = height;
+        MinimumSize = new Size(120, height);
+        MaximumSize = new Size(10000, height);
         BackColor = Color.White;
         DoubleBuffered = true;
         RightToLeft = RightToLeft.Yes;
@@ -131,6 +132,7 @@ public sealed class LoginFieldShell : Panel
             Dock = DockStyle.Right,
             Width = 44,
             TextAlign = ContentAlignment.MiddleCenter,
+            Padding = new Padding(0, 4, 0, 0),
             BackColor = Color.FromArgb(248, 250, 252)
         };
 
@@ -141,8 +143,7 @@ public sealed class LoginFieldShell : Panel
             ForeColor = AppTheme.TextPrimary,
             BackColor = Color.FromArgb(248, 250, 252),
             RightToLeft = RightToLeft.Yes,
-            Margin = new Padding(0),
-            Height = 22
+            Margin = new Padding(0)
         };
         if (password)
             _input.UseSystemPasswordChar = true;
@@ -160,6 +161,7 @@ public sealed class LoginFieldShell : Panel
                 Dock = DockStyle.Left,
                 Width = 44,
                 TextAlign = ContentAlignment.MiddleCenter,
+                Padding = new Padding(0, 4, 0, 0),
                 Cursor = Cursors.Hand,
                 BackColor = Color.FromArgb(248, 250, 252)
             };
@@ -176,12 +178,8 @@ public sealed class LoginFieldShell : Panel
             Padding = new Padding(2, 0, 2, 0)
         };
         inputHost.Controls.Add(_input);
-        inputHost.Resize += (_, _) =>
-        {
-            _input.Width = Math.Max(40, inputHost.ClientSize.Width - 4);
-            _input.Left = 2;
-            _input.Top = Math.Max(0, (inputHost.ClientSize.Height - _input.Height) / 2);
-        };
+        inputHost.Resize += (_, _) => PlaceInput(inputHost);
+        inputHost.HandleCreated += (_, _) => PlaceInput(inputHost);
 
         Controls.Add(inputHost);
         if (_action is not null)
@@ -193,6 +191,16 @@ public sealed class LoginFieldShell : Panel
         Click += (_, _) => _input.Focus();
         _icon.Click += (_, _) => _input.Focus();
         inputHost.Click += (_, _) => _input.Focus();
+    }
+
+    private void PlaceInput(Control host)
+    {
+        var line = Math.Max(_input.PreferredHeight, _input.Height);
+        _input.Width = Math.Max(40, host.ClientSize.Width - 8);
+        _input.Left = 4;
+        var top = (host.ClientSize.Height - line) / 2;
+        // The caret sits in the upper half of Cairo's line box, so drop it to the icon center.
+        _input.Top = Math.Max(0, top + 4);
     }
 
     public void SetActionGlyph(string glyph)
@@ -263,14 +271,13 @@ public sealed class LoginHintStrip : Control
         g.FillPath(fill, path);
         g.DrawPath(border, path);
 
-        using var font = AppTheme.FontRegular(8.5f);
+        using var font = AppTheme.FontRegular(10.5f);
         using var brush = new SolidBrush(AppTheme.PrimaryDark);
         using var format = new StringFormat
         {
             Alignment = StringAlignment.Center,
             LineAlignment = StringAlignment.Center,
-            FormatFlags = StringFormatFlags.DirectionRightToLeft,
-            Trimming = StringTrimming.EllipsisCharacter
+            FormatFlags = StringFormatFlags.DirectionRightToLeft
         };
         g.DrawString(_message, font, brush, rect, format);
     }

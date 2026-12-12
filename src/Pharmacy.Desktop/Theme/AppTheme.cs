@@ -5,6 +5,9 @@ namespace Pharmacy.Desktop.Theme;
 
 public static class AppTheme
 {
+    private static readonly PrivateFontCollection LoadedFonts = new();
+    private static readonly FontFamily BodyFamily;
+    private static readonly FontFamily EmphasisFamily;
     public static readonly Color Primary = Color.FromArgb(13, 148, 136);       // Teal 600
     public static readonly Color PrimaryDark = Color.FromArgb(15, 118, 110);   // Teal 700
     public static readonly Color PrimaryLight = Color.FromArgb(204, 251, 241); // Teal 100
@@ -13,13 +16,17 @@ public static class AppTheme
     public static readonly Color CanvasBg = Color.FromArgb(241, 245, 249);     // Slate 100
     public static readonly Color CardBg = Color.White;
     public static readonly Color BorderColor = Color.FromArgb(226, 232, 240);  // Slate 200
+    /// <summary>Darker neutral for input frames so all four sides stay visible on white.</summary>
+    public static readonly Color InputBorder = Color.FromArgb(148, 163, 184);  // Slate 400
     public static readonly Color TextPrimary = Color.FromArgb(15, 23, 42);
     public static readonly Color TextMuted = Color.FromArgb(71, 85, 105);
 
-    public static readonly Color Success = Color.FromArgb(22, 163, 74);
-    public static readonly Color Warning = Color.FromArgb(217, 119, 6);
-    public static readonly Color Danger = Color.FromArgb(220, 38, 38);
-    public static readonly Color Info = Color.FromArgb(2, 132, 199);
+    // The interface uses two hues only: teal and navy. These aliases stay so existing
+    // call sites keep compiling, but they no longer introduce red, orange, green, or blue.
+    public static readonly Color Success = Primary;
+    public static readonly Color Warning = PrimaryDark;
+    public static readonly Color Danger = SidebarBg;
+    public static readonly Color Info = Primary;
     public static readonly Color SidebarText = Color.FromArgb(226, 232, 240);
     public static readonly Color SidebarMuted = Color.FromArgb(148, 163, 184);
 
@@ -30,32 +37,159 @@ public static class AppTheme
     public const int SpaceXl = 32;
     public const int Radius = 12;
 
-    public static string FontFamilyName { get; } = DetectBestArabicFont();
+    public static string FontFamilyName => BodyFamily.Name;
 
-    public static Font FontRegular(float size = 10f) => new(FontFamilyName, size, FontStyle.Regular);
-    public static Font FontBold(float size = 10f) => new(FontFamilyName, size, FontStyle.Bold);
-    public static Font FontHeading(float size = 15f) => new(FontFamilyName, size, FontStyle.Bold);
+    static AppTheme()
+    {
+        (BodyFamily, EmphasisFamily) = LoadFontFamilies();
+    }
 
-    private static string DetectBestArabicFont()
+    public static Font FontRegular(float size = 11f) => new(BodyFamily, size, FontStyle.Regular, GraphicsUnit.Point);
+    public static Font FontBold(float size = 11f) => new(EmphasisFamily, size, FontStyle.Regular, GraphicsUnit.Point);
+    public static Font FontHeading(float size = 16f) => new(EmphasisFamily, size, FontStyle.Regular, GraphicsUnit.Point);
+
+    public static int InputHeight(float fontSize = 10.5f)
+    {
+        using var font = FontRegular(Math.Max(fontSize, 10.5f));
+        return GlyphHeight(font) + 22;
+    }
+
+    private static int GlyphHeight(Font font)
+    {
+        var measured = TextRenderer.MeasureText(
+            "أبجد 2026",
+            font,
+            new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        return Math.Max(measured.Height, font.Height);
+    }
+
+    public static int CaptionHeight(float fontSize = 10.5f)
+    {
+        using var font = FontBold(Math.Max(fontSize, 10.5f));
+        return font.Height + 8;
+    }
+
+    public static int FieldStackHeight(float fontSize = 10.5f) => CaptionHeight(fontSize) + InputHeight(fontSize) + 16;
+
+    private static (FontFamily Body, FontFamily Emphasis) LoadFontFamilies()
     {
         try
         {
-            using var fonts = new InstalledFontCollection();
-            var names = fonts.Families.Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (names.Contains("Cairo")) return "Cairo";
-            if (names.Contains("Tajawal")) return "Tajawal";
-            if (names.Contains("Segoe UI")) return "Segoe UI";
+            var path = Path.Combine(AppContext.BaseDirectory, "Fonts", "Cairo-Variable.ttf");
+            if (File.Exists(path))
+            {
+                LoadedFonts.AddFontFile(path);
+                var body = LoadedFonts.Families.FirstOrDefault(f => f.Name.Equals("Cairo", StringComparison.OrdinalIgnoreCase));
+                var emphasis = LoadedFonts.Families.FirstOrDefault(f => f.Name.Equals("Cairo SemiBold", StringComparison.OrdinalIgnoreCase));
+                if (body is not null)
+                    return (body, emphasis ?? body);
+            }
         }
         catch
         {
-            // Fallback below
+            // Fall through to an installed Arabic UI face.
         }
-        return "Tahoma";
+
+        var installed = InstalledFamily("Dubai") ?? InstalledFamily("Segoe UI") ?? InstalledFamily("Tahoma")
+            ?? SystemFonts.MessageBoxFont?.FontFamily
+            ?? FontFamily.GenericSansSerif;
+        return (installed, installed);
     }
+
+    private static FontFamily? InstalledFamily(string name)
+    {
+        try
+        {
+            return new FontFamily(name);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Puts every label on a clear face, with Arabic lines anchored to the right and enough height to avoid clipping.
+    /// </summary>
+    public static void PolishText(Control root)
+    {
+        if (root is Label label)
+            RestyleLabel(label);
+
+        foreach (Control child in root.Controls)
+            PolishText(child);
+    }
+
+    private static void RestyleLabel(Label label)
+    {
+        if (IsIconFont(label.Font))
+            return;
+
+        var family = label.Font.FontFamily.Name;
+        var alreadyCairo = family.Equals(BodyFamily.Name, StringComparison.OrdinalIgnoreCase)
+            || family.Equals(EmphasisFamily.Name, StringComparison.OrdinalIgnoreCase);
+        if (!alreadyCairo)
+        {
+            var size = label.Font.SizeInPoints < 10.5f ? 10.5f : label.Font.SizeInPoints;
+            var emphasis = label.Font.Bold || size >= 15f;
+            label.Font = emphasis ? FontBold(size) : FontRegular(size);
+        }
+        label.UseCompatibleTextRendering = false;
+
+        if (label.TextAlign is ContentAlignment.MiddleCenter or ContentAlignment.TopCenter or ContentAlignment.BottomCenter)
+        {
+            label.RightToLeft = RightToLeft.No;
+        }
+        else if (ContainsArabic(label.Text) || IsRightAligned(label.TextAlign))
+        {
+            label.RightToLeft = RightToLeft.No;
+            label.TextAlign = ToRight(label.TextAlign);
+        }
+        else
+        {
+            label.RightToLeft = RightToLeft.No;
+            label.TextAlign = ToLeft(label.TextAlign);
+        }
+
+        if (label.Padding.Left < 6 && label.Padding.Right < 6)
+            label.Padding = new Padding(8, label.Padding.Top, 8, label.Padding.Bottom);
+
+        if (!label.AutoSize && label.Dock != DockStyle.Fill && label.Height > 0 && label.Height < label.Font.Height)
+            label.Height = label.Font.Height + 2;
+
+        label.AutoEllipsis = false;
+    }
+
+    private static bool IsIconFont(Font font) =>
+        font.FontFamily.Name.Contains("MDL2", StringComparison.OrdinalIgnoreCase)
+        || font.FontFamily.Name.Contains("Icon", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ContainsArabic(string? text) =>
+        !string.IsNullOrEmpty(text) && text.Any(c => c is >= '\u0600' and <= '\u06FF');
+
+    private static bool IsRightAligned(ContentAlignment align) =>
+        align is ContentAlignment.TopRight or ContentAlignment.MiddleRight or ContentAlignment.BottomRight;
+
+    private static ContentAlignment ToRight(ContentAlignment align) => align switch
+    {
+        ContentAlignment.TopLeft or ContentAlignment.TopCenter or ContentAlignment.TopRight => ContentAlignment.TopRight,
+        ContentAlignment.BottomLeft or ContentAlignment.BottomCenter or ContentAlignment.BottomRight => ContentAlignment.BottomRight,
+        _ => ContentAlignment.MiddleRight
+    };
+
+    private static ContentAlignment ToLeft(ContentAlignment align) => align switch
+    {
+        ContentAlignment.TopLeft or ContentAlignment.TopCenter or ContentAlignment.TopRight => ContentAlignment.TopLeft,
+        ContentAlignment.BottomLeft or ContentAlignment.BottomCenter or ContentAlignment.BottomRight => ContentAlignment.BottomLeft,
+        _ => ContentAlignment.MiddleLeft
+    };
+
+    public static Control ClientHost(KryptonForm form) => (Control?)form.InternalPanel ?? form;
 
     public static void ApplyGlobalKryptonPalette(KryptonManager manager)
     {
-        manager.GlobalPaletteMode = PaletteMode.Office2010Silver;
+        manager.GlobalPaletteMode = PaletteMode.Microsoft365Blue;
     }
 
     public static void ConfigureRtlForm(KryptonForm form)
@@ -64,14 +198,16 @@ public static class AppTheme
         form.RightToLeftLayout = true;
         form.Font = FontRegular(10f);
         form.BackColor = CanvasBg;
+        form.PaletteMode = PaletteMode.Microsoft365Blue;
         if (form.StateCommon is not null)
         {
             form.StateCommon.Back.Color1 = CanvasBg;
             form.StateCommon.Header.Back.Color1 = SidebarBg;
-            form.StateCommon.Header.Back.Color2 = SidebarBg;
+            form.StateCommon.Header.Back.Color2 = PrimaryDark;
             form.StateCommon.Header.Content.ShortText.Color1 = Color.White;
             form.StateCommon.Header.Content.ShortText.Font = FontBold(10.5f);
             form.StateCommon.Border.Color1 = SidebarBg;
+            form.StateCommon.Border.Rounding = 8;
         }
     }
 
@@ -82,12 +218,12 @@ public static class AppTheme
 
     public static void StyleSuccessButton(KryptonButton btn, float fontSize = 10f)
     {
-        StyleSolidButton(btn, Success, Color.FromArgb(21, 128, 61), Color.White, fontSize);
+        StyleSolidButton(btn, Primary, PrimaryDark, Color.White, fontSize);
     }
 
     public static void StyleDangerButton(KryptonButton btn, float fontSize = 10f)
     {
-        StyleSolidButton(btn, Danger, Color.FromArgb(185, 28, 28), Color.White, fontSize);
+        StyleSolidButton(btn, SidebarBg, SidebarHover, Color.White, fontSize);
     }
 
     public static void StyleSecondaryButton(KryptonButton btn, float fontSize = 10f)
@@ -99,16 +235,20 @@ public static class AppTheme
         btn.StateCommon.Back.Color2 = Color.White;
         btn.StateCommon.Border.Color1 = BorderColor;
         btn.StateCommon.Border.Color2 = BorderColor;
-        btn.StateCommon.Border.Rounding = 6;
+        btn.StateCommon.Border.Rounding = 8;
         btn.StateCommon.Border.Width = 1;
         btn.StateCommon.Content.ShortText.Color1 = TextPrimary;
-        btn.StateCommon.Content.ShortText.Font = FontBold(fontSize);
+        btn.StateCommon.Content.ShortText.Font = FontBold(Math.Max(fontSize, 10.5f));
+        PlaceLeadingPlus(btn);
+        CenterButtonLabel(btn);
 
         btn.StateTracking.Back.Color1 = Color.FromArgb(248, 250, 252);
         btn.StateTracking.Back.Color2 = Color.FromArgb(248, 250, 252);
         btn.StateTracking.Border.Color1 = Primary;
         btn.StateTracking.Border.Color2 = Primary;
         btn.StateTracking.Content.ShortText.Color1 = PrimaryDark;
+        btn.HandleCreated += (_, _) => FitButtonWidth(btn);
+        FitButtonWidth(btn);
     }
 
     public static void StyleSolidButton(KryptonButton btn, Color bg, Color hoverBg, Color fg, float fontSize = 10f)
@@ -123,10 +263,12 @@ public static class AppTheme
         btn.StateCommon.Back.Color2 = bg;
         btn.StateCommon.Border.Color1 = bg;
         btn.StateCommon.Border.Color2 = bg;
-        btn.StateCommon.Border.Rounding = 6;
+        btn.StateCommon.Border.Rounding = 8;
         btn.StateCommon.Border.Width = 1;
         btn.StateCommon.Content.ShortText.Color1 = fg;
-        btn.StateCommon.Content.ShortText.Font = FontBold(fontSize);
+        btn.StateCommon.Content.ShortText.Font = FontBold(Math.Max(fontSize, 10.5f));
+        PlaceLeadingPlus(btn);
+        CenterButtonLabel(btn);
 
         btn.StateTracking.Back.Color1 = hoverBg;
         btn.StateTracking.Back.Color2 = hoverBg;
@@ -136,6 +278,258 @@ public static class AppTheme
 
         btn.StatePressed.Back.Color1 = hoverBg;
         btn.StatePressed.Back.Color2 = hoverBg;
+        btn.HandleCreated += (_, _) => FitButtonWidth(btn);
+        FitButtonWidth(btn);
+    }
+
+    private static void CenterButtonLabel(KryptonButton btn)
+    {
+        // Keep the label in the middle of the button. An RTL button pins that label to the right edge.
+        btn.RightToLeft = RightToLeft.No;
+        AlignButtonText(btn.StateCommon.Content);
+        AlignButtonText(btn.StateNormal.Content);
+        AlignButtonText(btn.StateTracking.Content);
+        AlignButtonText(btn.StatePressed.Content);
+        AlignButtonText(btn.OverrideDefault.Content);
+        AlignButtonText(btn.OverrideFocus.Content);
+
+        var font = btn.StateCommon.Content.ShortText.Font;
+        if (font is null)
+            return;
+
+        var height = GlyphHeight(font) + 16;
+        if (btn.Dock is not DockStyle.Fill)
+        {
+            btn.MinimumSize = new Size(btn.Dock is DockStyle.Top or DockStyle.Bottom ? btn.MinimumSize.Width : Math.Max(btn.MinimumSize.Width, 72), height);
+            if (btn.Height < height)
+                btn.Height = height;
+        }
+    }
+
+    private static void AlignButtonText(PaletteContent content)
+    {
+        content.ShortText.TextH = PaletteRelativeAlign.Center;
+        content.ShortText.TextV = PaletteRelativeAlign.Center;
+        content.ShortText.Trim = PaletteTextTrim.Hide;
+        content.Padding = new Padding(16, 2, 16, 2);
+    }
+
+    private static void PlaceLeadingPlus(KryptonButton btn)
+    {
+        var text = btn.Text;
+        if (string.IsNullOrEmpty(text) || text[0] == '\u200F' || text[0] != '+')
+            return;
+        var rest = text.TrimStart('+', ' ').Trim();
+        // Quantity marks such as "+1" stay in logical order. Arabic phrases keep the plus on the right.
+        if (rest.Length > 0 && rest.All(char.IsDigit))
+            return;
+        btn.Text = "\u200F+ " + rest;
+    }
+
+    /// <summary>
+    /// Outline toolbar button with a measured width. Does not stretch on handle creation.
+    /// </summary>
+    public static void StyleToolbarButton(KryptonButton btn, bool emphasize = false)
+    {
+        var font = FontBold(10.5f);
+        var border = emphasize ? SidebarBg : BorderColor;
+        var fg = emphasize ? SidebarBg : TextPrimary;
+        btn.Cursor = Cursors.Hand;
+        btn.AutoSize = false;
+        btn.RightToLeft = RightToLeft.No;
+        ApplyToolbarRedirect(btn.OverrideDefault, Color.White, border, fg, font);
+        ApplyToolbarRedirect(btn.StateCommon, Color.White, border, fg, font);
+        ApplyToolbarState(btn.StateNormal, Color.White, border, fg, font);
+        ApplyToolbarState(btn.StateTracking, Color.FromArgb(248, 250, 252), emphasize ? SidebarBg : Primary, emphasize ? SidebarBg : PrimaryDark, font);
+        ApplyToolbarState(btn.StatePressed, Color.FromArgb(241, 245, 249), emphasize ? SidebarBg : Primary, fg, font);
+        btn.StateDisabled.Back.Color1 = Color.FromArgb(241, 245, 249);
+        btn.StateDisabled.Back.Color2 = Color.FromArgb(241, 245, 249);
+        btn.StateDisabled.Border.Color1 = Color.FromArgb(226, 232, 240);
+        btn.StateDisabled.Border.Color2 = Color.FromArgb(226, 232, 240);
+        btn.StateDisabled.Content.ShortText.Color1 = TextMuted;
+        btn.StateDisabled.Content.ShortText.Font = font;
+        btn.OverrideDefault.Content.ShortText.Color1 = fg;
+
+        var height = GlyphHeight(font) + 12;
+        var width = Math.Max(64, TextWidth(btn.Text, font) + 36);
+        btn.MinimumSize = new Size(width, height);
+        btn.Size = new Size(width, height);
+        btn.Margin = new Padding(5, 0, 5, 0);
+    }
+
+    private static void ApplyToolbarRedirect(PaletteTripleRedirect state, Color back, Color border, Color fg, Font font)
+    {
+        state.Back.Color1 = back;
+        state.Back.Color2 = back;
+        state.Border.Color1 = border;
+        state.Border.Color2 = border;
+        state.Border.Rounding = 8;
+        state.Border.Width = 1;
+        state.Content.ShortText.Color1 = fg;
+        state.Content.ShortText.Font = font;
+        state.Content.ShortText.TextH = PaletteRelativeAlign.Center;
+        state.Content.ShortText.TextV = PaletteRelativeAlign.Center;
+        state.Content.Padding = new Padding(8, 2, 8, 2);
+    }
+
+    private static void ApplyToolbarState(PaletteTriple state, Color back, Color border, Color fg, Font font)
+    {
+        state.Back.Color1 = back;
+        state.Back.Color2 = back;
+        state.Border.Color1 = border;
+        state.Border.Color2 = border;
+        state.Border.Rounding = 8;
+        state.Border.Width = 1;
+        state.Content.ShortText.Color1 = fg;
+        state.Content.ShortText.Font = font;
+        state.Content.ShortText.TextH = PaletteRelativeAlign.Center;
+        state.Content.ShortText.TextV = PaletteRelativeAlign.Center;
+        state.Content.Padding = new Padding(8, 2, 8, 2);
+    }
+
+    /// <summary>
+    /// Keep the contained WinForms edit inset so all four Krypton border strokes stay visible.
+    /// </summary>
+    public static void ProtectInputBorders(KryptonTextBox txt)
+    {
+        // Width=2 + Rounding=8: keep inner edit clear of all four strokes (avoids open U).
+        const int inset = 6;
+        var pending = 0;
+        void Apply()
+        {
+            if (!txt.IsHandleCreated || txt.IsDisposed || txt.Multiline)
+                return;
+            var inner = txt.TextBox;
+            if (inner.IsDisposed)
+                return;
+
+            var w = Math.Max(8, txt.ClientSize.Width - inset * 2);
+            var h = Math.Max(8, txt.ClientSize.Height - inset * 2);
+            if (inner.Left == inset && inner.Top == inset
+                && Math.Abs(inner.Width - w) <= 1 && Math.Abs(inner.Height - h) <= 1)
+                return;
+
+            txt.SuspendLayout();
+            try
+            {
+                inner.SetBounds(inset, inset, w, h);
+            }
+            finally
+            {
+                txt.ResumeLayout(false);
+            }
+        }
+
+        void Schedule()
+        {
+            if (!txt.IsHandleCreated || pending > 0)
+                return;
+            pending = 1;
+            txt.BeginInvoke(() =>
+            {
+                pending = 0;
+                Apply();
+            });
+        }
+
+        txt.HandleCreated += (_, _) => Schedule();
+        txt.Layout += (_, _) => Schedule();
+    }
+
+    /// <summary>
+    /// Krypton stretches the inner edit to the control height and then pins the caret to its top.
+    /// Re-apply a line-height box in the vertical center after that layout pass.
+    /// </summary>
+    public static void CenterContainedText(KryptonTextBox txt)
+    {
+        var pending = 0;
+        void Apply()
+        {
+            if (!txt.IsHandleCreated || txt.IsDisposed || txt.Multiline)
+                return;
+            var inner = txt.TextBox;
+            if (inner.IsDisposed)
+                return;
+            // Inset must clear Width=2 + Rounding so the top stroke is never covered (U-gap).
+            var inset = 10;
+            var line = Math.Max(inner.Font.Height + 4, 18);
+            var limit = Math.Max(16, txt.ClientSize.Height - inset * 2);
+            if (line > limit)
+                line = limit;
+            var y = Math.Max(inset, (txt.ClientSize.Height - line) / 2);
+            var w = Math.Max(8, txt.ClientSize.Width - inset * 2);
+            if (Math.Abs(inner.Top - y) <= 1 && Math.Abs(inner.Height - line) <= 2
+                && Math.Abs(inner.Left - inset) <= 1
+                && Math.Abs(inner.Width - w) <= 2)
+                return;
+            txt.SuspendLayout();
+            try
+            {
+                inner.SetBounds(inset, y, w, line);
+            }
+            finally
+            {
+                txt.ResumeLayout(false);
+            }
+        }
+
+        void Schedule()
+        {
+            if (!txt.IsHandleCreated || pending > 0)
+                return;
+            pending = 1;
+            txt.BeginInvoke(() =>
+            {
+                pending = 0;
+                Apply();
+            });
+        }
+
+        txt.HandleCreated += (_, _) => Schedule();
+        txt.Layout += (_, _) => Schedule();
+    }
+
+    private static void FitButtonWidth(KryptonButton btn)
+    {
+        if (btn.Dock is DockStyle.Fill or DockStyle.Top or DockStyle.Bottom)
+            return;
+
+        var font = btn.StateCommon.Content.ShortText.Font;
+        if (font is null || string.IsNullOrEmpty(btn.Text))
+            return;
+
+        var pad = btn.StateCommon.Content.Padding;
+        // Measured Cairo width plus the button's own padding and a small inset so the last letter stays inside.
+        var needed = TextWidth(btn.Text, font) + pad.Horizontal + 88;
+        btn.MinimumSize = new Size(Math.Max(btn.MinimumSize.Width, needed), Math.Max(btn.MinimumSize.Height, btn.Height));
+        if (btn.Width < needed)
+            btn.Width = needed;
+    }
+
+    private static int TextWidth(string text, Font font)
+    {
+        var renderer = TextRenderer.MeasureText(
+            text,
+            font,
+            new Size(short.MaxValue, short.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
+
+        float drawn = renderer;
+        try
+        {
+            using var bmp = new Bitmap(1, 1);
+            using var g = Graphics.FromImage(bmp);
+            g.PageUnit = GraphicsUnit.Pixel;
+            using var format = (StringFormat)StringFormat.GenericTypographic.Clone();
+            format.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces | StringFormatFlags.NoWrap;
+            drawn = g.MeasureString(text, font, int.MaxValue, format).Width;
+        }
+        catch
+        {
+            drawn = renderer;
+        }
+
+        return (int)Math.Ceiling(Math.Max(renderer, drawn));
     }
 
     public static void StyleSidebarButton(KryptonButton btn, bool active)
@@ -167,16 +561,134 @@ public static class AppTheme
 
     public static void StyleTextBox(KryptonTextBox txt, float fontSize = 10f)
     {
+        fontSize = Math.Max(fontSize, 10.5f);
+        var font = FontRegular(fontSize);
+        // Extra height so Width=2 borders on all four sides stay inside the control bounds.
+        var height = GlyphHeight(font) + 22;
+        ApplyInputBorder(txt.StateCommon.Border, InputBorder);
+        ApplyInputBorder(txt.StateNormal.Border, InputBorder);
+        ApplyInputBorder(txt.StateActive.Border, Primary);
+        ApplyInputBorder(txt.StateDisabled.Border, InputBorder);
         txt.StateCommon.Back.Color1 = Color.White;
-        txt.StateCommon.Border.Color1 = BorderColor;
-        txt.StateCommon.Border.Color2 = BorderColor;
-        txt.StateCommon.Border.Rounding = 6;
-        txt.StateCommon.Border.Width = 1;
-        txt.StateCommon.Content.Font = FontRegular(fontSize);
+        txt.StateDisabled.Back.Color1 = Color.FromArgb(241, 245, 249);
+        txt.StateCommon.Content.Font = font;
         txt.StateCommon.Content.Color1 = TextPrimary;
-        txt.StateActive.Border.Color1 = Primary;
-        txt.StateActive.Border.Color2 = Primary;
-        txt.StateActive.Border.Width = 1;
+        txt.StateDisabled.Content.Color1 = TextMuted;
+        // Symmetric padding insets the inner edit so it cannot cover any border edge.
+        txt.StateCommon.Content.Padding = new Padding(12, 8, 12, 8);
+        txt.AlwaysActive = false;
+        txt.MinimumSize = new Size(Math.Max(txt.MinimumSize.Width, 72), height);
+        if (txt.Height < height)
+            txt.Height = height;
+    }
+
+    public static void StyleCombo(KryptonComboBox combo, float fontSize = 10f)
+    {
+        fontSize = Math.Max(fontSize, 10.5f);
+        var font = FontRegular(fontSize);
+        var height = GlyphHeight(font) + 16;
+        ApplyInputBorder(combo.StateCommon.ComboBox.Border, InputBorder);
+        ApplyInputBorder(combo.StateNormal.ComboBox.Border, InputBorder);
+        ApplyInputBorder(combo.StateActive.ComboBox.Border, Primary);
+        ApplyInputBorder(combo.StateDisabled.ComboBox.Border, InputBorder);
+        combo.StateCommon.ComboBox.Back.Color1 = Color.White;
+        combo.StateCommon.ComboBox.Content.Font = font;
+        combo.StateCommon.ComboBox.Content.Color1 = TextPrimary;
+        // Extra left padding keeps the dropdown arrow clear of the text in RTL.
+        combo.StateCommon.ComboBox.Content.Padding = new Padding(34, 6, 12, 6);
+        combo.StateCommon.Item.Content.ShortText.Font = font;
+        combo.AlwaysActive = false;
+        combo.MinimumSize = new Size(Math.Max(combo.MinimumSize.Width, 120), height);
+        if (combo.Height < height)
+            combo.Height = height;
+    }
+
+    private static void ApplyInputBorder(PaletteBorder border, Color color)
+    {
+        border.Color1 = color;
+        border.Color2 = color;
+        // Width 2 keeps the top stroke visible with rounded corners (1px often looks like an open U).
+        border.Width = 2;
+        border.Rounding = 8;
+        border.Draw = InheritBool.True;
+        border.DrawBorders = PaletteDrawBorders.All;
+        border.ColorStyle = PaletteColorStyle.Solid;
+        border.GraphicsHint = PaletteGraphicsHint.None;
+    }
+
+    /// <summary>
+    /// Hide Krypton’s own border when a parent shell already draws an equal frame.
+    /// </summary>
+    public static void HideInputBorder(KryptonTextBox txt)
+    {
+        static void Clear(PaletteBorder border)
+        {
+            border.Draw = InheritBool.False;
+            border.Width = 0;
+            border.DrawBorders = PaletteDrawBorders.None;
+        }
+
+        Clear(txt.StateCommon.Border);
+        Clear(txt.StateNormal.Border);
+        Clear(txt.StateActive.Border);
+        Clear(txt.StateDisabled.Border);
+        txt.StateCommon.Content.Padding = new Padding(10, 6, 10, 6);
+    }
+
+    public static void StyleDate(KryptonDateTimePicker picker, float fontSize = 10f)
+    {
+        fontSize = Math.Max(fontSize, 10.5f);
+        var font = FontRegular(fontSize);
+        var height = GlyphHeight(font) + 16;
+        var width = TextWidth("2026/12/12", font) + 84;
+        picker.RightToLeft = RightToLeft.No;
+        picker.Format = DateTimePickerFormat.Custom;
+        picker.CustomFormat = "yyyy/MM/dd";
+        picker.StateCommon.Back.Color1 = Color.White;
+        picker.StateCommon.Border.Color1 = BorderColor;
+        picker.StateCommon.Border.Color2 = BorderColor;
+        picker.StateCommon.Border.Rounding = 8;
+        picker.StateCommon.Border.Width = 1;
+        picker.StateCommon.Content.Font = font;
+        picker.StateCommon.Content.Color1 = TextPrimary;
+        picker.StateCommon.Content.Padding = new Padding(16, 4, 10, 2);
+        picker.StateActive.Border.Color1 = Primary;
+        picker.StateActive.Border.Color2 = Primary;
+        picker.MinimumSize = new Size(width, height);
+        if (picker.Width < width)
+            picker.Width = width;
+        if (picker.Height < height)
+            picker.Height = height;
+    }
+
+    public static void StyleNumeric(KryptonNumericUpDown input, float fontSize = 10f)
+    {
+        fontSize = Math.Max(fontSize, 10.5f);
+        var font = FontRegular(fontSize);
+        var height = GlyphHeight(font) + 16;
+        input.RightToLeft = RightToLeft.No;
+        input.StateCommon.Back.Color1 = Color.White;
+        input.StateCommon.Border.Color1 = BorderColor;
+        input.StateCommon.Border.Color2 = BorderColor;
+        input.StateCommon.Border.Rounding = 8;
+        input.StateCommon.Border.Width = 1;
+        input.StateCommon.Content.Font = font;
+        input.StateCommon.Content.Color1 = TextPrimary;
+        input.TextAlign = HorizontalAlignment.Center;
+        input.StateCommon.Content.Padding = new Padding(8, 4, 8, 2);
+        input.StateActive.Border.Color1 = Primary;
+        input.StateActive.Border.Color2 = Primary;
+        input.MinimumSize = new Size(Math.Max(input.MinimumSize.Width, 72), height);
+        if (input.Height < height)
+            input.Height = height;
+    }
+
+    public static void StyleCheck(KryptonCheckBox check, float fontSize = 9.5f)
+    {
+        fontSize = Math.Max(fontSize, 10.5f);
+        check.StateCommon.ShortText.Font = FontRegular(fontSize);
+        check.StateCommon.ShortText.Color1 = TextPrimary;
+        check.StateNormal.ShortText.Color1 = TextPrimary;
     }
 
     public static void StyleDataGrid(KryptonDataGridView grid)
@@ -194,20 +706,21 @@ public static class AppTheme
         grid.BorderStyle = BorderStyle.None;
         grid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
         grid.GridColor = BorderColor;
-        grid.ColumnHeadersHeight = 40;
+        grid.ColumnHeadersHeight = 52;
         grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-        grid.RowTemplate.Height = 36;
+        grid.RowTemplate.Height = 48;
 
         grid.StateCommon.Background.Color1 = Color.White;
         grid.StateCommon.DataCell.Back.Color1 = Color.White;
-        grid.StateCommon.DataCell.Content.Font = FontRegular(9.5f);
+        grid.StateCommon.DataCell.Content.Font = FontRegular(10.5f);
         grid.StateCommon.DataCell.Content.Color1 = TextPrimary;
-        grid.StateCommon.DataCell.Content.Padding = new Padding(6, 4, 6, 4);
+        grid.StateCommon.DataCell.Content.Padding = new Padding(10, 6, 10, 6);
 
         grid.StateCommon.HeaderColumn.Back.Color1 = Color.FromArgb(248, 250, 252);
         grid.StateCommon.HeaderColumn.Back.Color2 = Color.FromArgb(248, 250, 252);
-        grid.StateCommon.HeaderColumn.Content.Font = FontBold(9.5f);
+        grid.StateCommon.HeaderColumn.Content.Font = FontBold(10.5f);
         grid.StateCommon.HeaderColumn.Content.Color1 = TextMuted;
+        grid.StateCommon.HeaderColumn.Content.Padding = new Padding(8, 4, 8, 4);
         grid.StateCommon.HeaderColumn.Border.Color1 = BorderColor;
 
         grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
@@ -217,68 +730,104 @@ public static class AppTheme
 
     public static Panel CreateCardPanel(Padding? padding = null)
     {
-        var panel = new Panel
+        return new RoundedCardPanel
         {
-            BackColor = CardBg,
-            Padding = padding ?? new Padding(16),
-            RightToLeft = RightToLeft.Yes
+            Padding = padding ?? new Padding(16)
         };
-        panel.Paint += (s, e) =>
-        {
-            if (s is not Panel p) return;
-            using var pen = new Pen(BorderColor, 1);
-            e.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1);
-        };
-        return panel;
     }
 
     public static (Panel Card, Label ValueLabel, Label SubLabel) CreateKpiCard(string title, string initialValue, string subtitle, Color accentColor)
     {
-        var card = CreateCardPanel(new Padding(16, 14, 16, 14));
-        card.Height = 112;
+        _ = accentColor;
+        var titleFont = FontRegular(10.5f);
+        var valueFont = FontHeading(16f);
+        var subFont = FontRegular(10.5f);
+        var titleH = titleFont.Height + 6;
+        var valueH = valueFont.Height + 8;
+        var subH = subFont.Height + 6;
+        var card = CreateCardPanel(new Padding(18, 12, 22, 12));
+        card.Height = titleH + valueH + subH + 28;
 
-        var accentBar = new Panel
+        card.Paint += (_, e) =>
         {
-            Dock = DockStyle.Right,
-            Width = 5,
-            BackColor = accentColor
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            var bar = new Rectangle(card.Width - 14, 16, 4, Math.Max(8, card.Height - 32));
+            using var brush = new SolidBrush(Primary);
+            e.Graphics.FillRectangle(brush, bar);
         };
 
         var titleLbl = new Label
         {
             Text = title,
-            Font = FontRegular(9.5f),
+            Font = titleFont,
             ForeColor = TextMuted,
             Dock = DockStyle.Top,
-            Height = 24,
+            Height = titleH,
             TextAlign = ContentAlignment.MiddleRight
         };
 
         var valLbl = new Label
         {
             Text = initialValue,
-            Font = FontHeading(17f),
+            Font = valueFont,
             ForeColor = TextPrimary,
             Dock = DockStyle.Top,
-            Height = 38,
+            Height = valueH,
             TextAlign = ContentAlignment.MiddleRight
         };
 
         var subLbl = new Label
         {
             Text = subtitle,
-            Font = FontRegular(8.5f),
-            ForeColor = accentColor,
+            Font = subFont,
+            ForeColor = PrimaryDark,
             Dock = DockStyle.Bottom,
-            Height = 22,
+            Height = subH,
             TextAlign = ContentAlignment.MiddleRight
         };
 
         card.Controls.Add(subLbl);
         card.Controls.Add(valLbl);
         card.Controls.Add(titleLbl);
-        card.Controls.Add(accentBar);
 
         return (card, valLbl, subLbl);
     }
+}
+
+public sealed class RoundedCardPanel : Panel
+{
+    public RoundedCardPanel()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = AppTheme.CardBg;
+        RightToLeft = RightToLeft.Yes;
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.Clear(Parent?.BackColor ?? AppTheme.CanvasBg);
+        var rect = CardRect();
+        if (rect.Width < 8 || rect.Height < 8) return;
+        using var path = SidebarNavItem.Rounded(rect, AppTheme.Radius);
+        using var fill = new SolidBrush(AppTheme.CardBg);
+        g.FillPath(fill, path);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        var rect = CardRect();
+        if (rect.Width >= 8 && rect.Height >= 8)
+        {
+            using var path = SidebarNavItem.Rounded(rect, AppTheme.Radius);
+            using var pen = new Pen(AppTheme.BorderColor);
+            g.DrawPath(pen, path);
+        }
+        base.OnPaint(e);
+    }
+
+    private Rectangle CardRect() => new(1, 1, Math.Max(0, Width - 3), Math.Max(0, Height - 3));
 }

@@ -38,15 +38,17 @@ public sealed class SyncCoordinator : IDisposable
             _connectivityMonitor.NetworkStatusChanged += isOnline =>
             {
                 PublishStatus();
-                if (isOnline)
-                {
+                if (isOnline && IsAutoSyncEnabled())
                     _ = Task.Run(() => SyncNowAsync());
-                }
             };
         }
 
         var interval = pollInterval ?? TimeSpan.FromSeconds(60);
-        _periodicTimer = new System.Threading.Timer(_ => _ = Task.Run(() => SyncNowAsync()), null, interval, interval);
+        _periodicTimer = new System.Threading.Timer(_ =>
+        {
+            if (IsAutoSyncEnabled())
+                _ = Task.Run(() => SyncNowAsync());
+        }, null, interval, interval);
     }
 
     public SyncStatusSnapshot GetCurrentStatus()
@@ -74,7 +76,7 @@ public sealed class SyncCoordinator : IDisposable
     public void NotifyLocalChange()
     {
         PublishStatus();
-        if (_disposed || !_transport.IsConfigured) return;
+        if (_disposed || !IsAutoSyncEnabled()) return;
 
         _debounceTimer?.Dispose();
         _debounceTimer = new System.Threading.Timer(_ => _ = Task.Run(() => SyncNowAsync()), null, TimeSpan.FromSeconds(2), Timeout.InfiniteTimeSpan);
@@ -92,14 +94,23 @@ public sealed class SyncCoordinator : IDisposable
             PublishStatus();
 
             if (!_transport.IsConfigured)
+            {
+                _syncRepository.RecordSyncError("لم يتم إعداد المزامنة. أدخل رابط HTTPS ومفتاح الأمان ثم احفظ الإعدادات.");
                 return GetCurrentStatus();
+            }
 
             if (_connectivityMonitor is not null && !_connectivityMonitor.IsNetworkAvailable)
+            {
+                _syncRepository.RecordSyncError("لا يتوفر اتصال بالإنترنت. ستُرفع العمليات تلقائياً عند عودة الاتصال.");
                 return GetCurrentStatus();
+            }
 
             var healthy = await _transport.CheckHealthAsync(ct).ConfigureAwait(false);
             if (!healthy)
+            {
+                _syncRepository.RecordSyncError("تعذر الوصول إلى الخادم السحابي. تحقق من الرابط أو الشبكة ثم أعد المحاولة.");
                 return GetCurrentStatus();
+            }
 
             // 1. Push all due pending batches sequentially
             var state = _settingsRepository.GetSyncState();
@@ -211,6 +222,18 @@ public sealed class SyncCoordinator : IDisposable
         }
 
         return GetCurrentStatus();
+    }
+
+    private bool IsAutoSyncEnabled()
+    {
+        try
+        {
+            return _settingsRepository.GetSettings().SyncEnabled && _transport.IsConfigured;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static TimeSpan ComputeBackoffDelay(int retryCount)

@@ -42,7 +42,7 @@ public sealed class SettingsRepository
             PharmacyName = Get("PharmacyName", "صيدلية الشفاء"),
             Phone = Get("Phone"),
             Address = Get("Address"),
-            CurrencySymbol = Get("CurrencySymbol", "ج.م"),
+            CurrencySymbol = Get("CurrencySymbol", Money.DefaultSymbol),
             ReceiptFooter = Get("ReceiptFooter", "نتمنى لكم دوام الصحة والعافية"),
             PrinterFormat = Get("PrinterFormat", PrinterFormats.Thermal80mm),
             PrinterName = Get("PrinterName"),
@@ -62,7 +62,7 @@ public sealed class SettingsRepository
             Upsert(conn, tx, "PharmacyName", settings.PharmacyName.Trim(), false, now);
             Upsert(conn, tx, "Phone", settings.Phone.Trim(), false, now);
             Upsert(conn, tx, "Address", settings.Address.Trim(), false, now);
-            Upsert(conn, tx, "CurrencySymbol", string.IsNullOrWhiteSpace(settings.CurrencySymbol) ? "ج.م" : settings.CurrencySymbol.Trim(), false, now);
+            Upsert(conn, tx, "CurrencySymbol", string.IsNullOrWhiteSpace(settings.CurrencySymbol) ? Money.DefaultSymbol : settings.CurrencySymbol.Trim(), false, now);
             Upsert(conn, tx, "ReceiptFooter", settings.ReceiptFooter.Trim(), false, now);
             Upsert(conn, tx, "PrinterFormat", settings.PrinterFormat, false, now);
             Upsert(conn, tx, "PrinterName", settings.PrinterName.Trim(), false, now);

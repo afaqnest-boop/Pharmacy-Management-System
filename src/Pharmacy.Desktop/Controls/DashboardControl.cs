@@ -58,7 +58,7 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
             RowCount = 2,
             BackColor = AppTheme.CanvasBg
         };
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 136));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 156));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         root.Controls.Add(_cards, 0, 0);
         root.Controls.Add(_lower, 0, 1);
@@ -68,21 +68,9 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
 
     private static Panel WrapCard(string title, Control body)
     {
-        var card = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = AppTheme.CardBg,
-            Margin = new Padding(8),
-            Padding = new Padding(16, 12, 16, 12)
-        };
-        card.Paint += (_, e) =>
-        {
-            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            var rect = new Rectangle(0, 0, card.Width - 1, card.Height - 1);
-            using var path = SidebarNavItem.Rounded(rect, AppTheme.Radius);
-            using var border = new Pen(AppTheme.BorderColor);
-            e.Graphics.DrawPath(border, path);
-        };
+        var card = AppTheme.CreateCardPanel(new Padding(16, 12, 16, 12));
+        card.Dock = DockStyle.Fill;
+        card.Margin = new Padding(8);
         var header = new Label
         {
             Text = title,
@@ -116,7 +104,7 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
             _cards.Controls.Add(_cardInventory, 1, 0);
             _cards.Controls.Add(_cardLowStock, 0, 1);
             _cards.Controls.Add(_cardExpiry, 1, 1);
-            ((TableLayoutPanel)Controls[0]).RowStyles[0] = new RowStyle(SizeType.Absolute, 250);
+            ((TableLayoutPanel)Controls[0]).RowStyles[0] = new RowStyle(SizeType.Absolute, 320);
         }
         else if (!narrow && _cards.ColumnCount != 4)
         {
@@ -131,7 +119,7 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
             _cards.Controls.Add(_cardInventory, 1, 0);
             _cards.Controls.Add(_cardLowStock, 2, 0);
             _cards.Controls.Add(_cardExpiry, 3, 0);
-            ((TableLayoutPanel)Controls[0]).RowStyles[0] = new RowStyle(SizeType.Absolute, 136);
+            ((TableLayoutPanel)Controls[0]).RowStyles[0] = new RowStyle(SizeType.Absolute, 156);
         }
     }
 

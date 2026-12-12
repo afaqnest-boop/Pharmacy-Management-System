@@ -31,11 +31,27 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     private readonly KryptonCheckBox _chkSyncEnabled = new();
     private readonly Label _lblSyncIdentity = new();
     private readonly Label _lblSyncStats = new();
+    private readonly Label _lblSyncFeedback = new();
     private readonly KryptonDataGridView _gridOutbox = new();
+    private KryptonButton _btnSyncNow = null!;
+    private KryptonButton _btnRetryDead = null!;
+    private KryptonButton _btnToggleToken = null!;
+    private KryptonButton _btnShowMoreOutbox = null!;
+    private const int OutboxPageSize = 10;
+    private int _outboxVisibleLimit = OutboxPageSize;
+    private string _storedCloudToken = string.Empty;
+    private bool _cloudTokenDirty;
+    private bool _tokenVisible;
 
     // Users
     private readonly KryptonDataGridView _gridUsers = new();
     private List<User> _users = [];
+    private readonly PharmacyTabHost _tabs;
+    private KryptonButton _btnSaveProfile = null!;
+    private KryptonButton _btnSaveSync = null!;
+    private Label _lblSaveState = null!;
+    private ProfileSnapshot _baseline = ProfileSnapshot.Empty;
+    private bool _saving;
 
     public SettingsControl(AppServices services, Action onSettingsSaved)
     {
@@ -45,179 +61,565 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         Dock = DockStyle.Fill;
         BackColor = AppTheme.CanvasBg;
         RightToLeft = RightToLeft.Yes;
-        Padding = new Padding(16);
+        // No right padding so the RTL tab strip can sit against the sidebar edge.
+        Padding = new Padding(12, 2, 0, 2);
 
-        var tabs = new TabControl
-        {
-            Dock = DockStyle.Fill,
-            RightToLeft = RightToLeft.Yes,
-            RightToLeftLayout = true,
-            Font = AppTheme.FontBold(10f)
-        };
+        _tabs = new PharmacyTabHost(emphasized: true) { Dock = DockStyle.Fill };
+        _tabs.SetBeforeSelect(ConfirmTabChange);
+        _tabs.AddPage("بيانات الصيدلية", BuildProfileTab());
+        _tabs.AddPage("المزامنة", BuildCloudSyncTab());
+        _tabs.AddPage("المستخدمون", BuildUsersTab());
+        _tabs.AddPage("النسخ الاحتياطي", BuildBackupTab());
 
-        tabs.TabPages.Add(BuildProfileTab());
-        tabs.TabPages.Add(BuildCloudSyncTab());
-        tabs.TabPages.Add(BuildUsersTab());
-        tabs.TabPages.Add(BuildBackupTab());
+        Controls.Add(_tabs);
 
-        Controls.Add(tabs);
+        _services.SyncCoordinator.StatusChanged += OnSyncStatusChanged;
+        HandleDestroyed += (_, _) => _services.SyncCoordinator.StatusChanged -= OnSyncStatusChanged;
     }
 
-    private TabPage BuildProfileTab()
+    private void OnSyncStatusChanged(Pharmacy.Core.Sync.SyncStatusSnapshot _)
     {
-        var tab = new TabPage("بيانات الصيدلية والطباعة") { BackColor = AppTheme.CanvasBg, Padding = new Padding(12) };
-        var card = AppTheme.CreateCardPanel(new Padding(22));
-        card.Dock = DockStyle.Top;
-        card.Height = 470;
+        if (IsDisposed || !IsHandleCreated) return;
+        BeginInvoke(RefreshSyncOutbox);
+    }
+
+    public void ShowSyncTab() => _tabs.SelectPage(1);
+
+    public bool HasUnsavedChanges => !_saving && CaptureProfile() != _baseline;
+
+    private Panel BuildProfileTab()
+    {
+        var tab = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(0), RightToLeft = RightToLeft.No };
+        var card = AppTheme.CreateCardPanel(new Padding(20, 16, 20, 16));
 
         AppTheme.StyleTextBox(_txtPharmacyName);
         AppTheme.StyleTextBox(_txtPhone);
         AppTheme.StyleTextBox(_txtAddress);
         AppTheme.StyleTextBox(_txtCurrency);
         AppTheme.StyleTextBox(_txtFooter);
+        _txtAddress.CueHint.CueHintText = "حي…، المدينة";
+        _txtPhone.CueHint.CueHintText = "07xxxxxxxx";
 
         _cmbPaperFormat.DropDownStyle = ComboBoxStyle.DropDownList;
         _cmbPaperFormat.Items.AddRange(["إيصال حراري 80 مم", "فاتورة مختصرة على ورق A5"]);
+        AppTheme.StyleCombo(_cmbPaperFormat);
 
         _cmbPrinter.DropDownStyle = ComboBoxStyle.DropDownList;
+        AppTheme.StyleCombo(_cmbPrinter);
 
-        var table = new TableLayoutPanel { Dock = DockStyle.Top, Height = 365, ColumnCount = 2, BackColor = Color.White };
+        var captionH = AppTheme.FontBold(10.5f).Height + 4;
+        var fieldH = AppTheme.InputHeight();
+        var rowH = captionH + fieldH + 16;
+        var table = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = rowH * 4,
+            ColumnCount = 2,
+            RowCount = 4,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.Yes
+        };
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        for (var i = 0; i < 4; i++)
+            table.RowStyles.Add(new RowStyle(SizeType.Absolute, rowH));
 
-        AddTableField(table, "اسم الصيدلية (يظهر على الفواتير)", _txtPharmacyName, 0, 0);
-        AddTableField(table, "رقم الهاتف", _txtPhone, 1, 0);
-        AddTableField(table, "العنوان", _txtAddress, 0, 1);
-        AddTableField(table, "رمز العملة (مثال: ج.م / ر.س)", _txtCurrency, 1, 1);
-        AddTableField(table, "رسالة أسفل الفاتورة", _txtFooter, 0, 2);
-        AddTableField(table, "حجم ورق الفاتورة المختصرة", _cmbPaperFormat, 1, 2);
-        AddTableField(table, "الطابعة (الافتراضي: طابعة ويندوز الافتراضية)", _cmbPrinter, 0, 3);
+        AddTableField(table, "اسم الصيدلية (يظهر على الفواتير) *", _txtPharmacyName, 0, 0, captionH, fieldH);
+        AddTableField(table, "رقم الهاتف", _txtPhone, 1, 0, captionH, fieldH);
+        AddTableField(table, "العنوان", _txtAddress, 0, 1, captionH, fieldH);
+        AddTableField(table, "رمز العملة *", _txtCurrency, 1, 1, captionH, fieldH);
+        AddTableField(table, "رسالة أسفل الفاتورة", _txtFooter, 0, 2, captionH, fieldH);
+        AddTableField(table, "حجم ورق الفاتورة المختصرة", _cmbPaperFormat, 1, 2, captionH, fieldH);
+        AddTableField(table, "الطابعة (الافتراضي: طابعة ويندوز الافتراضية)", _cmbPrinter, 0, 3, captionH, fieldH);
 
-        var btnSave = new KryptonButton { Text = "حفظ الإعدادات", Size = new Size(180, 42), Dock = DockStyle.Bottom };
-        AppTheme.StylePrimaryButton(btnSave, 10.5f);
-        btnSave.Click += (_, _) => SaveProfileAndCloudSettings();
+        _btnSaveProfile = new KryptonButton { Text = "حفظ الإعدادات" };
+        AppTheme.StylePrimaryButton(_btnSaveProfile, 10.5f);
+        _btnSaveProfile.Click += (_, _) => SaveProfileAndCloudSettings(_btnSaveProfile);
+        _lblSaveState = new Label
+        {
+            ForeColor = AppTheme.PrimaryDark,
+            Font = AppTheme.FontBold(10.5f),
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.No,
+            AutoEllipsis = false
+        };
+        var saveRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = _btnSaveProfile.Height + 18,
+            BackColor = Color.White,
+            Padding = new Padding(12, 10, 12, 4),
+            RightToLeft = RightToLeft.No
+        };
+        saveRow.Controls.Add(_lblSaveState);
+        saveRow.Controls.Add(_btnSaveProfile);
+        saveRow.Resize += (_, _) =>
+        {
+            _btnSaveProfile.Top = saveRow.Padding.Top;
+            _btnSaveProfile.Left = Math.Max(saveRow.Padding.Left, saveRow.Width - saveRow.Padding.Right - _btnSaveProfile.Width);
+            var gap = 20;
+            _lblSaveState.SetBounds(
+                saveRow.Padding.Left,
+                saveRow.Padding.Top,
+                Math.Max(40, _btnSaveProfile.Left - saveRow.Padding.Left - gap),
+                _btnSaveProfile.Height);
+        };
 
-        card.Controls.Add(btnSave);
+        card.Height = table.Height + saveRow.Height + card.Padding.Vertical;
+        card.Controls.Add(saveRow);
         card.Controls.Add(table);
         tab.Controls.Add(card);
+        tab.Resize += (_, _) => PlaceContentCard(tab, card, 920);
         return tab;
     }
 
-    private TabPage BuildCloudSyncTab()
+    private static void PlaceContentCard(Control host, Control card, int maxWidth)
     {
-        var tab = new TabPage("المزامنة السحابية (المرحلة الثانية)") { BackColor = AppTheme.CanvasBg, Padding = new Padding(12) };
+        var width = Math.Min(maxWidth, Math.Max(520, host.ClientSize.Width));
+        card.Width = width;
+        card.Top = 0;
+        card.Left = Math.Max(0, host.ClientSize.Width - width);
+    }
 
-        var configCard = AppTheme.CreateCardPanel(new Padding(16));
+    private Panel BuildCloudSyncTab()
+    {
+        // Dock.None stack + AutoScroll: docked Fill/Top children of the tab break page scroll.
+        var tab = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = AppTheme.CanvasBg,
+            Padding = new Padding(4),
+            RightToLeft = RightToLeft.Yes,
+            AutoScroll = true
+        };
+
+        var fieldStack = AppTheme.FieldStackHeight() + 10;
+        var pairH = AppTheme.InputHeight() + 28;
+        var btnH = Math.Max(34, AppTheme.InputHeight() - 4);
+        var identityH = AppTheme.FontRegular(9f).Height + 6;
+        var statsH = AppTheme.FontBold(9.5f).Height + 6;
+        var feedbackH = AppTheme.FontRegular(9.5f).Height + 8;
+        var checkH = 32;
+        var actionsH = btnH + 12;
+        var configPad = 28;
+        var configH = identityH + statsH + feedbackH + pairH + (fieldStack * 2) + checkH + actionsH + configPad;
+        const int queueH = 400;
+        const int stackGap = 10;
+
+        var stack = new Panel
+        {
+            Location = Point.Empty,
+            Width = 800,
+            Height = configH + stackGap + queueH,
+            BackColor = AppTheme.CanvasBg,
+            RightToLeft = RightToLeft.Yes
+        };
+
+        var configCard = AppTheme.CreateCardPanel(new Padding(14, 10, 14, 10));
         configCard.Dock = DockStyle.Top;
-        configCard.Height = 250;
+        configCard.Height = configH;
+        configCard.MinimumSize = new Size(0, configH);
 
         _lblSyncIdentity.Font = AppTheme.FontRegular(9f);
         _lblSyncIdentity.ForeColor = AppTheme.TextMuted;
         _lblSyncIdentity.Dock = DockStyle.Top;
-        _lblSyncIdentity.Height = 24;
+        _lblSyncIdentity.Height = identityH;
+        _lblSyncIdentity.RightToLeft = RightToLeft.Yes;
         _lblSyncIdentity.TextAlign = ContentAlignment.MiddleRight;
 
         _lblSyncStats.Font = AppTheme.FontBold(9.5f);
         _lblSyncStats.ForeColor = AppTheme.PrimaryDark;
         _lblSyncStats.Dock = DockStyle.Top;
-        _lblSyncStats.Height = 26;
+        _lblSyncStats.Height = statsH;
+        _lblSyncStats.RightToLeft = RightToLeft.Yes;
         _lblSyncStats.TextAlign = ContentAlignment.MiddleRight;
 
-        // Easy one-paste pairing token row
-        var pairRow = new Panel { Dock = DockStyle.Top, Height = 56, BackColor = Color.FromArgb(240, 253, 250), Padding = new Padding(10, 8, 10, 8) };
-        AppTheme.StyleTextBox(_txtPairingToken);
-        _txtPairingToken.Dock = DockStyle.Fill;
+        _lblSyncFeedback.Font = AppTheme.FontRegular(9.5f);
+        _lblSyncFeedback.ForeColor = AppTheme.TextMuted;
+        _lblSyncFeedback.Dock = DockStyle.Top;
+        _lblSyncFeedback.Height = feedbackH;
+        _lblSyncFeedback.RightToLeft = RightToLeft.Yes;
+        _lblSyncFeedback.TextAlign = ContentAlignment.MiddleRight;
+        _lblSyncFeedback.Text = "";
+
+        var pairRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = pairH,
+            BackColor = AppTheme.PrimaryLight,
+            Padding = new Padding(10, 8, 10, 8),
+            RightToLeft = RightToLeft.Yes
+        };
+        StyleSyncTextBox(_txtPairingToken, "الصق رمز الربط هنا…");
+        var pairingFrame = FrameSyncInput(_txtPairingToken);
+        pairingFrame.Dock = DockStyle.Fill;
         var btnPair = new KryptonButton { Text = "تطبيق رمز الربط السريع", Dock = DockStyle.Left, Width = 175 };
         AppTheme.StylePrimaryButton(btnPair, 9f);
+        UniformSyncActionButton(btnPair, btnH, 175);
         btnPair.Click += (_, _) => ApplyPairingToken();
-        var lblPair = new Label { Text = "الربط السريع (الصق رمز المرحلة 2):", Dock = DockStyle.Right, Width = 205, Font = AppTheme.FontBold(9f), ForeColor = AppTheme.PrimaryDark, TextAlign = ContentAlignment.MiddleRight };
-        pairRow.Controls.Add(_txtPairingToken);
+        var lblPair = new Label
+        {
+            Text = "الربط السريع:",
+            Dock = DockStyle.Right,
+            Width = 120,
+            Font = AppTheme.FontBold(10.5f),
+            ForeColor = AppTheme.PrimaryDark,
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.Yes
+        };
+        pairRow.Controls.Add(pairingFrame);
         pairRow.Controls.Add(btnPair);
         pairRow.Controls.Add(lblPair);
 
-        // Manual URL + Token row
-        var manualTable = new TableLayoutPanel { Dock = DockStyle.Top, Height = 68, ColumnCount = 2, BackColor = Color.White, Padding = new Padding(0, 6, 0, 0) };
-        manualTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        manualTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        AppTheme.StyleTextBox(_txtCloudUrl);
-        AppTheme.StyleTextBox(_txtCloudToken);
+        StyleSyncTextBox(_txtCloudUrl, "https://cloud.example/");
+        // URL is Latin/LTR — RTL cue text can look like a broken «U».
+        _txtCloudUrl.RightToLeft = RightToLeft.No;
+        _txtCloudUrl.TextAlign = HorizontalAlignment.Left;
+        StyleSyncTextBox(_txtCloudToken, "مفتاح الأمان…");
         _txtCloudToken.UseSystemPasswordChar = true;
-        AddTableField(manualTable, "رابط الخادم السحابي (HTTPS)", _txtCloudUrl, 0, 0);
-        AddTableField(manualTable, "مفتاح الأمان (API Token - مشفر محلياً)", _txtCloudToken, 1, 0);
+        _txtCloudToken.TextChanged += (_, _) =>
+        {
+            if (_txtCloudToken.Focused)
+                _cloudTokenDirty = true;
+        };
 
-        var actionsRow = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.White };
+        var urlField = BuildStackedSyncField("رابط الخادم (HTTPS)", FrameSyncInput(_txtCloudUrl), fieldStack);
+        var tokenField = BuildStackedSyncField("مفتاح الأمان (مشفّر محلياً)", BuildTokenFieldHost(), fieldStack);
+
+        var checkRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = checkH,
+            BackColor = Color.White,
+            Padding = new Padding(4, 4, 4, 0),
+            RightToLeft = RightToLeft.Yes
+        };
         _chkSyncEnabled.Text = "تفعيل المزامنة التلقائية عند توفر الإنترنت";
-        _chkSyncEnabled.Margin = new Padding(12, 8, 0, 0);
+        _chkSyncEnabled.Dock = DockStyle.Fill;
+        AppTheme.StyleCheck(_chkSyncEnabled);
+        checkRow.Controls.Add(_chkSyncEnabled);
 
-        var btnSaveSync = new KryptonButton { Text = "حفظ إعدادات السحابة", Size = new Size(160, 34), Margin = new Padding(8, 4, 0, 0) };
-        AppTheme.StylePrimaryButton(btnSaveSync, 9f);
-        btnSaveSync.Click += (_, _) => SaveProfileAndCloudSettings();
-
-        var btnSyncNow = new KryptonButton { Text = "مزامنة الآن", Size = new Size(115, 34), Margin = new Padding(8, 4, 0, 0) };
-        AppTheme.StyleSuccessButton(btnSyncNow, 9f);
-        btnSyncNow.Click += async (_, _) =>
+        var actionsRow = new TableLayoutPanel
         {
-            await _services.SyncCoordinator.SyncNowAsync();
-            RefreshSyncOutbox();
+            Dock = DockStyle.Top,
+            Height = actionsH,
+            ColumnCount = 3,
+            RowCount = 1,
+            BackColor = Color.White,
+            Padding = new Padding(0, 6, 0, 2),
+            RightToLeft = RightToLeft.Yes
         };
+        actionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));
+        actionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33f));
+        actionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33f));
+        actionsRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        var btnRetryDead = new KryptonButton { Text = "إعادة محاولة المرفوضة", Size = new Size(165, 34), Margin = new Padding(8, 4, 0, 0) };
-        AppTheme.StyleSecondaryButton(btnRetryDead, 9f);
-        btnRetryDead.Click += async (_, _) =>
-        {
-            _services.SyncRepo.RetryAllDeadLetters();
-            await _services.SyncCoordinator.SyncNowAsync();
-            RefreshSyncOutbox();
-        };
+        _btnSaveSync = new KryptonButton { Text = "حفظ إعدادات السحابة", Dock = DockStyle.Fill, Margin = new Padding(4, 0, 4, 0) };
+        AppTheme.StylePrimaryButton(_btnSaveSync, 10f);
+        UniformSyncActionButton(_btnSaveSync, btnH, 140);
+        _btnSaveSync.Click += (_, _) => SaveCloudSettings();
 
-        actionsRow.Controls.Add(_chkSyncEnabled);
-        actionsRow.Controls.Add(btnSaveSync);
-        actionsRow.Controls.Add(btnSyncNow);
-        actionsRow.Controls.Add(btnRetryDead);
+        _btnSyncNow = new KryptonButton { Text = "مزامنة الآن", Dock = DockStyle.Fill, Margin = new Padding(4, 0, 4, 0) };
+        AppTheme.StyleSuccessButton(_btnSyncNow, 10f);
+        UniformSyncActionButton(_btnSyncNow, btnH, 120);
+        _btnSyncNow.Click += async (_, _) => await RunSyncNowAsync();
 
+        _btnRetryDead = new KryptonButton { Text = "إعادة محاولة المرفوضة", Dock = DockStyle.Fill, Margin = new Padding(4, 0, 4, 0), Enabled = false };
+        AppTheme.StyleSecondaryButton(_btnRetryDead, 10f);
+        UniformSyncActionButton(_btnRetryDead, btnH, 150);
+        _btnRetryDead.Click += async (_, _) => await RetryDeadLettersAsync();
+
+        // RTL columns: col0 = rightmost.
+        actionsRow.Controls.Add(_btnSaveSync, 0, 0);
+        actionsRow.Controls.Add(_btnSyncNow, 1, 0);
+        actionsRow.Controls.Add(_btnRetryDead, 2, 0);
+
+        // Dock.Top: last added = topmost.
         configCard.Controls.Add(actionsRow);
-        configCard.Controls.Add(manualTable);
+        configCard.Controls.Add(checkRow);
+        configCard.Controls.Add(tokenField);
+        configCard.Controls.Add(urlField);
         configCard.Controls.Add(pairRow);
+        configCard.Controls.Add(_lblSyncFeedback);
         configCard.Controls.Add(_lblSyncStats);
         configCard.Controls.Add(_lblSyncIdentity);
 
         var queueCard = AppTheme.CreateCardPanel(new Padding(12));
-        queueCard.Dock = DockStyle.Fill;
-        queueCard.Controls.Add(new Label
+        queueCard.Dock = DockStyle.Top;
+        queueCard.Height = queueH;
+        queueCard.MinimumSize = new Size(0, queueH);
+
+        var gap = new Panel
         {
-            Text = "قائمة انتظار المزامنة (تُسجل فيها كل العمليات محلياً وتُرفع تلقائياً عند الاتصال)",
+            Dock = DockStyle.Top,
+            Height = stackGap,
+            BackColor = AppTheme.CanvasBg
+        };
+
+        var queueTitle = new Label
+        {
+            Text = "قائمة انتظار المزامنة (تُسجَّل محلياً وتُرفع عند الاتصال)",
             Font = AppTheme.FontBold(10f),
             ForeColor = AppTheme.TextPrimary,
             Dock = DockStyle.Top,
-            Height = 30,
-            TextAlign = ContentAlignment.MiddleRight
-        });
+            Height = 28,
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.Yes
+        };
 
-        _gridOutbox.Dock = DockStyle.Fill;
-        AppTheme.StyleDataGrid(_gridOutbox);
-        _gridOutbox.Columns.Add("Seq", "#");
-        _gridOutbox.Columns.Add("Type", "الكيان");
-        _gridOutbox.Columns.Add("Op", "العملية");
-        _gridOutbox.Columns.Add("Status", "الحالة");
-        _gridOutbox.Columns.Add("Retries", "المحاولات");
-        _gridOutbox.Columns.Add("Created", "وقت التسجيل");
-        _gridOutbox.Columns.Add("Error", "آخر خطأ");
+        _btnShowMoreOutbox = new KryptonButton
+        {
+            Text = "إظهار المزيد",
+            Dock = DockStyle.Bottom,
+            Height = btnH,
+            Visible = false
+        };
+        AppTheme.StyleSecondaryButton(_btnShowMoreOutbox, 9.5f);
+        UniformSyncActionButton(_btnShowMoreOutbox, btnH, 160);
+        _btnShowMoreOutbox.Click += (_, _) => ShowMoreOutboxRows();
+
+        ConfigureOutboxGrid();
+        // Fill first, then Bottom, then Top — grid keeps the remaining viewport and scrolls.
         queueCard.Controls.Add(_gridOutbox);
-        _gridOutbox.BringToFront();
+        queueCard.Controls.Add(_btnShowMoreOutbox);
+        queueCard.Controls.Add(queueTitle);
 
-        tab.Controls.Add(queueCard);
-        tab.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 10 });
-        tab.Controls.Add(configCard);
+        // Dock.Top inside stack: last added sits highest.
+        stack.Controls.Add(queueCard);
+        stack.Controls.Add(gap);
+        stack.Controls.Add(configCard);
+        tab.Controls.Add(stack);
+
+        void LayoutStack()
+        {
+            var w = Math.Max(320, tab.ClientSize.Width - tab.Padding.Horizontal);
+            // Reserve scrollbar gutter so content width is stable when scroll appears.
+            w = Math.Max(280, w - SystemInformation.VerticalScrollBarWidth);
+            stack.Width = w;
+            configCard.Height = configH;
+            queueCard.Height = queueH;
+            stack.Height = configH + stackGap + queueH;
+            tab.AutoScrollMinSize = new Size(0, stack.Height + 8);
+        }
+        tab.Resize += (_, _) => LayoutStack();
+        tab.HandleCreated += (_, _) => tab.BeginInvoke(LayoutStack);
         return tab;
     }
 
-    private TabPage BuildUsersTab()
+    private static void StyleSyncTextBox(KryptonTextBox txt, string cue)
     {
-        var tab = new TabPage("المستخدمون والصلاحيات") { BackColor = AppTheme.CanvasBg, Padding = new Padding(12) };
+        AppTheme.StyleTextBox(txt);
+        if (txt.RightToLeft != RightToLeft.No)
+            txt.RightToLeft = RightToLeft.Yes;
+        txt.CueHint.CueHintText = cue;
+        txt.AlwaysActive = false;
+    }
+
+    /// <summary>
+    /// Painted 4-side frame + inset bounds (not Dock.Fill) so Krypton cannot cover the top stroke.
+    /// </summary>
+    private static Panel FrameSyncInput(KryptonTextBox txt)
+    {
+        AppTheme.HideInputBorder(txt);
+        try { txt.TextBox.BorderStyle = BorderStyle.None; } catch { /* designer/runtime */ }
+
+        var shell = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.White,
+            MinimumSize = new Size(0, AppTheme.InputHeight())
+        };
+        txt.Dock = DockStyle.None;
+        const int inset = 5;
+        void LayoutInner()
+        {
+            var w = Math.Max(8, shell.ClientSize.Width - inset * 2);
+            var h = Math.Max(8, shell.ClientSize.Height - inset * 2);
+            txt.SetBounds(inset, inset, w, h);
+        }
+        void PaintFrame(object? _, PaintEventArgs e)
+        {
+            var focused = txt.ContainsFocus;
+            var color = focused ? AppTheme.Primary : AppTheme.InputBorder;
+            var rect = new Rectangle(1, 1, Math.Max(2, shell.ClientSize.Width - 3), Math.Max(2, shell.ClientSize.Height - 3));
+            using var pen = new Pen(color, 2f);
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+            e.Graphics.DrawRectangle(pen, rect);
+        }
+        shell.Paint += PaintFrame;
+        shell.Resize += (_, _) => LayoutInner();
+        shell.HandleCreated += (_, _) => LayoutInner();
+        txt.Enter += (_, _) => shell.Invalidate();
+        txt.Leave += (_, _) => shell.Invalidate();
+        shell.Controls.Add(txt);
+        return shell;
+    }
+
+    private void ConfigureOutboxGrid()
+    {
+        _gridOutbox.Dock = DockStyle.Fill;
+        AppTheme.StyleDataGrid(_gridOutbox);
+        _gridOutbox.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+        _gridOutbox.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
+        _gridOutbox.ScrollBars = ScrollBars.Both;
+        _gridOutbox.ColumnHeadersHeight = 40;
+        _gridOutbox.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+        _gridOutbox.RowTemplate.Height = 36;
+        _gridOutbox.AllowUserToResizeRows = false;
+        _gridOutbox.Columns.Clear();
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn { Name = "Seq", HeaderText = "#", Width = 56, MinimumWidth = 48, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn { Name = "Type", HeaderText = "الكيان", Width = 110, MinimumWidth = 90, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn { Name = "Op", HeaderText = "العملية", Width = 90, MinimumWidth = 80, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "الحالة", Width = 120, MinimumWidth = 100, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn { Name = "Retries", HeaderText = "المحاولات", Width = 90, MinimumWidth = 80, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn { Name = "Created", HeaderText = "وقت التسجيل", Width = 150, MinimumWidth = 130, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            Name = "Error",
+            HeaderText = "آخر خطأ",
+            Width = 280,
+            MinimumWidth = 160,
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.None
+        });
+        _gridOutbox.CellFormatting += GridOutboxOnCellFormatting;
+        // Ensure wheel/bar scroll reaches the grid even when a cell is not editing.
+        _gridOutbox.Enter += (_, _) => _gridOutbox.Focus();
+        _gridOutbox.MouseEnter += (_, _) =>
+        {
+            if (!_gridOutbox.ContainsFocus)
+                _gridOutbox.Focus();
+        };
+    }
+
+    private static void UniformSyncActionButton(KryptonButton btn, int height, int minWidth)
+    {
+        btn.AutoSize = false;
+        btn.MinimumSize = new Size(minWidth, height);
+        btn.Height = height;
+        if (btn.Dock == DockStyle.None && btn.Width < minWidth)
+            btn.Width = minWidth;
+    }
+
+    private static Panel BuildStackedSyncField(string label, Control ctrl, int height)
+    {
+        var captionH = AppTheme.CaptionHeight();
+        var fieldH = AppTheme.InputHeight();
+        ctrl.MinimumSize = new Size(ctrl.MinimumSize.Width, fieldH);
+        ctrl.Dock = DockStyle.Fill;
+        ctrl.Margin = new Padding(0);
+
+        var host = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = height,
+            BackColor = Color.White,
+            Padding = new Padding(4, 4, 4, 8),
+            RightToLeft = RightToLeft.Yes
+        };
+        // Fill first, then Top caption (last-added docks first) — leaves room for full 4-side border.
+        host.Controls.Add(ctrl);
+        host.Controls.Add(new Label
+        {
+            Text = label,
+            Font = AppTheme.FontBold(10.5f),
+            ForeColor = AppTheme.TextPrimary,
+            Dock = DockStyle.Top,
+            Height = captionH,
+            RightToLeft = RightToLeft.Yes,
+            TextAlign = ContentAlignment.MiddleRight,
+            AutoEllipsis = false,
+            Padding = new Padding(0, 0, 0, 2)
+        });
+        return host;
+    }
+
+    private void ShowMoreOutboxRows()
+    {
+        _outboxVisibleLimit += OutboxPageSize;
+        RefreshSyncOutbox();
+    }
+
+    private Control BuildTokenFieldHost()
+    {
+        var host = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.Yes,
+            MinimumSize = new Size(0, AppTheme.InputHeight())
+        };
+        _btnToggleToken = new KryptonButton
+        {
+            Text = "إظهار",
+            Dock = DockStyle.Left,
+            Width = 72,
+            Margin = new Padding(0)
+        };
+        AppTheme.StyleSecondaryButton(_btnToggleToken, 9f);
+        UniformSyncActionButton(_btnToggleToken, AppTheme.InputHeight(), 72);
+        _btnToggleToken.Click += (_, _) => ToggleCloudTokenVisibility();
+
+        var framed = FrameSyncInput(_txtCloudToken);
+        framed.Dock = DockStyle.Fill;
+        host.Controls.Add(framed);
+        host.Controls.Add(_btnToggleToken);
+        return host;
+    }
+
+    private void ToggleCloudTokenVisibility()
+    {
+        _tokenVisible = !_tokenVisible;
+        _txtCloudToken.UseSystemPasswordChar = !_tokenVisible;
+        _btnToggleToken.Text = _tokenVisible ? "إخفاء" : "إظهار";
+        _txtCloudToken.Focus();
+    }
+
+    private void GridOutboxOnCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
+    {
+        if (e.RowIndex < 0 || _gridOutbox.Columns[e.ColumnIndex].Name != "Status")
+            return;
+
+        var statusText = e.Value?.ToString() ?? "";
+        var row = _gridOutbox.Rows[e.RowIndex];
+        if (statusText.Contains("بانتظار", StringComparison.Ordinal) || statusText.Contains("قيد", StringComparison.Ordinal))
+        {
+            e.CellStyle.ForeColor = AppTheme.TextMuted;
+            e.CellStyle.Font = AppTheme.FontBold(9.5f);
+            row.DefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
+        }
+        else if (statusText.Contains("تمت", StringComparison.Ordinal) || statusText.Contains("نجاح", StringComparison.Ordinal))
+        {
+            e.CellStyle.ForeColor = AppTheme.PrimaryDark;
+            e.CellStyle.Font = AppTheme.FontBold(9.5f);
+            row.DefaultCellStyle.BackColor = AppTheme.PrimaryLight;
+        }
+        else if (statusText.Contains("مرفوضة", StringComparison.Ordinal))
+        {
+            e.CellStyle.ForeColor = Color.White;
+            e.CellStyle.BackColor = AppTheme.SidebarBg;
+            e.CellStyle.Font = AppTheme.FontBold(9.5f);
+            row.DefaultCellStyle.BackColor = Color.FromArgb(241, 245, 249);
+        }
+    }
+
+    private Panel BuildUsersTab()
+    {
+        var tab = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(4), RightToLeft = RightToLeft.Yes };
         var card = AppTheme.CreateCardPanel(new Padding(14));
         card.Dock = DockStyle.Fill;
 
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 48, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.White };
+        var intro = new Label
+        {
+            Text = "إدارة حسابات وصلاحيات الموظفين",
+            Font = AppTheme.FontBold(12f),
+            ForeColor = AppTheme.TextPrimary,
+            Dock = DockStyle.Top,
+            Height = AppTheme.FontBold(12f).Height + 10,
+            RightToLeft = RightToLeft.No,
+            TextAlign = ContentAlignment.MiddleRight,
+            AutoEllipsis = false
+        };
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = AppTheme.InputHeight() + 8, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.White };
         var btnAddUser = new KryptonButton { Text = "+ إضافة مستخدم جديد", Size = new Size(165, 36), Margin = new Padding(8, 4, 0, 0) };
         AppTheme.StylePrimaryButton(btnAddUser, 9.5f);
         btnAddUser.Click += (_, _) => OpenAddUserDialog();
@@ -245,13 +647,14 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
         card.Controls.Add(_gridUsers);
         card.Controls.Add(top);
+        card.Controls.Add(intro);
         tab.Controls.Add(card);
         return tab;
     }
 
-    private TabPage BuildBackupTab()
+    private Panel BuildBackupTab()
     {
-        var tab = new TabPage("النسخ الاحتياطي والاستعادة") { BackColor = AppTheme.CanvasBg, Padding = new Padding(12) };
+        var tab = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(4), RightToLeft = RightToLeft.Yes };
         var card = AppTheme.CreateCardPanel(new Padding(22));
         card.Dock = DockStyle.Top;
         card.Height = 280;
@@ -295,18 +698,39 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     }
 
     private static void AddTableField(TableLayoutPanel table, string label, Control ctrl, int col, int row)
+        => AddTableField(table, label, ctrl, col, row, AppTheme.FontBold(10.5f).Height + 4, AppTheme.InputHeight());
+
+    private static void AddTableField(
+        TableLayoutPanel table,
+        string label,
+        Control ctrl,
+        int col,
+        int row,
+        int captionHeight,
+        int fieldHeight)
     {
-        var p = new Panel { Dock = DockStyle.Fill, Height = 64, Padding = new Padding(8, 2, 8, 6) };
+        ctrl.Height = fieldHeight;
+        ctrl.MinimumSize = new Size(ctrl.MinimumSize.Width, fieldHeight);
         ctrl.Dock = DockStyle.Top;
+        ctrl.Margin = new Padding(0, 6, 0, 0);
+        var p = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(12, 2, 12, 8),
+            BackColor = Color.White
+        };
         p.Controls.Add(ctrl);
         p.Controls.Add(new Label
         {
             Text = label,
-            Font = AppTheme.FontBold(9f),
+            Font = AppTheme.FontBold(10.5f),
             ForeColor = AppTheme.TextPrimary,
             Dock = DockStyle.Top,
-            Height = 22,
-            TextAlign = ContentAlignment.MiddleRight
+            Height = captionHeight,
+            RightToLeft = RightToLeft.No,
+            TextAlign = ContentAlignment.MiddleRight,
+            AutoEllipsis = false,
+            Padding = new Padding(0, 0, 0, 2)
         });
         table.Controls.Add(p, col, row);
     }
@@ -330,22 +754,69 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _cmbPrinter.SelectedIndex = idx >= 0 ? idx : 0;
 
         _txtCloudUrl.Text = s.CloudBaseUrl;
-        _txtCloudToken.Text = s.CloudApiToken;
+        SetCloudTokenDisplay(s.CloudApiToken);
         _chkSyncEnabled.Checked = s.SyncEnabled;
+        _baseline = CaptureProfile();
+        _lblSaveState.Text = "";
 
         RefreshSyncOutbox();
         RefreshUsers();
     }
 
+    private void SetCloudTokenDisplay(string token)
+    {
+        _storedCloudToken = token ?? string.Empty;
+        _cloudTokenDirty = false;
+        _tokenVisible = false;
+        _txtCloudToken.UseSystemPasswordChar = true;
+        if (_btnToggleToken is not null)
+            _btnToggleToken.Text = "إظهار";
+        _txtCloudToken.Text = MaskCloudToken(_storedCloudToken);
+    }
+
+    private static string MaskCloudToken(string token)
+    {
+        if (string.IsNullOrEmpty(token))
+            return string.Empty;
+        if (token.Length <= 4)
+            return new string('•', Math.Max(6, token.Length));
+        return new string('•', Math.Max(8, token.Length - 4)) + token[^4..];
+    }
+
+    private string ResolveCloudTokenForSave()
+    {
+        if (!_cloudTokenDirty)
+            return _storedCloudToken.Trim();
+        var typed = _txtCloudToken.Text.Trim();
+        // Ignore unchanged mask text so we never overwrite the real secret with bullets.
+        if (typed == MaskCloudToken(_storedCloudToken))
+            return _storedCloudToken.Trim();
+        return typed;
+    }
+
     private void RefreshSyncOutbox()
     {
+        if (IsDisposed) return;
+
         var state = _services.Settings.GetSyncState();
         var (pending, dead, synced) = _services.SyncRepo.GetOutboxCounts();
+        var snap = _services.SyncCoordinator.GetCurrentStatus();
+        var total = pending + dead + synced;
 
-        _lblSyncIdentity.Text = $"معرف الصيدلية: {state.PharmacyId}   |   كود الجهاز: {state.DeviceCode}   |   آخر مزامنة ناجحة: {(string.IsNullOrEmpty(state.LastSuccessfulSyncAtUtc) ? "لم تتم بعد" : UtcClock.FormatLocalDateTime(state.LastSuccessfulSyncAtUtc))}";
-        _lblSyncStats.Text = $"بانتظار الرفع: {pending}   |   تمت مزامنتها: {synced}   |   مرفوضة نهائياً: {dead}";
+        _lblSyncIdentity.Text =
+            $"معرف الصيدلية: {state.PharmacyId}   |   كود الجهاز: {state.DeviceCode}   |   آخر مزامنة ناجحة: {(string.IsNullOrEmpty(state.LastSuccessfulSyncAtUtc) ? "لم تتم بعد" : UtcClock.FormatLocalDateTime(state.LastSuccessfulSyncAtUtc))}";
+        _lblSyncStats.Text = $"بانتظار الرفع: {pending}   |   تمت مزامنتها: {synced}   |   مرفوضة: {dead}"
+            + (snap.IsSyncing ? "   |   جاري المزامنة…" : "");
 
-        var items = _services.SyncRepo.GetRecentOutboxItems(100);
+        if (_btnRetryDead is not null)
+            _btnRetryDead.Enabled = dead > 0;
+
+        if (_outboxVisibleLimit < OutboxPageSize)
+            _outboxVisibleLimit = OutboxPageSize;
+        if (total > 0 && _outboxVisibleLimit > total)
+            _outboxVisibleLimit = Math.Max(OutboxPageSize, total);
+
+        var items = _services.SyncRepo.GetRecentOutboxItems(_outboxVisibleLimit);
         _gridOutbox.Rows.Clear();
         foreach (var item in items)
         {
@@ -356,8 +827,30 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
                 ArabicOutboxStatus(item.Status),
                 item.RetryCount,
                 UtcClock.FormatLocalDateTime(item.CreatedAtUtc),
-                item.LastError ?? "-");
+                string.IsNullOrWhiteSpace(item.LastError) ? "-" : item.LastError);
         }
+
+        UpdateOutboxShowMoreButton(total, items.Count);
+    }
+
+    private void UpdateOutboxShowMoreButton(int total, int shown)
+    {
+        if (_btnShowMoreOutbox is null)
+            return;
+
+        var remaining = Math.Max(0, total - shown);
+        _btnShowMoreOutbox.Visible = remaining > 0;
+        if (remaining <= 0)
+            return;
+
+        _btnShowMoreOutbox.Enabled = true;
+        _btnShowMoreOutbox.Text = $"إظهار المزيد ({remaining} متبقية)";
+    }
+
+    private void SetSyncFeedback(string message, Color color)
+    {
+        _lblSyncFeedback.Text = message;
+        _lblSyncFeedback.ForeColor = color;
     }
 
     private void RefreshUsers()
@@ -375,34 +868,121 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         }
     }
 
-    private void SaveProfileAndCloudSettings()
+    private void SaveProfileAndCloudSettings(KryptonButton source)
     {
-        var s = _services.Settings.GetSettings();
-        s.PharmacyName = string.IsNullOrWhiteSpace(_txtPharmacyName.Text) ? "صيدلية الشفاء" : _txtPharmacyName.Text.Trim();
-        s.Phone = _txtPhone.Text.Trim();
-        s.Address = _txtAddress.Text.Trim();
-        s.CurrencySymbol = string.IsNullOrWhiteSpace(_txtCurrency.Text) ? "ج.م" : _txtCurrency.Text.Trim();
-        s.ReceiptFooter = _txtFooter.Text.Trim();
-        s.PrinterFormat = _cmbPaperFormat.SelectedIndex == 1 ? PrinterFormats.A5 : PrinterFormats.Thermal80mm;
-        s.PrinterName = _cmbPrinter.SelectedIndex <= 0 ? string.Empty : (_cmbPrinter.SelectedItem?.ToString() ?? string.Empty);
-        s.CloudBaseUrl = _txtCloudUrl.Text.Trim();
-        s.CloudApiToken = _txtCloudToken.Text.Trim();
-        s.SyncEnabled = _chkSyncEnabled.Checked;
+        var name = _txtPharmacyName.Text.Trim();
+        var currency = _txtCurrency.Text.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            ShowSaveResult("اسم الصيدلية مطلوب.", false);
+            KryptonMessageBox.Show(this, "اسم الصيدلية مطلوب ولا يمكن أن يكون فارغاً.", "تحقق",
+                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+            _txtPharmacyName.Focus();
+            return;
+        }
 
-        _services.Settings.SaveSettings(s);
-        _services.RefreshSettings();
-        _services.SyncCoordinator.NotifyLocalChange();
-        _onSettingsSaved();
-        RefreshSyncOutbox();
+        if (string.IsNullOrWhiteSpace(currency))
+        {
+            ShowSaveResult("رمز العملة مطلوب.", false);
+            KryptonMessageBox.Show(this, "رمز العملة مطلوب. أبقِ الرمز الحالي أو اكتب رمزاً جديداً.", "تحقق",
+                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+            _txtCurrency.Focus();
+            return;
+        }
 
-        KryptonMessageBox.Show(this, "تم حفظ الإعدادات بنجاح.", "تم الحفظ",
-            KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
+        _btnSaveProfile.Enabled = false;
+        _btnSaveSync.Enabled = false;
+        _saving = true;
+        try
+        {
+            var s = _services.Settings.GetSettings();
+            s.PharmacyName = name;
+            s.Phone = _txtPhone.Text.Trim();
+            s.Address = _txtAddress.Text.Trim();
+            s.CurrencySymbol = currency;
+            s.ReceiptFooter = _txtFooter.Text.Trim();
+            s.PrinterFormat = _cmbPaperFormat.SelectedIndex == 1 ? PrinterFormats.A5 : PrinterFormats.Thermal80mm;
+            s.PrinterName = _cmbPrinter.SelectedIndex <= 0 ? string.Empty : (_cmbPrinter.SelectedItem?.ToString() ?? string.Empty);
+            s.CloudBaseUrl = _txtCloudUrl.Text.Trim();
+            s.CloudApiToken = ResolveCloudTokenForSave();
+            s.SyncEnabled = _chkSyncEnabled.Checked;
+
+            _services.Settings.SaveSettings(s);
+            _services.RefreshSettings();
+            _services.SyncCoordinator.NotifyLocalChange();
+            _onSettingsSaved();
+            SetCloudTokenDisplay(s.CloudApiToken);
+            _baseline = CaptureProfile();
+            RefreshSyncOutbox();
+            ShowSaveResult("تم حفظ الإعدادات", true);
+            KryptonMessageBox.Show(this, "تم حفظ الإعدادات.", "تم الحفظ",
+                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            ShowSaveResult("تعذر حفظ الإعدادات.", false);
+            KryptonMessageBox.Show(this, ex.Message, "تعذر حفظ الإعدادات",
+                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Error);
+        }
+        finally
+        {
+            _saving = false;
+            _btnSaveProfile.Enabled = true;
+            _btnSaveSync.Enabled = true;
+            _ = source;
+        }
+    }
+
+    private void ShowSaveResult(string text, bool success)
+    {
+        _lblSaveState.Text = text;
+        _lblSaveState.ForeColor = success ? AppTheme.PrimaryDark : AppTheme.SidebarBg;
+    }
+
+    private bool ConfirmTabChange(int from, int to)
+    {
+        if (from == to || !HasUnsavedChanges)
+            return true;
+        var answer = KryptonMessageBox.Show(this,
+            "توجد تغييرات غير محفوظة. الانتقال يبقيها في الحقول دون حفظها. هل تريد المتابعة؟",
+            "تغييرات غير محفوظة",
+            KryptonMessageBoxButtons.YesNo,
+            KryptonMessageBoxIcon.Warning);
+        return answer == DialogResult.Yes;
+    }
+
+    private ProfileSnapshot CaptureProfile() => new(
+        _txtPharmacyName.Text.Trim(),
+        _txtPhone.Text.Trim(),
+        _txtAddress.Text.Trim(),
+        _txtCurrency.Text.Trim(),
+        _txtFooter.Text.Trim(),
+        _cmbPaperFormat.SelectedIndex,
+        _cmbPrinter.SelectedIndex,
+        _txtCloudUrl.Text.Trim(),
+        ResolveCloudTokenForSave(),
+        _chkSyncEnabled.Checked);
+
+    private readonly record struct ProfileSnapshot(
+        string Name,
+        string Phone,
+        string Address,
+        string Currency,
+        string Footer,
+        int Paper,
+        int Printer,
+        string Url,
+        string Token,
+        bool Sync)
+    {
+        public static ProfileSnapshot Empty { get; } = new("", "", "", "", "", -1, -1, "", "", false);
     }
 
     private void ApplyPairingToken()
     {
         if (!_services.Settings.TryApplyPairingToken(_txtPairingToken.Text, out var err))
         {
+            SetSyncFeedback(err, AppTheme.SidebarBg);
             KryptonMessageBox.Show(this, err, "خطأ في رمز الربط", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
             return;
         }
@@ -410,8 +990,156 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _txtPairingToken.Clear();
         RefreshData();
         _services.SyncCoordinator.NotifyLocalChange();
-        KryptonMessageBox.Show(this, "تم تفعيل الربط السحابي بنجاح! ستبدأ المزامنة تلقائياً عند توفر الإنترنت.",
+        SetSyncFeedback("تم تطبيق رمز الربط وحفظ الإعدادات محلياً (التوكن مشفّر).", AppTheme.PrimaryDark);
+        KryptonMessageBox.Show(this,
+            "تم تفعيل الربط السحابي بنجاح. التوكن محفوظ مشفّراً محلياً، وستبدأ المزامنة التلقائية عند توفر الإنترنت.",
             "تم الربط", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
+    }
+
+    private void SaveCloudSettings()
+    {
+        var url = _txtCloudUrl.Text.Trim();
+        var token = ResolveCloudTokenForSave();
+        var enabled = _chkSyncEnabled.Checked;
+
+        if (enabled || !string.IsNullOrWhiteSpace(url) || !string.IsNullOrWhiteSpace(token))
+        {
+            if (!IsValidCloudUrl(url))
+            {
+                const string msg = "أدخل رابط خادم صالحاً يبدأ بـ HTTPS (أو http://localhost للتطوير).";
+                SetSyncFeedback(msg, AppTheme.SidebarBg);
+                KryptonMessageBox.Show(this, msg, "رابط غير صالح", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+                _txtCloudUrl.Focus();
+                return;
+            }
+
+            if (enabled && string.IsNullOrWhiteSpace(token))
+            {
+                const string msg = "مفتاح الأمان مطلوب عند تفعيل المزامنة التلقائية.";
+                SetSyncFeedback(msg, AppTheme.SidebarBg);
+                KryptonMessageBox.Show(this, msg, "مفتاح الأمان", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+                _txtCloudToken.Focus();
+                return;
+            }
+        }
+
+        _btnSaveSync.Enabled = false;
+        _saving = true;
+        try
+        {
+            var s = _services.Settings.GetSettings();
+            s.CloudBaseUrl = url;
+            s.CloudApiToken = token;
+            s.SyncEnabled = enabled;
+            _services.Settings.SaveSettings(s);
+            _services.RefreshSettings();
+            _services.SyncCoordinator.NotifyLocalChange();
+            _onSettingsSaved();
+            SetCloudTokenDisplay(token);
+            _baseline = CaptureProfile();
+            RefreshSyncOutbox();
+            SetSyncFeedback("تم حفظ إعدادات السحابة بنجاح.", AppTheme.PrimaryDark);
+            KryptonMessageBox.Show(this, "تم حفظ إعدادات السحابة. مفتاح الأمان مخزَّن مشفّراً على هذا الجهاز.",
+                "تم الحفظ", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            SetSyncFeedback("تعذر حفظ إعدادات السحابة.", AppTheme.SidebarBg);
+            KryptonMessageBox.Show(this, ex.Message, "تعذر الحفظ", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Error);
+        }
+        finally
+        {
+            _saving = false;
+            _btnSaveSync.Enabled = true;
+        }
+    }
+
+    private static bool IsValidCloudUrl(string rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl))
+            return false;
+        if (!Uri.TryCreate(rawUrl.Trim().TrimEnd('/'), UriKind.Absolute, out var uri))
+            return false;
+        var isLocal = uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || uri.Host == "127.0.0.1";
+        return uri.Scheme == Uri.UriSchemeHttps || (isLocal && uri.Scheme == Uri.UriSchemeHttp);
+    }
+
+    private async Task RunSyncNowAsync()
+    {
+        _btnSyncNow.Enabled = false;
+        SetSyncFeedback("جاري المزامنة…", AppTheme.TextMuted);
+        try
+        {
+            var before = _services.SyncRepo.GetOutboxCounts();
+            var status = await _services.SyncCoordinator.SyncNowAsync().ConfigureAwait(true);
+            RefreshSyncOutbox();
+            var after = _services.SyncRepo.GetOutboxCounts();
+
+            if (!status.IsCloudConfigured)
+            {
+                var msg = status.LastError ?? "لم يتم إعداد المزامنة. احفظ رابط HTTPS ومفتاح الأمان أولاً.";
+                SetSyncFeedback(msg, AppTheme.SidebarBg);
+                KryptonMessageBox.Show(this, msg, "المزامنة", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+                return;
+            }
+
+            if (!status.IsOnline)
+            {
+                var msg = status.LastError ?? "لا يتوفر اتصال بالإنترنت. ستُرفع العمليات تلقائياً عند عودة الاتصال.";
+                SetSyncFeedback(msg, AppTheme.SidebarBg);
+                KryptonMessageBox.Show(this, msg, "بدون إنترنت", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+                return;
+            }
+
+            var uploaded = Math.Max(0, before.PendingCount - after.PendingCount);
+            if (!string.IsNullOrWhiteSpace(status.LastError) && uploaded == 0 && after.PendingCount > 0)
+            {
+                SetSyncFeedback(status.LastError, AppTheme.SidebarBg);
+                KryptonMessageBox.Show(this, status.LastError, "فشل المزامنة", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+                return;
+            }
+
+            var msgOk = uploaded > 0
+                ? $"اكتملت المزامنة. رُفع {uploaded} عنصراً. بانتظار: {after.PendingCount} — مرفوضة: {after.DeadLetterCount}."
+                : after.PendingCount == 0
+                    ? "لا توجد عناصر بانتظار الرفع. المزامنة محدّثة."
+                    : $"انتهت المحاولة. بانتظار: {after.PendingCount} — مرفوضة: {after.DeadLetterCount}.";
+            SetSyncFeedback(msgOk, AppTheme.PrimaryDark);
+            KryptonMessageBox.Show(this, msgOk, "نتيجة المزامنة", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            RefreshSyncOutbox();
+            SetSyncFeedback(ex.Message, AppTheme.SidebarBg);
+            KryptonMessageBox.Show(this, ex.Message, "فشل المزامنة", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Error);
+        }
+        finally
+        {
+            _btnSyncNow.Enabled = true;
+        }
+    }
+
+    private async Task RetryDeadLettersAsync()
+    {
+        var dead = _services.SyncRepo.GetOutboxCounts().DeadLetterCount;
+        if (dead <= 0)
+        {
+            SetSyncFeedback("لا توجد عناصر مرفوضة لإعادة المحاولة.", AppTheme.TextMuted);
+            return;
+        }
+
+        _btnRetryDead.Enabled = false;
+        SetSyncFeedback($"إعادة جدولة {dead} عنصراً مرفوضاً…", AppTheme.TextMuted);
+        try
+        {
+            _services.SyncRepo.RetryAllDeadLetters();
+            RefreshSyncOutbox();
+            await RunSyncNowAsync().ConfigureAwait(true);
+        }
+        finally
+        {
+            RefreshSyncOutbox();
+        }
     }
 
     private void OpenAddUserDialog()
@@ -432,6 +1160,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         var txtFull = new KryptonTextBox { Dock = DockStyle.Top }; AppTheme.StyleTextBox(txtFull);
         var txtPass = new KryptonTextBox { Dock = DockStyle.Top, UseSystemPasswordChar = true }; AppTheme.StyleTextBox(txtPass);
         var cmbRole = new KryptonComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
+        AppTheme.StyleCombo(cmbRole);
         cmbRole.Items.AddRange(["كاشير / صيدلي (نقطة البيع والمخزون)", "مدير النظام (كامل الصلاحيات)"]);
         cmbRole.SelectedIndex = 0;
 
@@ -474,10 +1203,12 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
         footer.Controls.Add(btnCancel);
         footer.Controls.Add(btnSave);
-        dlg.Controls.Add(body);
-        dlg.Controls.Add(footer);
+        var host = AppTheme.ClientHost(dlg);
+        host.Controls.Add(body);
+        host.Controls.Add(footer);
         dlg.AcceptButton = btnSave;
 
+        AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(FindForm()) == DialogResult.OK) RefreshUsers();
     }
 
@@ -534,10 +1265,12 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             dlg.Close();
         };
         footer.Controls.Add(btnOk);
-        dlg.Controls.Add(body);
-        dlg.Controls.Add(footer);
+        var host = AppTheme.ClientHost(dlg);
+        host.Controls.Add(body);
+        host.Controls.Add(footer);
         dlg.AcceptButton = btnOk;
 
+        AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
         {
             KryptonMessageBox.Show(this, "تم تغيير كلمة المرور بنجاح.", "تم", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
