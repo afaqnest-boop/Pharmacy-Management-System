@@ -112,8 +112,8 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             BackColor = AppTheme.CanvasBg,
             RightToLeft = RightToLeft.No
         };
-        split.RowStyles.Add(new RowStyle(SizeType.Percent, 64f));
-        split.RowStyles.Add(new RowStyle(SizeType.Percent, 36f));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 52f));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 48f));
 
         var medCard = AppTheme.CreateCardPanel(new Padding(12));
         medCard.Dock = DockStyle.Fill;
@@ -163,12 +163,13 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             Font = AppTheme.FontBold(10.5f),
             ForeColor = AppTheme.TextPrimary,
             Dock = DockStyle.Top,
-            Height = Math.Max(AppTheme.CaptionHeight(10.5f), 34),
+            Height = Math.Max(AppTheme.CaptionHeight(10.5f) + 10, 40),
             AutoEllipsis = false,
-            TextAlign = ContentAlignment.MiddleRight,
+            TextAlign = ContentAlignment.TopRight,
             RightToLeft = RightToLeft.No,
+            UseCompatibleTextRendering = true,
             BackColor = Color.White,
-            Padding = new Padding(4, 4, 4, 4)
+            Padding = new Padding(4, 6, 4, 4)
         };
 
         _gridBatches = new KryptonDataGridView { Dock = DockStyle.Fill };
@@ -268,6 +269,8 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
                 _gridMedicines.Rows[idx].Selected = true;
         }
 
+        AppTheme.FitArabicGridColumns(_gridMedicines, maxColWidth: 300);
+
         UpdateActionButtons();
         LoadBatchesForSelected();
     }
@@ -325,6 +328,8 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             else if (status.StartsWith("تنتهي"))
                 _gridBatches.Rows[idx].DefaultCellStyle.ForeColor = AppTheme.Warning;
         }
+
+        AppTheme.FitArabicGridColumns(_gridBatches, maxColWidth: 320);
     }
 
     private void EditSelectedMedicine()

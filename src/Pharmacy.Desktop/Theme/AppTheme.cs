@@ -272,14 +272,15 @@ public static class AppTheme
         if (bar is null)
         {
             var font = FontBold(FormClientTitleFontSize);
-            var height = GlyphHeight(font) + 22;
+            // Cairo Arabic needs generous slack under the baseline or descenders clip.
+            var height = GlyphHeight(font) + 30;
             bar = new Panel
             {
                 Tag = ClientTitleTag,
                 Dock = DockStyle.Top,
                 Height = height,
                 BackColor = Color.White,
-                Padding = new Padding(20, 8, 20, 8),
+                Padding = new Padding(20, 10, 20, 10),
                 RightToLeft = RightToLeft.No
             };
             title = new Label
@@ -290,10 +291,11 @@ public static class AppTheme
                 AutoEllipsis = false,
                 TextAlign = ContentAlignment.MiddleRight,
                 RightToLeft = RightToLeft.No,
+                UseCompatibleTextRendering = true,
                 Font = font,
                 ForeColor = TextPrimary,
                 BackColor = Color.White,
-                Padding = new Padding(0, 2, 0, 4)
+                Padding = new Padding(0, 4, 0, 6)
             };
             bar.Controls.Add(title);
             bar.Paint += (_, e) =>
@@ -310,7 +312,9 @@ public static class AppTheme
         }
 
         title.Text = "\u200F" + (form.Text ?? string.Empty);
-        bar.BringToFront();
+        // Dock.Top: أسفل ترتيب z يُرسى أولاً على الحافة العليا.
+        // BringToFront كان يدفع العنوان تحت حقول Top المضافة بعده.
+        bar.SendToBack();
         form.PerformLayout();
     }
 
@@ -356,9 +360,14 @@ public static class AppTheme
         StyleSolidButton(btn, Primary, PrimaryDark, Color.White, fontSize);
     }
 
+    /// <summary>
+    /// Final/commit actions (إتمام، حفظ فاتورة). Darker teal than <see cref="StylePrimaryButton"/>
+    /// so start/add and complete stay visually distinct within the teal+navy palette.
+    /// </summary>
     public static void StyleSuccessButton(KryptonButton btn, float fontSize = 10f)
     {
-        StyleSolidButton(btn, Primary, PrimaryDark, Color.White, fontSize);
+        var successHover = Color.FromArgb(17, 94, 89); // Teal 800
+        StyleSolidButton(btn, PrimaryDark, successHover, Color.White, fontSize);
     }
 
     public static void StyleDangerButton(KryptonButton btn, float fontSize = 10f)
@@ -849,36 +858,95 @@ public static class AppTheme
         grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         grid.MultiSelect = false;
         grid.RowHeadersVisible = false;
+        // Fill squeezes Arabic; prefer measured widths + horizontal scroll (see FitArabicGridColumns).
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        grid.ScrollBars = ScrollBars.Both;
         grid.BackgroundColor = Color.White;
         grid.BorderStyle = BorderStyle.None;
         grid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
         grid.GridColor = BorderColor;
-        grid.ColumnHeadersHeight = 52;
+        // Extra vertical room — Cairo/Arabic glyphs clip at 48/52 with Krypton padding.
+        grid.ColumnHeadersHeight = 58;
         grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-        grid.RowTemplate.Height = 48;
+        grid.RowTemplate.Height = 54;
 
         grid.StateCommon.Background.Color1 = Color.White;
         grid.StateCommon.DataCell.Back.Color1 = Color.White;
         grid.StateCommon.DataCell.Content.Font = FontRegular(10.5f);
         grid.StateCommon.DataCell.Content.Color1 = TextPrimary;
-        grid.StateCommon.DataCell.Content.Padding = new Padding(10, 6, 10, 6);
+        grid.StateCommon.DataCell.Content.Padding = new Padding(12, 8, 12, 8);
 
         grid.StateCommon.HeaderColumn.Back.Color1 = Color.FromArgb(248, 250, 252);
         grid.StateCommon.HeaderColumn.Back.Color2 = Color.FromArgb(248, 250, 252);
         grid.StateCommon.HeaderColumn.Content.Font = FontBold(10.5f);
         grid.StateCommon.HeaderColumn.Content.Color1 = TextMuted;
-        grid.StateCommon.HeaderColumn.Content.Padding = new Padding(8, 4, 8, 4);
+        grid.StateCommon.HeaderColumn.Content.Padding = new Padding(10, 8, 10, 8);
         grid.StateCommon.HeaderColumn.Border.Color1 = BorderColor;
 
         grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
         // With RightToLeft=Yes: Near = بداية القراءة العربية (يمين الشاشة).
         grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.DefaultCellStyle.WrapMode = DataGridViewTriState.False;
+        grid.DefaultCellStyle.Padding = new Padding(8, 4, 8, 4);
         grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
+        grid.ColumnHeadersDefaultCellStyle.Padding = new Padding(8, 4, 8, 4);
         grid.DefaultCellStyle.SelectionBackColor = PrimaryLight;
         grid.DefaultCellStyle.SelectionForeColor = TextPrimary;
         grid.StateCommon.DataCell.Content.TextH = PaletteRelativeAlign.Near;
         grid.StateCommon.HeaderColumn.Content.TextH = PaletteRelativeAlign.Near;
+    }
+
+    /// <summary>
+    /// Sets Arabic-safe MinimumWidth + FillWeight. Keeps AutoSize Fill so the grid
+    /// still scrolls vertically; horizontal scroll appears only when mins exceed width.
+    /// (Fixed AutoSize=None widths previously broke inventory scrolling.)
+    /// </summary>
+    public static void FitArabicGridColumns(KryptonDataGridView grid, int maxColWidth = 360)
+    {
+        if (grid.Columns.Count == 0)
+            return;
+
+        grid.ScrollBars = ScrollBars.Both;
+        grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
+
+        var headerFont = grid.ColumnHeadersDefaultCellStyle.Font
+            ?? grid.StateCommon.HeaderColumn.Content.Font
+            ?? FontBold(10.5f);
+        var cellFont = grid.DefaultCellStyle.Font
+            ?? grid.StateCommon.DataCell.Content.Font
+            ?? FontRegular(10.5f);
+
+        const TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+        foreach (DataGridViewColumn col in grid.Columns)
+        {
+            if (!col.Visible)
+                continue;
+
+            var headerW = TextRenderer.MeasureText(col.HeaderText ?? "", headerFont, Size.Empty, flags).Width + 40;
+            var contentW = headerW;
+            // Sample up to 40 rows so Refresh stays fast on large catalogs.
+            var sampled = 0;
+            foreach (DataGridViewRow row in grid.Rows)
+            {
+                if (row.IsNewRow)
+                    continue;
+                if (sampled++ >= 40)
+                    break;
+                var text = row.Cells[col.Index].FormattedValue?.ToString() ?? "";
+                if (text.Length == 0)
+                    continue;
+                var w = TextRenderer.MeasureText(text, cellFont, Size.Empty, flags).Width + 40;
+                if (w > contentW)
+                    contentW = w;
+            }
+
+            var needed = Math.Clamp(contentW, 80, Math.Max(80, maxColWidth));
+            col.MinimumWidth = needed;
+            col.FillWeight = needed;
+            col.Resizable = DataGridViewTriState.True;
+        }
     }
 
     public static Panel CreateCardPanel(Padding? padding = null)

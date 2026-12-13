@@ -19,6 +19,7 @@ public sealed class AppServices : IDisposable
     public SupplierRepository Suppliers { get; }
     public MedicineRepository Medicines { get; }
     public MedicineRegistrationService MedicineRegistration { get; }
+    public InventoryCountRepository InventoryCounts { get; }
     public PurchaseRepository Purchases { get; }
     public PurchaseReceivingService PurchaseReceiving { get; }
     public SupplierAccountService SupplierAccounts { get; }
@@ -54,6 +55,7 @@ public sealed class AppServices : IDisposable
         Suppliers = new SupplierRepository(ConnectionFactory, UnitOfWork);
         Medicines = new MedicineRepository(ConnectionFactory, UnitOfWork);
         MedicineRegistration = new MedicineRegistrationService(Medicines);
+        InventoryCounts = new InventoryCountRepository(ConnectionFactory, UnitOfWork);
         Purchases = new PurchaseRepository(ConnectionFactory, UnitOfWork);
         PurchaseReceiving = new PurchaseReceivingService(Purchases);
         SupplierAccounts = new SupplierAccountService(Suppliers, Purchases);

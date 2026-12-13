@@ -87,6 +87,11 @@ public sealed class DatabaseInitializer
             ApplyMigration11(conn);
         }
 
+        if (GetCurrentVersion(conn) < 12)
+        {
+            ApplyMigration12(conn);
+        }
+
         SeedDefaultsIfNeeded(conn);
 
         if (!string.IsNullOrWhiteSpace(bundledCloudConfigPath) && File.Exists(bundledCloudConfigPath))
@@ -1127,6 +1132,104 @@ public sealed class DatabaseInitializer
         using var mig = conn.CreateCommand();
         mig.Transaction = tx;
         mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (11, 'StandaloneUsersNavKey', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Inventory count (جرد) sessions + lines; grant inventory-count tab to admins and
+    /// users who already have inventory access.
+    /// </summary>
+    private static void ApplyMigration12(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS InventoryCountSessions (
+                    Id TEXT PRIMARY KEY,
+                    Name TEXT NOT NULL,
+                    Notes TEXT NULL,
+                    Status TEXT NOT NULL,
+                    CountDateUtc TEXT NOT NULL,
+                    CreatedByUserId TEXT NOT NULL,
+                    CompletedAtUtc TEXT NULL,
+                    CompletedByUserId TEXT NULL,
+                    CancelledAtUtc TEXT NULL,
+                    CreatedAtUtc TEXT NOT NULL,
+                    UpdatedAtUtc TEXT NOT NULL,
+                    FOREIGN KEY (CreatedByUserId) REFERENCES Users(Id)
+                );
+
+                CREATE TABLE IF NOT EXISTS InventoryCountLines (
+                    Id TEXT PRIMARY KEY,
+                    SessionId TEXT NOT NULL,
+                    MedicineId TEXT NOT NULL,
+                    BatchId TEXT NULL,
+                    BatchNumber TEXT NOT NULL,
+                    ExpiryDate TEXT NOT NULL,
+                    BookQty INTEGER NOT NULL,
+                    CountedQty INTEGER NULL,
+                    LineNotes TEXT NULL,
+                    UnitCostMinor INTEGER NOT NULL DEFAULT 0,
+                    MedicineArabicName TEXT NOT NULL DEFAULT '',
+                    MedicineBarcode TEXT NULL,
+                    FOREIGN KEY (SessionId) REFERENCES InventoryCountSessions(Id),
+                    FOREIGN KEY (MedicineId) REFERENCES Medicines(Id)
+                );
+
+                CREATE INDEX IF NOT EXISTS IX_InventoryCountSessions_Status
+                    ON InventoryCountSessions(Status, CountDateUtc DESC);
+                CREATE INDEX IF NOT EXISTS IX_InventoryCountLines_Session
+                    ON InventoryCountLines(SessionId);
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        if (ColumnExists(conn, tx, "Users", "AllowedTabs"))
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                SELECT Id, AllowedTabs, Role FROM Users
+                WHERE AllowedTabs IS NOT NULL AND TRIM(AllowedTabs) <> '';
+                """;
+            using var reader = cmd.ExecuteReader();
+            var updates = new List<(string Id, string Tabs)>();
+            while (reader.Read())
+            {
+                var id = reader.GetString(0);
+                var tabs = reader.IsDBNull(1) ? null : reader.GetString(1);
+                var role = reader.IsDBNull(2) ? UserRoles.Cashier : reader.GetString(2);
+                var set = AppNavKeys.Parse(tabs);
+                if (set.Count == 0)
+                    continue;
+                if (set.Contains(AppNavKeys.InventoryCount))
+                    continue;
+                if (role == UserRoles.Admin || set.Contains(AppNavKeys.Inventory))
+                {
+                    set.Add(AppNavKeys.InventoryCount);
+                    updates.Add((id, AppNavKeys.Serialize(AppNavKeys.All.Select(x => x.Key).Where(set.Contains))));
+                }
+            }
+
+            reader.Close();
+            foreach (var (id, tabs) in updates)
+            {
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = "UPDATE Users SET AllowedTabs = @Tabs WHERE Id = @Id;";
+                upd.Parameters.AddWithValue("@Tabs", tabs);
+                upd.Parameters.AddWithValue("@Id", id);
+                upd.ExecuteNonQuery();
+            }
+        }
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (12, 'InventoryCountSessions', @Now);";
         mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
         mig.ExecuteNonQuery();
         tx.Commit();

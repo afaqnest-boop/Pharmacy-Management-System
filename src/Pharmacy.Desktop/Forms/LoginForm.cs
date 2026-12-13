@@ -329,7 +329,8 @@ public sealed class LoginForm : KryptonForm
     private void TogglePassword()
     {
         _passwordVisible = !_passwordVisible;
-        _passwordField.Input.UseSystemPasswordChar = !_passwordVisible;
+        _passwordField.Input.UseSystemPasswordChar = false;
+        _passwordField.Input.PasswordChar = _passwordVisible ? '\0' : '\u2022';
         _passwordField.SetActionGlyph(_passwordVisible ? "\uE7B5" : "\uE7B3");
         _passwordField.Input.Focus();
     }

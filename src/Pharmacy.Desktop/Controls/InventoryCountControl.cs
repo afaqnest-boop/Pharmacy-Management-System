@@ -1,0 +1,529 @@
+using System.Text;
+using Krypton.Toolkit;
+using Pharmacy.Core.Common;
+using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
+using Pharmacy.Desktop.Forms;
+using Pharmacy.Desktop.Services;
+using Pharmacy.Desktop.Theme;
+
+namespace Pharmacy.Desktop.Controls;
+
+public sealed class InventoryCountControl : UserControl, IRefreshableScreen
+{
+    private readonly AppServices _services;
+    private readonly bool _isAdmin;
+    private readonly KryptonDataGridView _gridSessions;
+    private readonly KryptonDataGridView _gridLines;
+    private readonly KryptonTextBox _txtSearch;
+    private readonly Label _lblDetailTitle;
+    private readonly Label _emptyHint;
+    private readonly KryptonButton _btnSave;
+    private readonly KryptonButton _btnComplete;
+    private readonly KryptonButton _btnCancel;
+    private readonly KryptonButton _btnExport;
+    private InventoryCountSession? _active;
+    private List<InventoryCountLine> _lines = [];
+
+    public InventoryCountControl(AppServices services)
+    {
+        _services = services;
+        _isAdmin = string.Equals(_services.CurrentUser?.Role, UserRoles.Admin, StringComparison.OrdinalIgnoreCase);
+
+        Dock = DockStyle.Fill;
+        BackColor = AppTheme.CanvasBg;
+        RightToLeft = RightToLeft.No;
+        Padding = new Padding(16);
+
+        const int actionBtnH = 40;
+        var top = AppTheme.CreateCardPanel(new Padding(14, 10, 14, 12));
+        top.Dock = DockStyle.Top;
+        top.Height = actionBtnH + 28;
+        top.RightToLeft = RightToLeft.No;
+
+        // محايدة افتراضياً؛ اللون يظهر فقط عند التحويم/الضغط (StyleSecondary).
+        var btnStart = new KryptonButton { Text = "بدء جرد جديد", Margin = new Padding(8, 0, 0, 0) };
+        AppTheme.StyleSecondaryButton(btnStart, 10f);
+        FitBtn(btnStart, actionBtnH, 140);
+        btnStart.Click += (_, _) => StartSession();
+
+        _btnSave = new KryptonButton { Text = "حفظ المسودة", Enabled = false, Margin = new Padding(8, 0, 0, 0) };
+        AppTheme.StyleSecondaryButton(_btnSave, 10f);
+        FitBtn(_btnSave, actionBtnH, 120);
+        _btnSave.Click += (_, _) => SaveDraft();
+
+        _btnComplete = new KryptonButton { Text = "إتمام الجرد", Enabled = false, Margin = new Padding(8, 0, 0, 0) };
+        AppTheme.StyleSecondaryButton(_btnComplete, 10f);
+        FitBtn(_btnComplete, actionBtnH, 120);
+        _btnComplete.Click += (_, _) => CompleteSession();
+
+        _btnCancel = new KryptonButton { Text = "إلغاء الجلسة", Enabled = false, Margin = new Padding(8, 0, 0, 0) };
+        AppTheme.StyleSecondaryButton(_btnCancel, 10f);
+        FitBtn(_btnCancel, actionBtnH, 120);
+        _btnCancel.Click += (_, _) => CancelSession();
+
+        _btnExport = new KryptonButton { Text = "تصدير الفروق CSV", Enabled = false, Margin = new Padding(8, 0, 0, 0) };
+        AppTheme.StyleSecondaryButton(_btnExport, 10f);
+        FitBtn(_btnExport, actionBtnH, 150);
+        _btnExport.Click += (_, _) => ExportVariancesCsv();
+
+        var actions = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Right,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No
+        };
+        actions.Controls.Add(_btnExport);
+        actions.Controls.Add(_btnCancel);
+        actions.Controls.Add(_btnComplete);
+        actions.Controls.Add(_btnSave);
+        actions.Controls.Add(btnStart);
+        top.Controls.Add(actions);
+
+        // مساحة العمل للأسطر أهم من قائمة الجلسات.
+        var split = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = AppTheme.CanvasBg,
+            RightToLeft = RightToLeft.Yes,
+            Padding = new Padding(0, 12, 0, 0)
+        };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30f));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70f));
+
+        var sessionsCard = AppTheme.CreateCardPanel(new Padding(12));
+        sessionsCard.Dock = DockStyle.Fill;
+        sessionsCard.Margin = new Padding(0, 0, 6, 0);
+        sessionsCard.RightToLeft = RightToLeft.No;
+        sessionsCard.Controls.Add(MakeTitle("جلسات الجرد"));
+
+        _gridSessions = new KryptonDataGridView { Dock = DockStyle.Fill };
+        AppTheme.StyleDataGrid(_gridSessions);
+        ApplyRtl(_gridSessions);
+        _gridSessions.Columns.Add("Id", "Id");
+        _gridSessions.Columns["Id"]!.Visible = false;
+        // ثلاثة أعمدة فقط حتى لا يُقص النص ولا يظهر سكرول أفقي.
+        _gridSessions.Columns.Add("Name", "الاسم");
+        _gridSessions.Columns.Add("Date", "التاريخ");
+        _gridSessions.Columns.Add("Status", "الحالة");
+        _gridSessions.SelectionChanged += (_, _) => LoadSelectedSession();
+        sessionsCard.Controls.Add(_gridSessions);
+        _gridSessions.BringToFront();
+
+        var detailCard = AppTheme.CreateCardPanel(new Padding(12));
+        detailCard.Dock = DockStyle.Fill;
+        detailCard.Margin = new Padding(6, 0, 0, 0);
+        detailCard.RightToLeft = RightToLeft.No;
+
+        _lblDetailTitle = MakeTitle("اختر جلسة أو ابدأ جرداً جديداً");
+        detailCard.Controls.Add(_lblDetailTitle);
+
+        var searchHost = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = AppTheme.CaptionHeight(10f) + AppTheme.InputHeight() + 8,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No
+        };
+        var searchCap = new Label
+        {
+            Text = "\u200Fبحث بالاسم أو الباركود أو التشغيلة",
+            Font = AppTheme.FontBold(10f),
+            ForeColor = AppTheme.TextMuted,
+            Dock = DockStyle.Top,
+            Height = AppTheme.CaptionHeight(10f),
+            TextAlign = ContentAlignment.TopRight,
+            UseCompatibleTextRendering = true,
+            RightToLeft = RightToLeft.No
+        };
+        _txtSearch = new KryptonTextBox { Dock = DockStyle.Top };
+        AppTheme.StyleTextBox(_txtSearch);
+        _txtSearch.RightToLeft = RightToLeft.Yes;
+        _txtSearch.Height = AppTheme.InputHeight();
+        _txtSearch.TextChanged += (_, _) => RenderLines();
+        searchHost.Controls.Add(_txtSearch);
+        searchHost.Controls.Add(searchCap);
+        detailCard.Controls.Add(searchHost);
+
+        _gridLines = new KryptonDataGridView { Dock = DockStyle.Fill };
+        AppTheme.StyleDataGrid(_gridLines);
+        ApplyRtl(_gridLines);
+        _gridLines.ReadOnly = false;
+        _gridLines.Columns.Add("Id", "Id");
+        _gridLines.Columns["Id"]!.Visible = false;
+        _gridLines.Columns.Add("Medicine", "الدواء");
+        _gridLines.Columns.Add("Batch", "التشغيلة");
+        _gridLines.Columns.Add("Expiry", "الصلاحية");
+        _gridLines.Columns.Add("Book", "دفتري");
+        _gridLines.Columns.Add("Counted", "فعلي");
+        _gridLines.Columns.Add("Variance", "فرق");
+        _gridLines.Columns.Add("Notes", "ملاحظة");
+        foreach (DataGridViewColumn col in _gridLines.Columns)
+        {
+            col.ReadOnly = col.Name is not ("Counted" or "Notes");
+            if (col.Name is "Book" or "Counted" or "Variance")
+                col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        }
+        _gridLines.CellEndEdit += (_, _) => RecalcVisibleVariance();
+        detailCard.Controls.Add(_gridLines);
+
+        _emptyHint = new Label
+        {
+            Text = "\u200Fاختر جلسة من القائمة أو اضغط «بدء جرد جديد»",
+            Font = AppTheme.FontHeading(14f),
+            ForeColor = AppTheme.TextMuted,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleCenter,
+            UseCompatibleTextRendering = true,
+            RightToLeft = RightToLeft.No,
+            BackColor = Color.White,
+            Visible = true
+        };
+        detailCard.Controls.Add(_emptyHint);
+        _emptyHint.BringToFront();
+
+        split.Controls.Add(sessionsCard, 0, 0);
+        split.Controls.Add(detailCard, 1, 0);
+
+        Controls.Add(split);
+        Controls.Add(top);
+    }
+
+    public void RefreshData()
+    {
+        var keepId = _active?.Id;
+        _gridSessions.Rows.Clear();
+        foreach (var s in _services.InventoryCounts.ListSessions())
+        {
+            _gridSessions.Rows.Add(
+                s.Id,
+                s.Name,
+                UtcClock.FormatLocalDateTime(s.CountDateUtc),
+                InventoryCountRules.DescribeStatus(s.Status));
+        }
+
+        AppTheme.FitArabicGridColumns(_gridSessions, maxColWidth: 180);
+
+        if (keepId is not null)
+        {
+            foreach (DataGridViewRow row in _gridSessions.Rows)
+            {
+                if (row.Cells["Id"].Value?.ToString() == keepId)
+                {
+                    row.Selected = true;
+                    break;
+                }
+            }
+        }
+        else if (_gridSessions.SelectedRows.Count == 0)
+        {
+            ShowEmpty(true);
+        }
+
+        UpdateActionState();
+    }
+
+    private void LoadSelectedSession()
+    {
+        if (_gridSessions.SelectedRows.Count == 0)
+        {
+            _active = null;
+            _lines = [];
+            _lblDetailTitle.Text = "\u200Fاختر جلسة أو ابدأ جرداً جديداً";
+            ShowEmpty(true);
+            UpdateActionState();
+            return;
+        }
+
+        var id = _gridSessions.SelectedRows[0].Cells["Id"].Value?.ToString();
+        if (string.IsNullOrWhiteSpace(id))
+            return;
+
+        _active = _services.InventoryCounts.GetById(id);
+        _lines = _active?.Lines.ToList() ?? [];
+        if (_active is null)
+        {
+            _lblDetailTitle.Text = "\u200Fجلسة غير موجودة";
+            ShowEmpty(true);
+        }
+        else
+        {
+            var varHint = _active.VarianceLineCount > 0 ? $" — فروق: {_active.VarianceLineCount}" : "";
+            _lblDetailTitle.Text =
+                $"\u200F{_active.Name} — {InventoryCountRules.DescribeStatus(_active.Status)}{varHint}";
+            ShowEmpty(false);
+            RenderLines();
+        }
+
+        UpdateActionState();
+    }
+
+    private void ShowEmpty(bool empty)
+    {
+        _emptyHint.Visible = empty;
+        if (empty)
+        {
+            _gridLines.Rows.Clear();
+            _emptyHint.BringToFront();
+        }
+        else
+        {
+            _gridLines.BringToFront();
+        }
+    }
+
+    private void RenderLines()
+    {
+        var q = _txtSearch.Text.Trim();
+        IEnumerable<InventoryCountLine> filtered = _lines;
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            filtered = filtered.Where(l =>
+                l.MedicineArabicName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrWhiteSpace(l.MedicineBarcode) && l.MedicineBarcode.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                l.BatchNumber.Contains(q, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var editable = _active is not null && InventoryCountRules.CanEdit(_active);
+        _gridLines.Columns["Counted"]!.ReadOnly = !editable;
+        _gridLines.Columns["Notes"]!.ReadOnly = !editable;
+
+        _gridLines.Rows.Clear();
+        foreach (var l in filtered)
+        {
+            _gridLines.Rows.Add(
+                l.Id,
+                l.MedicineArabicName,
+                l.BatchNumber,
+                l.ExpiryDate,
+                l.BookQty,
+                l.EffectiveCountedQty,
+                l.Variance,
+                l.LineNotes ?? "");
+        }
+
+        // حد أقصى أقل لاسم الدواء حتى تبقى أعمدة دفتري/فعلي/فرق ظاهرة.
+        AppTheme.FitArabicGridColumns(_gridLines, maxColWidth: 200);
+        if (_gridLines.Columns["Medicine"] is { } med)
+            med.MinimumWidth = Math.Min(med.MinimumWidth, 160);
+        foreach (var key in new[] { "Book", "Counted", "Variance" })
+        {
+            if (_gridLines.Columns[key] is { } col)
+            {
+                col.MinimumWidth = Math.Max(col.MinimumWidth, 72);
+                col.FillWeight = 72;
+            }
+        }
+    }
+
+    private void RecalcVisibleVariance()
+    {
+        foreach (DataGridViewRow row in _gridLines.Rows)
+        {
+            if (row.IsNewRow) continue;
+            var id = row.Cells["Id"].Value?.ToString();
+            var line = _lines.FirstOrDefault(l => l.Id == id);
+            if (line is null) continue;
+
+            if (int.TryParse(Convert.ToString(row.Cells["Counted"].Value), out var counted) && counted >= 0)
+                line.CountedQty = counted;
+            line.LineNotes = Convert.ToString(row.Cells["Notes"].Value);
+            row.Cells["Variance"].Value = line.Variance;
+        }
+    }
+
+    private void StartSession()
+    {
+        if (!_isAdmin)
+        {
+            AppTheme.ShowRtlMessage(this, "بدء الجرد متاح لمدير النظام فقط.", "صلاحيات",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        using var dlg = new InventoryCountStartDialog();
+        if (dlg.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        try
+        {
+            var userId = _services.CurrentUser!.Id;
+            var session = _services.InventoryCounts.Start(new InventoryCountStartRequest
+            {
+                Name = dlg.SessionName,
+                Notes = dlg.SessionNotes,
+                CreatedByUserId = userId
+            });
+            _services.UserActivity.Log(userId, "بدء جرد", $"جلسة {session.Name} — {session.LineCount} سطر");
+            RefreshData();
+            foreach (DataGridViewRow row in _gridSessions.Rows)
+            {
+                if (row.Cells["Id"].Value?.ToString() == session.Id)
+                {
+                    row.Selected = true;
+                    break;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر بدء الجرد", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void SaveDraft()
+    {
+        if (_active is null || !InventoryCountRules.CanEdit(_active))
+            return;
+        RecalcVisibleVariance();
+        try
+        {
+            _services.InventoryCounts.SaveLines(_active.Id, _lines);
+            _services.UserActivity.Log(_services.CurrentUser!.Id, "حفظ مسودة جرد", _active.Name);
+            AppTheme.ShowRtlMessage(this, "تم حفظ المسودة.", "الجرد", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            RefreshData();
+        }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر الحفظ", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void CompleteSession()
+    {
+        if (_active is null || !_isAdmin)
+            return;
+        RecalcVisibleVariance();
+        var variances = _lines.Count(l => l.Variance != 0);
+        var confirm = AppTheme.ShowRtlMessage(this,
+            $"إتمام الجرد سيطبّق {variances} تسوية مخزون (Adjustment) على التشغيلات.\nهل تريد المتابعة؟",
+            "تأكيد إتمام الجرد",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning);
+        if (confirm != DialogResult.Yes)
+            return;
+
+        try
+        {
+            _services.InventoryCounts.SaveLines(_active.Id, _lines);
+            var done = _services.InventoryCounts.Complete(_active.Id, _services.CurrentUser!.Id);
+            _services.UserActivity.Log(_services.CurrentUser.Id, "إتمام جرد",
+                $"{done.Name} — فروق مطبّقة: {done.VarianceLineCount}");
+            AppTheme.ShowRtlMessage(this, "تم إتمام الجرد وتطبيق التسويات.", "الجرد",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            RefreshData();
+        }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر الإتمام", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void CancelSession()
+    {
+        if (_active is null || !InventoryCountRules.CanEdit(_active))
+            return;
+        if (AppTheme.ShowRtlMessage(this, "إلغاء الجلسة دون تطبيق أي تسوية؟", "تأكيد",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+
+        try
+        {
+            _services.InventoryCounts.Cancel(_active.Id);
+            _services.UserActivity.Log(_services.CurrentUser!.Id, "إلغاء جرد", _active.Name);
+            RefreshData();
+        }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر الإلغاء", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void ExportVariancesCsv()
+    {
+        if (_active is null)
+            return;
+        RecalcVisibleVariance();
+        var rows = _lines.Where(l => l.Variance != 0).ToList();
+        using var dlg = new SaveFileDialog
+        {
+            Filter = "CSV|*.csv",
+            FileName = $"جرد-فروق-{DateTime.Today:yyyyMMdd}.csv"
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        var sb = new StringBuilder();
+        sb.AppendLine("Medicine,Barcode,Batch,Expiry,BookQty,CountedQty,Variance,Notes");
+        foreach (var l in rows)
+        {
+            sb.AppendLine(string.Join(",",
+                Csv(l.MedicineArabicName),
+                Csv(l.MedicineBarcode ?? ""),
+                Csv(l.BatchNumber),
+                Csv(l.ExpiryDate),
+                l.BookQty,
+                l.EffectiveCountedQty,
+                l.Variance,
+                Csv(l.LineNotes ?? "")));
+        }
+
+        File.WriteAllText(dlg.FileName, sb.ToString(), Encoding.UTF8);
+        AppTheme.ShowRtlMessage(this, "تم تصدير ملف الفروق.", "تصدير", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void UpdateActionState()
+    {
+        var open = _active is not null && InventoryCountRules.CanEdit(_active);
+        _btnSave.Enabled = open;
+        _btnComplete.Enabled = open && _isAdmin;
+        _btnCancel.Enabled = open && _isAdmin;
+        _btnExport.Enabled = _active is not null;
+    }
+
+    private static string Csv(string value)
+    {
+        if (value.Contains('"') || value.Contains(',') || value.Contains('\n'))
+            return "\"" + value.Replace("\"", "\"\"") + "\"";
+        return value;
+    }
+
+    private static Label MakeTitle(string text) => new()
+    {
+        Text = text.StartsWith('\u200F') ? text : "\u200F" + text,
+        Font = AppTheme.FontBold(11f),
+        ForeColor = AppTheme.TextPrimary,
+        Dock = DockStyle.Top,
+        Height = Math.Max(36, AppTheme.CaptionHeight(11f) + 8),
+        TextAlign = ContentAlignment.TopRight,
+        UseCompatibleTextRendering = true,
+        AutoEllipsis = false,
+        RightToLeft = RightToLeft.No,
+        BackColor = Color.White,
+        Padding = new Padding(0, 4, 0, 4)
+    };
+
+    private static void ApplyRtl(KryptonDataGridView grid)
+    {
+        grid.RightToLeft = RightToLeft.Yes;
+        grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.StateCommon.DataCell.Content.TextH = PaletteRelativeAlign.Near;
+        grid.StateCommon.HeaderColumn.Content.TextH = PaletteRelativeAlign.Near;
+    }
+
+    private static void FitBtn(KryptonButton btn, int height, int minWidth)
+    {
+        var font = btn.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10f);
+        var textW = TextRenderer.MeasureText(btn.Text, font).Width;
+        var width = Math.Max(minWidth, textW + 40);
+        btn.MinimumSize = new Size(width, height);
+        btn.Size = new Size(width, height);
+    }
+}

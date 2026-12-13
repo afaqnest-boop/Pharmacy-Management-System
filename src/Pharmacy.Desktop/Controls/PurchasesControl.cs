@@ -304,8 +304,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             BackColor = AppTheme.CanvasBg,
             RightToLeft = RightToLeft.Yes
         };
-        historySplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
-        historySplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+        historySplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
+        historySplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
 
         var purchasesCard = AppTheme.CreateCardPanel(new Padding(12));
         purchasesCard.Dock = DockStyle.Fill;
@@ -317,10 +317,12 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             Font = AppTheme.FontBold(11f),
             ForeColor = AppTheme.TextPrimary,
             Dock = DockStyle.Top,
-            Height = 32,
+            Height = Math.Max(36, AppTheme.CaptionHeight(11f) + 8),
             AutoEllipsis = false,
-            TextAlign = ContentAlignment.MiddleRight,
-            RightToLeft = RightToLeft.No
+            TextAlign = ContentAlignment.TopRight,
+            RightToLeft = RightToLeft.No,
+            UseCompatibleTextRendering = true,
+            Padding = new Padding(0, 4, 0, 4)
         });
 
         _gridRecentPurchases = new KryptonDataGridView { Dock = DockStyle.Fill };
@@ -342,42 +344,56 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         suppliersCard.Margin = new Padding(0, 0, 6, 0);
         suppliersCard.RightToLeft = RightToLeft.No;
 
-        var supHeader = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 52,
-            BackColor = Color.White,
-            Padding = new Padding(4, 6, 4, 6),
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false,
-            RightToLeft = RightToLeft.No
-        };
-        var lblSup = new Label
+        var supTitle = new Label
         {
             Text = "\u200Fالموردون",
             Font = AppTheme.FontBold(11f),
             ForeColor = AppTheme.TextPrimary,
-            AutoSize = false,
+            Dock = DockStyle.Top,
+            Height = Math.Max(36, AppTheme.CaptionHeight(11f) + 8),
             AutoEllipsis = false,
-            Width = 120,
-            Height = 40,
-            TextAlign = ContentAlignment.MiddleRight,
+            TextAlign = ContentAlignment.TopRight,
             RightToLeft = RightToLeft.No,
-            Margin = new Padding(8, 0, 0, 0)
+            UseCompatibleTextRendering = true,
+            BackColor = Color.White,
+            Padding = new Padding(0, 4, 0, 4)
         };
-        var btnAddSup = new KryptonButton { Text = "+ مورد جديد", Margin = new Padding(6, 0, 0, 0) };
-        AppTheme.StylePrimaryButton(btnAddSup, 9f);
-        FitActionButton(btnAddSup, actionBtnH, 110);
+
+        var btnMargin = new Padding(8, 0, 0, 0);
+        var btnAddSup = new KryptonButton { Text = "إضافة مورد", Margin = btnMargin };
+        AppTheme.StylePrimaryButton(btnAddSup, 10f);
+        FitActionButton(btnAddSup, actionBtnH, 120);
         btnAddSup.Click += (_, _) => AddSupplierDialog();
-        _btnDelSup = new KryptonButton { Text = "حذف", Enabled = false, Margin = new Padding(6, 0, 0, 0) };
-        AppTheme.StyleDangerButton(_btnDelSup, 9f);
-        FitActionButton(_btnDelSup, actionBtnH, 80);
+        _btnDelSup = new KryptonButton { Text = "حذف", Enabled = false, Margin = btnMargin };
+        AppTheme.StyleDangerButton(_btnDelSup, 10f);
+        FitActionButton(_btnDelSup, actionBtnH, 90);
         _btnDelSup.Click += (_, _) => DeleteSelectedSupplier();
 
-        // RightToLeft flow: first added appears on the right.
-        supHeader.Controls.Add(lblSup);
-        supHeader.Controls.Add(btnAddSup);
-        supHeader.Controls.Add(_btnDelSup);
+        var supActions = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Right,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.White,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty,
+            RightToLeft = RightToLeft.No
+        };
+        // LTR + Dock.Right: last added = rightmost (إضافة مورد)
+        supActions.Controls.Add(_btnDelSup);
+        supActions.Controls.Add(btnAddSup);
+
+        var supButtonsRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = actionBtnH + 8,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No,
+            Padding = new Padding(0, 0, 0, 4)
+        };
+        supButtonsRow.Controls.Add(supActions);
 
         _gridSuppliers = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_gridSuppliers);
@@ -391,7 +407,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridSuppliers.SelectionChanged += (_, _) => UpdateSupplierActionButtons();
 
         suppliersCard.Controls.Add(_gridSuppliers);
-        suppliersCard.Controls.Add(supHeader);
+        suppliersCard.Controls.Add(supButtonsRow);
+        suppliersCard.Controls.Add(supTitle);
 
         historySplit.Controls.Add(purchasesCard, 0, 0);
         historySplit.Controls.Add(suppliersCard, 1, 0);
@@ -584,6 +601,9 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             _gridSuppliers.Rows.Add(s.Id, s.Name, s.Phone ?? "-", s.Address ?? "-", Money.Format(s.BalanceMinor, cur));
         }
 
+        AppTheme.FitArabicGridColumns(_gridRecentPurchases, maxColWidth: 280);
+        AppTheme.FitArabicGridColumns(_gridSuppliers, maxColWidth: 320);
+
         RenderDraft();
         UpdateSupplierActionButtons();
     }
@@ -670,6 +690,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 Money.Format(item.LineTotalMinor, cur));
         }
         _lblDraftTotal.Text = $"\u200Fإجمالي فاتورة المشتريات: {Money.Format(_draftItems.Sum(i => i.LineTotalMinor), cur)}";
+        AppTheme.FitArabicGridColumns(_gridDraft, maxColWidth: 300);
         UpdatePaymentSummary();
         UpdateDraftActionButtons();
     }

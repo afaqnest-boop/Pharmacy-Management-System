@@ -39,6 +39,7 @@ public static class AppNavKeys
     public const string Dashboard = "dashboard";
     public const string Pos = "pos";
     public const string Inventory = "inventory";
+    public const string InventoryCount = "inventory-count";
     public const string Customers = "customers";
     public const string Purchases = "purchases";
     public const string Suppliers = "suppliers";
@@ -51,6 +52,7 @@ public static class AppNavKeys
         (Dashboard, "لوحة التحكم"),
         (Pos, "نقطة البيع"),
         (Inventory, "المخزون"),
+        (InventoryCount, "الجرد"),
         (Customers, "العملاء"),
         (Purchases, "المشتريات"),
         (Suppliers, "الموردون"),
@@ -63,7 +65,7 @@ public static class AppNavKeys
         All.Select(x => x.Key).ToArray();
 
     public static readonly string[] CashierDefaults =
-        [Dashboard, Pos, Inventory, Customers];
+        [Dashboard, Pos, Inventory, InventoryCount, Customers];
 
     public static string Serialize(IEnumerable<string> keys) =>
         string.Join(",", keys.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct(StringComparer.OrdinalIgnoreCase));

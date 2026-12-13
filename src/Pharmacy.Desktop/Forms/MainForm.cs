@@ -190,6 +190,7 @@ public sealed class MainForm : KryptonForm
         AddNav(nav, AppNavKeys.Suppliers, "\uE716", "الموردون", allowed.Contains(AppNavKeys.Suppliers));
         AddNav(nav, AppNavKeys.Purchases, "\uE7B8", "المشتريات", allowed.Contains(AppNavKeys.Purchases));
         AddNav(nav, AppNavKeys.Customers, "\uE77B", "العملاء", allowed.Contains(AppNavKeys.Customers));
+        AddNav(nav, AppNavKeys.InventoryCount, "\uE9D9", "الجرد", allowed.Contains(AppNavKeys.InventoryCount));
         AddNav(nav, AppNavKeys.Inventory, "\uE8F1", "المخزون", allowed.Contains(AppNavKeys.Inventory));
         AddNav(nav, AppNavKeys.Pos, "\uE7BF", "نقطة البيع", allowed.Contains(AppNavKeys.Pos));
         AddNav(nav, AppNavKeys.Dashboard, "\uE80F", "لوحة التحكم", allowed.Contains(AppNavKeys.Dashboard));
@@ -476,6 +477,7 @@ public sealed class MainForm : KryptonForm
             "dashboard" => ("لوحة التحكم", "ملخص تشغيل الصيدلية"),
             "pos" => ("نقطة البيع", "مسح الباركود أو البحث عن الدواء"),
             "inventory" => ("المخزون", "الأدوية والتشغيلات والصلاحية"),
+            "inventory-count" => ("الجرد", "مطابقة الكمية الدفترية مع الفعلي وتسوية الفروقات"),
             "purchases" => ("المشتريات", "فواتير الشراء وتوريد المخزون"),
             "customers" => ("العملاء", "حسابات العملاء والديون والدفعات"),
             "suppliers" => ("الموردون", "حسابات الموردين والمستحقات والدفعات"),
@@ -500,6 +502,7 @@ public sealed class MainForm : KryptonForm
                 "dashboard" => new DashboardControl(_services),
                 "pos" => new PosControl(_services),
                 "inventory" => new InventoryControl(_services),
+                "inventory-count" => new InventoryCountControl(_services),
                 "purchases" => new PurchasesControl(_services),
                 "suppliers" => new SuppliersControl(_services),
                 "customers" => new CustomersControl(_services),

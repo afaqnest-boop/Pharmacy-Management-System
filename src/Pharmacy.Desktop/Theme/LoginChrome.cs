@@ -155,7 +155,12 @@ public sealed class LoginFieldShell : Panel
             AutoSize = false
         };
         if (password)
-            _input.UseSystemPasswordChar = true;
+        {
+            // Bullet mask: between tiny middle-dot and oversized system password char.
+            _input.Font = AppTheme.FontRegular(11f);
+            _input.UseSystemPasswordChar = false;
+            _input.PasswordChar = '\u2022';
+        }
 
         _input.GotFocus += (_, _) =>
         {
