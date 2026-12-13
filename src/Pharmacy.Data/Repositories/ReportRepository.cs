@@ -15,10 +15,27 @@ public sealed class ReportRepository
         _factory = factory;
     }
 
-    private static (string FromUtcIso, string ToUtcExclusiveIso) ToUtcRange(DateTime localFromDate, DateTime localToDate)
+    private static (string FromUtcIso, string ToUtcExclusiveIso) ToUtcRange(DateTime localFrom, DateTime localTo)
     {
-        var startLocal = new DateTime(localFromDate.Year, localFromDate.Month, localFromDate.Day, 0, 0, 0, DateTimeKind.Local);
-        var endExclusiveLocal = new DateTime(localToDate.Year, localToDate.Month, localToDate.Day, 0, 0, 0, DateTimeKind.Local).AddDays(1);
+        var startLocal = DateTime.SpecifyKind(
+            new DateTime(localFrom.Year, localFrom.Month, localFrom.Day, localFrom.Hour, localFrom.Minute, localFrom.Second),
+            DateTimeKind.Local);
+        var endLocal = DateTime.SpecifyKind(
+            new DateTime(localTo.Year, localTo.Month, localTo.Day, localTo.Hour, localTo.Minute, localTo.Second),
+            DateTimeKind.Local);
+
+        if (endLocal < startLocal)
+            (startLocal, endLocal) = (endLocal, startLocal);
+
+        // Date-only callers pass midnight for `to` and expect the whole calendar day (inclusive).
+        // UI uses minute precision (HH:mm) → inclusive through the selected minute.
+        // Second-level values stay inclusive to that second.
+        var endExclusiveLocal = localTo.TimeOfDay == TimeSpan.Zero
+            ? endLocal.Date.AddDays(1)
+            : localTo.Second == 0 && localTo.Millisecond == 0
+                ? endLocal.AddMinutes(1)
+                : endLocal.AddSeconds(1);
+
         return (UtcClock.ToIso(startLocal.ToUniversalTime()), UtcClock.ToIso(endExclusiveLocal.ToUniversalTime()));
     }
 
@@ -121,12 +138,17 @@ public sealed class ReportRepository
         return Convert.ToInt64(cmd.ExecuteScalar());
     }
 
-    public SalesReportSummary GetSalesReport(DateTime localFromDate, DateTime localToDate, bool includeVoided = false)
+    public SalesReportSummary GetSalesReport(
+        DateTime localFromDate,
+        DateTime localToDate,
+        bool includeVoided = false,
+        string? cashierUserId = null)
     {
         var (fromIso, toIso) = ToUtcRange(localFromDate, localToDate);
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
         var statusFilter = includeVoided ? "" : "AND s.Status = 'Completed'";
+        var cashierFilter = string.IsNullOrWhiteSpace(cashierUserId) ? "" : "AND s.CashierUserId = @CashierUserId";
 
         cmd.CommandText = $"""
             SELECT
@@ -139,16 +161,20 @@ public sealed class ReportRepository
                 COALESCE((SELECT SUM(si.Quantity) FROM SaleItems si WHERE si.SaleId = s.Id), 0) AS TotalUnits,
                 s.SubtotalMinor,
                 s.DiscountMinor,
+                s.DiscountReason,
                 s.NetTotalMinor,
+                s.PaidAmountMinor,
                 COALESCE((SELECT SUM(si.Quantity * si.UnitCostMinor) FROM SaleItems si WHERE si.SaleId = s.Id), 0) AS EstCost,
                 s.Status
             FROM Sales s
             INNER JOIN Users u ON u.Id = s.CashierUserId
-            WHERE s.SaleDateUtc >= @From AND s.SaleDateUtc < @To {statusFilter}
+            WHERE s.SaleDateUtc >= @From AND s.SaleDateUtc < @To {statusFilter} {cashierFilter}
             ORDER BY s.SaleDateUtc DESC;
             """;
         cmd.Parameters.AddWithValue("@From", fromIso);
         cmd.Parameters.AddWithValue("@To", toIso);
+        if (!string.IsNullOrWhiteSpace(cashierUserId))
+            cmd.Parameters.AddWithValue("@CashierUserId", cashierUserId);
 
         var report = new SalesReportSummary();
         using var r = cmd.ExecuteReader();
@@ -165,9 +191,11 @@ public sealed class ReportRepository
                 TotalUnits = r.GetInt32(6),
                 SubtotalMinor = r.GetInt64(7),
                 DiscountMinor = r.GetInt64(8),
-                NetTotalMinor = r.GetInt64(9),
-                EstimatedCostMinor = r.GetInt64(10),
-                Status = r.GetString(11)
+                DiscountReason = r.IsDBNull(9) ? null : r.GetString(9),
+                NetTotalMinor = r.GetInt64(10),
+                PaidAmountMinor = r.GetInt64(11),
+                EstimatedCostMinor = r.GetInt64(12),
+                Status = r.GetString(13)
             };
             report.Rows.Add(row);
 
@@ -177,10 +205,80 @@ public sealed class ReportRepository
                 report.TotalUnitsSold += row.TotalUnits;
                 report.TotalSalesMinor += row.NetTotalMinor;
                 report.TotalDiscountsMinor += row.DiscountMinor;
+                report.TotalCollectedMinor += row.PaidAmountMinor;
                 report.TotalCostMinor += row.EstimatedCostMinor;
             }
         }
 
+        return report;
+    }
+
+    public EmployeeSalesReportSummary GetEmployeeSalesReport(
+        DateTime localFromDate,
+        DateTime localToDate,
+        string? cashierUserId = null)
+    {
+        var (fromIso, toIso) = ToUtcRange(localFromDate, localToDate);
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        var cashierFilter = string.IsNullOrWhiteSpace(cashierUserId) ? "" : "AND s.CashierUserId = @CashierUserId";
+        cmd.CommandText = $"""
+            SELECT
+                s.CashierUserId,
+                COALESCE(u.FullName, 'موظف غير معروف') AS CashierName,
+                COUNT(*) AS InvoiceCount,
+                SUM(CASE WHEN s.DiscountMinor > 0 THEN 1 ELSE 0 END) AS DiscountedCount,
+                COALESCE(SUM(s.SubtotalMinor), 0) AS SubtotalMinor,
+                COALESCE(SUM(s.DiscountMinor), 0) AS DiscountsMinor,
+                COALESCE(SUM(s.NetTotalMinor), 0) AS NetSalesMinor,
+                COALESCE(SUM(s.PaidAmountMinor), 0) AS CollectedMinor,
+                COALESCE(SUM(CASE
+                    WHEN s.NetTotalMinor > s.PaidAmountMinor THEN s.NetTotalMinor - s.PaidAmountMinor
+                    ELSE 0 END), 0) AS RemainingMinor,
+                COALESCE(SUM((
+                    SELECT COALESCE(SUM(si.Quantity * si.UnitCostMinor), 0)
+                    FROM SaleItems si
+                    WHERE si.SaleId = s.Id
+                )), 0) AS EstCostMinor
+            FROM Sales s
+            LEFT JOIN Users u ON u.Id = s.CashierUserId
+            WHERE s.Status = 'Completed'
+              AND s.SaleDateUtc >= @From AND s.SaleDateUtc < @To
+              {cashierFilter}
+            GROUP BY s.CashierUserId, u.FullName
+            ORDER BY NetSalesMinor DESC, CashierName ASC;
+            """;
+        cmd.Parameters.AddWithValue("@From", fromIso);
+        cmd.Parameters.AddWithValue("@To", toIso);
+        if (!string.IsNullOrWhiteSpace(cashierUserId))
+            cmd.Parameters.AddWithValue("@CashierUserId", cashierUserId);
+
+        var report = new EmployeeSalesReportSummary();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            var row = new EmployeeSalesReportRow
+            {
+                CashierUserId = r.GetString(0),
+                CashierName = r.GetString(1),
+                InvoiceCount = r.GetInt32(2),
+                DiscountedInvoiceCount = r.GetInt32(3),
+                SubtotalMinor = r.GetInt64(4),
+                DiscountsMinor = r.GetInt64(5),
+                NetSalesMinor = r.GetInt64(6),
+                CollectedMinor = r.GetInt64(7),
+                RemainingMinor = r.GetInt64(8),
+                EstimatedCostMinor = r.GetInt64(9)
+            };
+            report.Rows.Add(row);
+            report.InvoiceCount += row.InvoiceCount;
+            report.TotalNetSalesMinor += row.NetSalesMinor;
+            report.TotalDiscountsMinor += row.DiscountsMinor;
+            report.TotalCollectedMinor += row.CollectedMinor;
+            report.TotalRemainingMinor += row.RemainingMinor;
+        }
+
+        report.EmployeeCount = report.Rows.Count;
         return report;
     }
 
@@ -198,6 +296,8 @@ public sealed class ReportRepository
                 COALESCE(p.SupplierInvoiceRef, '-'),
                 u.FullName,
                 COALESCE((SELECT SUM(pi.Quantity) FROM PurchaseItems pi WHERE pi.PurchaseId = p.Id), 0) AS TotalUnits,
+                COALESCE(p.DiscountMinor, 0) AS DiscountMinor,
+                p.TotalCostMinor + COALESCE(p.DiscountMinor, 0) AS SubtotalMinor,
                 p.TotalCostMinor
             FROM Purchases p
             LEFT JOIN Suppliers s ON s.Id = p.SupplierId
@@ -221,12 +321,15 @@ public sealed class ReportRepository
                 SupplierInvoiceRef = r.GetString(4),
                 RecordedByName = r.GetString(5),
                 TotalUnits = r.GetInt32(6),
-                TotalCostMinor = r.GetInt64(7)
+                DiscountMinor = r.GetInt64(7),
+                SubtotalMinor = r.GetInt64(8),
+                TotalCostMinor = r.GetInt64(9)
             };
             report.Rows.Add(row);
             report.InvoiceCount++;
             report.TotalUnitsPurchased += row.TotalUnits;
             report.TotalPurchasesMinor += row.TotalCostMinor;
+            report.TotalDiscountsMinor += row.DiscountMinor;
         }
 
         return report;
@@ -241,8 +344,11 @@ public sealed class ReportRepository
         var summary = new FinancialPeriodSummary
         {
             TotalSalesMinor = sales.TotalSalesMinor,
+            TotalSalesDiscountsMinor = sales.TotalDiscountsMinor,
+            DiscountedSalesCount = sales.Rows.Count(r => r.DiscountMinor > 0),
             SalesInvoiceCount = sales.InvoiceCount,
             TotalPurchasesMinor = purchases.TotalPurchasesMinor,
+            TotalPurchaseDiscountsMinor = purchases.TotalDiscountsMinor,
             PurchaseInvoiceCount = purchases.InvoiceCount,
             CostOfGoodsSoldMinor = sales.TotalCostMinor
         };
@@ -258,6 +364,7 @@ public sealed class ReportRepository
                 dailyMap[key] = pt;
             }
             pt.SalesMinor += s.NetTotalMinor;
+            pt.SalesDiscountsMinor += s.DiscountMinor;
             pt.ProfitMinor += s.EstimatedProfitMinor;
             pt.SalesCount++;
         }

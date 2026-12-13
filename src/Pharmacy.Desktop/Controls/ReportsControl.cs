@@ -1,5 +1,6 @@
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
+using Pharmacy.Core.Entities;
 using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
@@ -10,9 +11,13 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
 {
     private readonly AppServices _services;
 
-    private readonly KryptonDateTimePicker _dtFrom;
-    private readonly KryptonDateTimePicker _dtTo;
+    private readonly KryptonDateTimePicker _dtFromDate;
+    private readonly KryptonDateTimePicker _tmFromTime;
+    private readonly KryptonDateTimePicker _dtToDate;
+    private readonly KryptonDateTimePicker _tmToTime;
     private readonly KryptonComboBox _cmbReportType;
+    private readonly KryptonComboBox _cmbEmployee;
+    private readonly Panel _employeeHost;
 
     private readonly Label _lblKpi1Val;
     private readonly Label _lblKpi1Sub;
@@ -25,6 +30,10 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
 
     private readonly KryptonDataGridView _gridMain;
     private readonly Label _lblTableTitle;
+    private readonly Panel _scrollBody;
+    private readonly Panel _filterCard;
+    private readonly TableLayoutPanel _kpiRow;
+    private readonly Panel _tableCard;
     private string _currentSummaryLine = "";
 
     public ReportsControl(AppServices services)
@@ -33,243 +42,832 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
 
         Dock = DockStyle.Fill;
         BackColor = AppTheme.CanvasBg;
-        RightToLeft = RightToLeft.Yes;
+        RightToLeft = RightToLeft.No;
         Padding = new Padding(16);
+        // Dock.Fill children eat AutoScroll — stack with Dock.Top inside a body instead.
+        AutoScroll = true;
 
-        // Pre-instantiate grid so button event handlers never see an uninitialized reference
         _gridMain = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_gridMain);
-
-        // 1. Filter Bar Card
-        var filterCard = AppTheme.CreateCardPanel(new Padding(14, 10, 14, 10));
-        filterCard.Dock = DockStyle.Top;
-        var inputH = AppTheme.InputHeight();
-        var row1 = new FlowLayoutPanel
+        // Fill squeezes many columns → ellipsis; fixed widths + horizontal scroll instead.
+        _gridMain.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+        _gridMain.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
+        _gridMain.ScrollBars = ScrollBars.Both;
+        _gridMain.ShowCellToolTips = true;
+        _gridMain.DefaultCellStyle.WrapMode = DataGridViewTriState.False;
+        _gridMain.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
+        _gridMain.MouseEnter += (_, _) =>
         {
-            Dock = DockStyle.Top,
-            Height = inputH * 2 + 18,
-            FlowDirection = FlowDirection.RightToLeft,
-            BackColor = Color.White,
-            WrapContents = true
+            if (!_gridMain.Focused && _gridMain.CanFocus)
+                _gridMain.Focus();
         };
-        filterCard.Height = row1.Height + 68;
+        ApplyGridRtlAlignment();
+
+        const int actionBtnH = 42;
+        const int actionGap = 10;
+        var inputH = AppTheme.InputHeight();
+        var captionH = AppTheme.CaptionHeight(10.5f);
+
+        // —— Filter card ——
+        _filterCard = AppTheme.CreateCardPanel(new Padding(16, 14, 16, 14));
+        var filterCard = _filterCard;
+        filterCard.Dock = DockStyle.Top;
+        filterCard.RightToLeft = RightToLeft.No;
+
+        var filterTitle = MakeRtlLabel(
+            "\u200Fإعداد التقرير",
+            AppTheme.FontBold(12f),
+            AppTheme.TextPrimary,
+            ContentAlignment.MiddleRight,
+            AppTheme.CaptionHeight(12f));
+
+        // Row 1: report type (full width stack)
+        var typeCaption = MakeRtlLabel(
+            "\u200Fنوع التقرير",
+            AppTheme.FontBold(10.5f),
+            AppTheme.TextMuted,
+            ContentAlignment.MiddleRight,
+            captionH);
 
         _cmbReportType = new KryptonComboBox
         {
-            Width = 360,
+            Dock = DockStyle.Top,
             DropDownStyle = ComboBoxStyle.DropDownList,
-            Margin = new Padding(8, 6, 0, 0)
+            Margin = Padding.Empty
         };
         _cmbReportType.Items.AddRange([
             "ملخص المبيعات والمشتريات والأرباح",
             "تقرير المبيعات التفصيلي",
+            "تقرير الخصومات",
+            "تقرير الموظفين (مبيعات وخصومات ومقبوضات)",
             "تقرير المشتريات التفصيلي",
             "أكثر الأدوية مبيعاً خلال الفترة",
             "تقرير النواقص وتنبيهات الصلاحية"
         ]);
         AppTheme.StyleCombo(_cmbReportType);
+        StyleArabicCombo(_cmbReportType);
         _cmbReportType.SelectedIndex = 0;
-        _cmbReportType.SelectedIndexChanged += (_, _) => RunReport();
-
-        _dtFrom = new KryptonDateTimePicker
+        _cmbReportType.SelectedIndexChanged += (_, _) =>
         {
-            Width = 188,
-            Format = DateTimePickerFormat.Short,
-            Value = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1),
-            Margin = new Padding(8, 6, 0, 0)
+            SyncEmployeeFilterVisibility();
+            RunReport();
         };
-        AppTheme.StyleDate(_dtFrom);
+        _cmbReportType.Height = inputH;
 
-        _dtTo = new KryptonDateTimePicker
+        var typeHost = new Panel
         {
-            Width = 188,
-            Format = DateTimePickerFormat.Short,
-            Value = DateTime.Today,
-            Margin = new Padding(8, 6, 0, 0)
+            Dock = DockStyle.Top,
+            Height = captionH + inputH + 8,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No
         };
-        AppTheme.StyleDate(_dtTo);
+        typeHost.Controls.Add(_cmbReportType);
+        typeHost.Controls.Add(typeCaption);
 
-        var btnRun = new KryptonButton { Text = "عرض التقرير", Size = new Size(120, 34), Margin = new Padding(10, 4, 0, 0) };
-        AppTheme.StylePrimaryButton(btnRun, 9.5f);
-        btnRun.Click += (_, _) => RunReport();
+        // Employee filter (sales / discounts / employee report)
+        var employeeCaption = MakeRtlLabel(
+            "\u200Fالموظف",
+            AppTheme.FontBold(10.5f),
+            AppTheme.TextMuted,
+            ContentAlignment.MiddleRight,
+            captionH);
 
-        var btnPrint = new KryptonButton { Text = "طباعة التقرير", Size = new Size(115, 34), Margin = new Padding(6, 4, 0, 0) };
-        AppTheme.StyleSecondaryButton(btnPrint, 9.5f);
+        _cmbEmployee = new KryptonComboBox
+        {
+            Dock = DockStyle.Top,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Margin = Padding.Empty,
+            Height = inputH
+        };
+        AppTheme.StyleCombo(_cmbEmployee);
+        StyleArabicCombo(_cmbEmployee);
+        LoadEmployeeFilterItems();
+        _cmbEmployee.SelectedIndexChanged += (_, _) => RunReport();
+
+        _employeeHost = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = captionH + inputH + 8,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No,
+            Visible = false
+        };
+        _employeeHost.Controls.Add(_cmbEmployee);
+        _employeeHost.Controls.Add(employeeCaption);
+
+        // Row 2: period — two identical RTL rows (من / إلى), fixed widths
+        var rangeCaption = MakeRtlLabel(
+            "\u200Fالتاريخ والوقت",
+            AppTheme.FontBold(10.5f),
+            AppTheme.TextMuted,
+            ContentAlignment.MiddleRight,
+            captionH);
+
+        var monthStart = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
+        var dayEndTime = new DateTime(DateTime.Today.Year, DateTime.Today.Month, DateTime.Today.Day, 23, 59, 0);
+
+        // Wider so yyyy/MM/dd and HH:mm clear the drop/spin chrome without clipping.
+        const int dateW = 188;
+        const int timeW = 124;
+        const int labelW = 78;
+        const int periodGap = 8;
+        var pickerH = AppTheme.InputHeight();
+        EnsureWesternDigitCulture();
+
+        _dtFromDate = CreateReportDatePicker(monthStart, dateW, pickerH);
+        _tmFromTime = CreateReportTimePicker(monthStart, timeW, pickerH);
+        _dtToDate = CreateReportDatePicker(DateTime.Today, dateW, pickerH);
+        _tmToTime = CreateReportTimePicker(dayEndTime, timeW, pickerH);
+
+        // RightToLeft=Yes → column 0 is physical right. Same geometry for both rows.
+        var periodTable = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 4,
+            RowCount = 2,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.Yes,
+            Padding = new Padding(0, 2, 0, 2),
+            Margin = Padding.Empty
+        };
+        periodTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, labelW));
+        periodTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, dateW + periodGap));
+        periodTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, labelW));
+        periodTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, timeW + periodGap));
+        periodTable.RowStyles.Add(new RowStyle(SizeType.Absolute, pickerH + 10));
+        periodTable.RowStyles.Add(new RowStyle(SizeType.Absolute, pickerH + 10));
+
+        void AddPeriodCell(Control control, int col, int row, int cellW)
+        {
+            control.Dock = DockStyle.None;
+            control.Margin = new Padding(0, 4, periodGap, 4);
+            control.Anchor = AnchorStyles.Right | AnchorStyles.Top;
+            if (control is Label lbl)
+            {
+                lbl.Width = cellW;
+                lbl.Height = pickerH;
+                lbl.Margin = new Padding(0, 4, 4, 4);
+            }
+            periodTable.Controls.Add(control, col, row);
+        }
+
+        AddPeriodCell(MakePeriodLabel("من تاريخ", labelW, pickerH), 0, 0, labelW);
+        AddPeriodCell(_dtFromDate, 1, 0, dateW);
+        AddPeriodCell(MakePeriodLabel("ساعة", labelW, pickerH), 2, 0, labelW);
+        AddPeriodCell(_tmFromTime, 3, 0, timeW);
+
+        AddPeriodCell(MakePeriodLabel("إلى تاريخ", labelW, pickerH), 0, 1, labelW);
+        AddPeriodCell(_dtToDate, 1, 1, dateW);
+        AddPeriodCell(MakePeriodLabel("ساعة", labelW, pickerH), 2, 1, labelW);
+        AddPeriodCell(_tmToTime, 3, 1, timeW);
+
+        var periodRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = (pickerH + 10) * 2 + 8,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.Yes,
+            Padding = Padding.Empty
+        };
+        periodTable.Dock = DockStyle.Right;
+        periodRow.Controls.Add(periodTable);
+
+        // Row 3: actions
+        var actionsCaption = MakeRtlLabel(
+            "\u200Fالإجراءات",
+            AppTheme.FontBold(10.5f),
+            AppTheme.TextMuted,
+            ContentAlignment.MiddleRight,
+            captionH);
+
+        var btnExport = new KryptonButton { Text = "تصدير جدول", Margin = new Padding(actionGap, 0, 0, 0) };
+        AppTheme.StyleSecondaryButton(btnExport, 10f);
+        FitActionButton(btnExport, actionBtnH);
+        btnExport.Click += (_, _) => ReportExportHelper.ExportGridToCsv(_gridMain, "pharmacy_report", FindForm());
+
+        var btnPrint = new KryptonButton { Text = "طباعة التقرير", Margin = new Padding(actionGap, 0, 0, 0) };
+        AppTheme.StyleSecondaryButton(btnPrint, 10f);
+        FitActionButton(btnPrint, actionBtnH);
         btnPrint.Click += (_, _) =>
         {
             var title = _cmbReportType.SelectedItem?.ToString() ?? "تقرير الصيدلية";
-            var sub = $"الفترة من {_dtFrom.Value:yyyy/MM/dd} إلى {_dtTo.Value:yyyy/MM/dd} - {_services.CurrentSettings.PharmacyName}";
+            var (fromPrint, toPrint) = GetSelectedRange();
+            var sub = $"الفترة من {FormatRange(fromPrint)} إلى {FormatRange(toPrint)} - {_services.CurrentSettings.PharmacyName}";
             ReportExportHelper.PrintGridPreview(_gridMain, title, sub, _currentSummaryLine, FindForm());
         };
 
-        var btnExport = new KryptonButton { Text = "تصدير جدول", Size = new Size(140, 34), Margin = new Padding(6, 4, 0, 0) };
-        AppTheme.StyleSuccessButton(btnExport, 9.5f);
-        btnExport.Click += (_, _) => ReportExportHelper.ExportGridToCsv(_gridMain, "pharmacy_report", FindForm());
+        var btnRun = new KryptonButton { Text = "عرض التقرير", Margin = new Padding(actionGap, 0, 0, 0) };
+        AppTheme.StylePrimaryButton(btnRun, 10f);
+        FitActionButton(btnRun, actionBtnH);
+        btnRun.Click += (_, _) => RunReport();
 
-        row1.Controls.Add(MakeInlineLabel("نوع التقرير:"));
-        row1.Controls.Add(_cmbReportType);
-        row1.Controls.Add(MakeInlineLabel("من:"));
-        row1.Controls.Add(_dtFrom);
-        row1.Controls.Add(MakeInlineLabel("إلى:"));
-        row1.Controls.Add(_dtTo);
-        row1.Controls.Add(btnRun);
-        row1.Controls.Add(btnPrint);
-        row1.Controls.Add(btnExport);
-
-        // Quick date range presets row
-        var row2 = new FlowLayoutPanel
+        var actionsFlow = new FlowLayoutPanel
         {
-            Dock = DockStyle.Bottom,
-            Height = 40,
-            FlowDirection = FlowDirection.RightToLeft,
+            Dock = DockStyle.None,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
             BackColor = Color.White,
-            WrapContents = false
+            RightToLeft = RightToLeft.No
         };
+        actionsFlow.Controls.Add(btnExport);
+        actionsFlow.Controls.Add(btnPrint);
+        actionsFlow.Controls.Add(btnRun);
 
-        row2.Controls.Add(MakeInlineLabel("فترات سريعة:"));
-        row2.Controls.Add(MakePresetButton("اليوم", () => SetRange(DateTime.Today, DateTime.Today)));
-        row2.Controls.Add(MakePresetButton("آخر 7 أيام", () => SetRange(DateTime.Today.AddDays(-6), DateTime.Today)));
-        row2.Controls.Add(MakePresetButton("هذا الشهر", () => SetRange(new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1), DateTime.Today)));
-        row2.Controls.Add(MakePresetButton("الشهر الماضي", () =>
-        {
-            var firstPrev = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1).AddMonths(-1);
-            SetRange(firstPrev, firstPrev.AddMonths(1).AddDays(-1));
-        }));
-        row2.Controls.Add(MakePresetButton("هذا العام", () => SetRange(new DateTime(DateTime.Today.Year, 1, 1), DateTime.Today)));
-
-        filterCard.Controls.Add(row2);
-        filterCard.Controls.Add(row1);
-
-        // 2. KPI Summary Row
-        var kpiRow = new TableLayoutPanel
+        var actionsRow = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 150,
+            Height = actionBtnH + 8,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No,
+            AutoScroll = true
+        };
+        actionsRow.Controls.Add(actionsFlow);
+        actionsRow.Resize += (_, _) => AlignFlowRight(actionsRow, actionsFlow);
+
+        // Row 3: quick presets
+        var presetsCaption = MakeRtlLabel(
+            "\u200Fفترات سريعة",
+            AppTheme.FontBold(10.5f),
+            AppTheme.TextMuted,
+            ContentAlignment.MiddleRight,
+            captionH);
+
+        var presetsFlow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Right,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No
+        };
+
+        var presetBtns = new[]
+        {
+            MakePresetButton("اليوم", () => SetDayRange(DateTime.Today, DateTime.Today), actionBtnH - 4),
+            MakePresetButton("آخر 7 أيام", () => SetDayRange(DateTime.Today.AddDays(-6), DateTime.Today), actionBtnH - 4),
+            MakePresetButton("هذا الشهر", () => SetDayRange(new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1), DateTime.Today), actionBtnH - 4),
+            MakePresetButton("الشهر الماضي", () =>
+            {
+                var firstPrev = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1).AddMonths(-1);
+                SetDayRange(firstPrev, firstPrev.AddMonths(1).AddDays(-1));
+            }, actionBtnH - 4),
+            MakePresetButton("هذا العام", () => SetDayRange(new DateTime(DateTime.Today.Year, 1, 1), DateTime.Today), actionBtnH - 4)
+        };
+        // Add left-to-right so last (هذا العام) is left; first (اليوم) is rightmost after reverse add:
+        for (var i = presetBtns.Length - 1; i >= 0; i--)
+            presetsFlow.Controls.Add(presetBtns[i]);
+
+        var presetsRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = actionBtnH + 4,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No,
+            AutoScroll = true
+        };
+        presetsFlow.Dock = DockStyle.None;
+        presetsRow.Controls.Add(presetsFlow);
+        presetsRow.Resize += (_, _) => AlignFlowRight(presetsRow, presetsFlow);
+
+        // Dock.Top stack: last added = top
+        filterCard.Controls.Add(presetsRow);
+        filterCard.Controls.Add(presetsCaption);
+        filterCard.Controls.Add(actionsRow);
+        filterCard.Controls.Add(actionsCaption);
+        filterCard.Controls.Add(periodRow);
+        filterCard.Controls.Add(rangeCaption);
+        filterCard.Controls.Add(_employeeHost);
+        filterCard.Controls.Add(typeHost);
+        filterCard.Controls.Add(filterTitle);
+        RelayoutFilterCard();
+        SyncEmployeeFilterVisibility();
+
+        // —— KPI row ——
+        _kpiRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
             ColumnCount = 4,
             RowCount = 1,
             BackColor = AppTheme.CanvasBg,
-            Padding = new Padding(0, 10, 0, 10)
+            Padding = new Padding(0, 12, 0, 12),
+            RightToLeft = RightToLeft.Yes
         };
-        for (var i = 0; i < 4; i++) kpiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+        var kpiRow = _kpiRow;
+        for (var i = 0; i < 4; i++)
+            kpiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
 
         var (c1, v1, s1) = AppTheme.CreateKpiCard("إجمالي المبيعات في الفترة", "0.00", "0 فاتورة", AppTheme.Primary);
-        var (c2, v2, s2) = AppTheme.CreateKpiCard("إجمالي المشتريات في الفترة", "0.00", "0 فاتورة", AppTheme.Info);
+        var (c2, v2, s2) = AppTheme.CreateKpiCard("إجمالي خصومات المبيعات", "0.00", "لا توجد خصومات", AppTheme.Warning);
         var (c3, v3, s3) = AppTheme.CreateKpiCard("صافي الربح التقديري", "0.00", "المبيعات - تكلفة البضاعة", AppTheme.Success);
-        var (c4, v4, s4) = AppTheme.CreateKpiCard("صافي التدفق النقدي", "0.00", "المبيعات - المشتريات", AppTheme.Warning);
+        var (c4, v4, s4) = AppTheme.CreateKpiCard("إجمالي المشتريات في الفترة", "0.00", "0 فاتورة شراء", AppTheme.Info);
 
         _lblKpi1Val = v1; _lblKpi1Sub = s1;
         _lblKpi2Val = v2; _lblKpi2Sub = s2;
         _lblKpi3Val = v3; _lblKpi3Sub = s3;
         _lblKpi4Val = v4; _lblKpi4Sub = s4;
+        PolishKpiLabels(c1, c2, c3, c4);
 
-        kpiRow.Height = c1.Height + 20;
-        c1.Dock = DockStyle.Fill; c1.Margin = new Padding(6, 0, 0, 0);
-        c2.Dock = DockStyle.Fill; c2.Margin = new Padding(6, 0, 6, 0);
-        c3.Dock = DockStyle.Fill; c3.Margin = new Padding(6, 0, 6, 0);
-        c4.Dock = DockStyle.Fill; c4.Margin = new Padding(0, 0, 6, 0);
+        kpiRow.Height = c1.Height + kpiRow.Padding.Vertical;
+        c1.Dock = DockStyle.Fill; c1.Margin = new Padding(0, 0, 8, 0);
+        c2.Dock = DockStyle.Fill; c2.Margin = new Padding(4, 0, 4, 0);
+        c3.Dock = DockStyle.Fill; c3.Margin = new Padding(4, 0, 4, 0);
+        c4.Dock = DockStyle.Fill; c4.Margin = new Padding(8, 0, 0, 0);
 
+        // With RightToLeft=Yes on table: col 0 is physical right.
         kpiRow.Controls.Add(c1, 0, 0);
         kpiRow.Controls.Add(c2, 1, 0);
         kpiRow.Controls.Add(c3, 2, 0);
         kpiRow.Controls.Add(c4, 3, 0);
 
-        // 3. Report Grid Card
-        var tableCard = AppTheme.CreateCardPanel(new Padding(14));
-        tableCard.Dock = DockStyle.Fill;
+        // —— Grid card ——
+        _tableCard = AppTheme.CreateCardPanel(new Padding(14, 12, 14, 14));
+        var tableCard = _tableCard;
+        tableCard.Dock = DockStyle.Top;
+        tableCard.Height = 420;
+        tableCard.RightToLeft = RightToLeft.No;
+        tableCard.MinimumSize = new Size(0, 280);
 
-        _lblTableTitle = new Label
-        {
-            Text = "تفاصيل التقرير",
-            Font = AppTheme.FontBold(12f),
-            ForeColor = AppTheme.TextPrimary,
-            Dock = DockStyle.Top,
-            Height = AppTheme.CaptionHeight(12f),
-            RightToLeft = RightToLeft.No,
-            TextAlign = ContentAlignment.MiddleRight
-        };
+        _lblTableTitle = MakeRtlLabel(
+            "\u200Fتفاصيل التقرير",
+            AppTheme.FontBold(12f),
+            AppTheme.TextPrimary,
+            ContentAlignment.MiddleRight,
+            AppTheme.CaptionHeight(12f));
+        _lblTableTitle.Padding = new Padding(4, 0, 4, 8);
 
         tableCard.Controls.Add(_gridMain);
         tableCard.Controls.Add(_lblTableTitle);
 
-        Controls.Add(tableCard);
-        Controls.Add(kpiRow);
-        Controls.Add(filterCard);
+        _scrollBody = new Panel
+        {
+            Location = Point.Empty,
+            BackColor = AppTheme.CanvasBg,
+            RightToLeft = RightToLeft.No
+        };
+        // Dock.Top stack inside body: last added = top
+        _scrollBody.Controls.Add(tableCard);
+        _scrollBody.Controls.Add(kpiRow);
+        _scrollBody.Controls.Add(filterCard);
+        Controls.Add(_scrollBody);
+
+        Resize += (_, _) => LayoutScrollBody();
+        HandleCreated += (_, _) => LayoutScrollBody();
+        LayoutScrollBody();
     }
 
-    private static Label MakeInlineLabel(string text)
+    private static void AlignFlowRight(Panel host, FlowLayoutPanel flow)
     {
-        var font = AppTheme.FontBold(10.5f);
-        var width = TextRenderer.MeasureText(text, font).Width + 12;
+        flow.PerformLayout();
+        var needed = flow.PreferredSize.Width;
+        var avail = host.ClientSize.Width;
+        flow.Height = Math.Max(flow.PreferredSize.Height, host.ClientSize.Height);
+        if (needed <= avail)
+        {
+            flow.Width = needed;
+            flow.Left = Math.Max(0, avail - needed);
+            host.AutoScrollMinSize = Size.Empty;
+        }
+        else
+        {
+            flow.Width = needed;
+            flow.Left = 0;
+            host.AutoScrollMinSize = new Size(needed, 0);
+        }
+    }
+
+    private void LayoutScrollBody()
+    {
+        if (!IsHandleCreated || _scrollBody is null || _filterCard is null || _kpiRow is null || _tableCard is null)
+            return;
+
+        var pad = Padding;
+        var viewW = Math.Max(320, ClientSize.Width - pad.Horizontal);
+        if (VerticalScroll.Visible)
+            viewW = Math.Max(320, ClientSize.Width - pad.Horizontal - SystemInformation.VerticalScrollBarWidth);
+
+        var chromeH = _filterCard.Height + _kpiRow.Height;
+        var viewH = Math.Max(0, ClientSize.Height - pad.Vertical);
+        // Fill remaining viewport when tall; keep a usable min height so the page can scroll when short.
+        var tableH = Math.Max(280, viewH - chromeH);
+        _tableCard.Height = tableH;
+
+        _scrollBody.Width = viewW;
+        _scrollBody.Height = chromeH + tableH;
+        _scrollBody.Location = Point.Empty;
+        AutoScrollMinSize = new Size(0, _scrollBody.Height);
+    }
+
+    private static void StyleArabicCombo(KryptonComboBox combo)
+    {
+        combo.RightToLeft = RightToLeft.No;
+        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
+        combo.StateCommon.ComboBox.Content.Padding = new Padding(12, 6, 36, 6);
+        combo.StateNormal.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
+        combo.StateActive.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
+        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Far;
+    }
+
+    private void ApplyGridRtlAlignment()
+    {
+        _gridMain.RightToLeft = RightToLeft.Yes;
+        _gridMain.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        _gridMain.RowsDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        _gridMain.AlternatingRowsDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        _gridMain.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        _gridMain.StateCommon.DataCell.Content.TextH = PaletteRelativeAlign.Near;
+        _gridMain.StateCommon.HeaderColumn.Content.TextH = PaletteRelativeAlign.Near;
+        _gridMain.CellFormatting += (_, e) =>
+        {
+            if (e.RowIndex >= 0)
+                e.CellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        };
+    }
+
+    private static void PolishKpiLabels(params Panel[] cards)
+    {
+        foreach (var card in cards)
+        {
+            foreach (Control c in card.Controls)
+            {
+                if (c is not Label lbl)
+                    continue;
+                lbl.RightToLeft = RightToLeft.No;
+                lbl.TextAlign = ContentAlignment.MiddleRight;
+                lbl.AutoEllipsis = false;
+                if (!lbl.Text.StartsWith('\u200F'))
+                    lbl.Text = "\u200F" + lbl.Text;
+            }
+        }
+    }
+
+    private static Label MakeRtlLabel(
+        string text,
+        Font font,
+        Color color,
+        ContentAlignment align,
+        int height) => new()
+    {
+        Text = text,
+        Font = font,
+        ForeColor = color,
+        Dock = DockStyle.Top,
+        Height = Math.Max(height, font.Height + 8),
+        AutoSize = false,
+        AutoEllipsis = false,
+        RightToLeft = RightToLeft.No,
+        TextAlign = align,
+        BackColor = Color.White,
+        Padding = new Padding(2, 0, 2, 0)
+    };
+
+    private static Label MakeChipLabel(string text)
+    {
+        var font = AppTheme.FontBold(10f);
         return new Label
         {
-            Text = text,
+            Text = "\u200F" + text,
+            Font = font,
+            ForeColor = AppTheme.TextMuted,
+            AutoSize = false,
+            Width = TextRenderer.MeasureText(text, font).Width + 16,
+            Height = AppTheme.InputHeight(),
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.No,
+            Margin = new Padding(8, 0, 0, 0),
+            BackColor = Color.White
+        };
+    }
+
+    private static Label MakePeriodLabel(string text, int width, int height)
+    {
+        var font = AppTheme.FontBold(10f);
+        return new Label
+        {
+            Text = "\u200F" + text,
             Font = font,
             ForeColor = AppTheme.TextMuted,
             AutoSize = false,
             Width = width,
-            Height = AppTheme.InputHeight(),
+            Height = height,
             TextAlign = ContentAlignment.MiddleRight,
             RightToLeft = RightToLeft.No,
-            Margin = new Padding(4, 4, 4, 0)
+            Margin = Padding.Empty,
+            BackColor = Color.White
         };
     }
 
-    private KryptonButton MakePresetButton(string text, Action onClick)
+    private KryptonButton MakePresetButton(string text, Action onClick, int height)
     {
-        var btn = new KryptonButton { Text = text, Size = new Size(105, 36), Margin = new Padding(6, 2, 0, 0) };
-        AppTheme.StyleSecondaryButton(btn, 9f);
+        var btn = new KryptonButton
+        {
+            Text = text,
+            Margin = new Padding(8, 0, 0, 0)
+        };
+        AppTheme.StyleSecondaryButton(btn, 9.5f);
+        FitActionButton(btn, height, minWidth: 100);
         btn.Click += (_, _) => onClick();
         return btn;
     }
 
-    private void SetRange(DateTime from, DateTime to)
+    private static void FitActionButton(KryptonButton btn, int height, int minWidth = 120)
     {
-        _dtFrom.Value = from;
-        _dtTo.Value = to;
+        var font = btn.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10.5f);
+        var textW = TextRenderer.MeasureText(
+            btn.Text,
+            font,
+            new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+        var pad = new Padding(16, 6, 16, 6);
+        var width = Math.Max(minWidth, textW + pad.Horizontal + 12);
+        btn.MinimumSize = new Size(width, height);
+        btn.Size = new Size(width, height);
+
+        foreach (var content in new[]
+                 {
+                     btn.StateCommon.Content,
+                     btn.StateNormal.Content,
+                     btn.StateTracking.Content,
+                     btn.StatePressed.Content,
+                     btn.StateDisabled.Content,
+                     btn.OverrideDefault.Content,
+                     btn.OverrideFocus.Content
+                 })
+        {
+            content.Padding = pad;
+            content.ShortText.Trim = PaletteTextTrim.Character;
+            content.ShortText.TextH = PaletteRelativeAlign.Center;
+            content.ShortText.TextV = PaletteRelativeAlign.Center;
+        }
+    }
+
+    private void SetDayRange(DateTime fromDay, DateTime toDay)
+    {
+        // من 00:00 إلى 23:59 لليوم المحدد
+        _dtFromDate.Value = fromDay.Date;
+        _tmFromTime.Value = fromDay.Date; // 00:00
+        _dtToDate.Value = toDay.Date;
+        _tmToTime.Value = toDay.Date.AddHours(23).AddMinutes(59);
         RunReport();
+    }
+
+    private (DateTime From, DateTime To) GetSelectedRange()
+    {
+        var from = _dtFromDate.Value.Date + _tmFromTime.Value.TimeOfDay;
+        var to = _dtToDate.Value.Date + _tmToTime.Value.TimeOfDay;
+        // قص الثواني لتسهيل التعامل (الدقة بالدقيقة)
+        from = new DateTime(from.Year, from.Month, from.Day, from.Hour, from.Minute, 0);
+        to = new DateTime(to.Year, to.Month, to.Day, to.Hour, to.Minute, 0);
+        if (to < from)
+        {
+            (from, to) = (to, from);
+            ApplyRangeToPickers(from, to);
+        }
+        return (from, to);
+    }
+
+    private void ApplyRangeToPickers(DateTime from, DateTime to)
+    {
+        _dtFromDate.Value = from.Date;
+        _tmFromTime.Value = from;
+        _dtToDate.Value = to.Date;
+        _tmToTime.Value = to;
+    }
+
+    private static string FormatRange(DateTime value) =>
+        value.ToString("yyyy/MM/dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+
+    private void LoadEmployeeFilterItems()
+    {
+        _cmbEmployee.Items.Clear();
+        _cmbEmployee.Items.Add(new EmployeeComboItem(string.Empty, "جميع الموظفين"));
+        foreach (var user in _services.Users.GetAll(includeInactive: true)
+                     .OrderBy(u => u.FullName, StringComparer.OrdinalIgnoreCase))
+        {
+            var status = user.IsActive ? "" : " (موقوف)";
+            _cmbEmployee.Items.Add(new EmployeeComboItem(user.Id, user.FullName + status));
+        }
+
+        _cmbEmployee.SelectedIndex = 0;
+    }
+
+    private void SyncEmployeeFilterVisibility()
+    {
+        // Visible for sales detail, discounts, and employee summary.
+        var show = _cmbReportType.SelectedIndex is 1 or 2 or 3;
+        if (_employeeHost.Visible == show)
+            return;
+        _employeeHost.Visible = show;
+        RelayoutFilterCard();
+    }
+
+    private void RelayoutFilterCard()
+    {
+        if (_filterCard is null)
+            return;
+
+        var contentH = 0;
+        foreach (Control c in _filterCard.Controls)
+        {
+            if (c.Visible)
+                contentH += c.Height;
+        }
+
+        _filterCard.Height = contentH + _filterCard.Padding.Vertical + 12;
+        LayoutScrollBody();
+    }
+
+    private string? GetSelectedCashierUserId()
+    {
+        if (_cmbEmployee.SelectedItem is EmployeeComboItem item && !string.IsNullOrWhiteSpace(item.Id))
+            return item.Id;
+        return null;
+    }
+
+    private string EmployeeTitleSuffix()
+    {
+        if (_cmbEmployee.SelectedItem is EmployeeComboItem item && !string.IsNullOrWhiteSpace(item.Id))
+            return $" | الموظف: {item.DisplayName}";
+        return "";
+    }
+
+    private static string DescribePaymentMethod(string method) => method switch
+    {
+        "Card" => "بطاقة",
+        "BankTransfer" => "تحويل بنكي",
+        "Other" => "أخرى",
+        _ => "نقدي"
+    };
+
+    private sealed class EmployeeComboItem(string id, string displayName)
+    {
+        public string Id { get; } = id;
+        public string DisplayName { get; } = displayName;
+        public override string ToString() => DisplayName;
+    }
+
+    private static KryptonDateTimePicker CreateReportDatePicker(DateTime value, int width, int height)
+    {
+        var picker = new KryptonDateTimePicker
+        {
+            Format = DateTimePickerFormat.Custom,
+            CustomFormat = "yyyy/MM/dd",
+            Value = value.Date,
+            ShowUpDown = false,
+            Width = width,
+            Height = height
+        };
+        StyleReportPeriodPicker(picker, "yyyy/MM/dd", width, height, showUpDown: false);
+        WireLatinDisplayWhileIdle(picker, "yyyy/MM/dd");
+        return picker;
+    }
+
+    private static KryptonDateTimePicker CreateReportTimePicker(DateTime value, int width, int height)
+    {
+        var picker = new KryptonDateTimePicker
+        {
+            Format = DateTimePickerFormat.Custom,
+            CustomFormat = "HH:mm",
+            Value = value,
+            ShowUpDown = true,
+            Width = width,
+            Height = height
+        };
+        StyleReportPeriodPicker(picker, "HH:mm", width, height, showUpDown: true);
+        WireLatinDisplayWhileIdle(picker, "HH:mm");
+        return picker;
+    }
+
+    /// <summary>
+    /// Shared chrome: LTR field, centered value, padding clears drop/spin button.
+    /// </summary>
+    private static void StyleReportPeriodPicker(
+        KryptonDateTimePicker picker,
+        string customFormat,
+        int width,
+        int height,
+        bool showUpDown)
+    {
+        AppTheme.StyleDate(picker);
+        picker.RightToLeft = RightToLeft.No;
+        picker.Format = DateTimePickerFormat.Custom;
+        picker.CustomFormat = customFormat;
+        picker.ShowUpDown = showUpDown;
+        picker.StateCommon.Content.TextH = PaletteRelativeAlign.Center;
+        picker.StateCommon.Content.Padding = showUpDown
+            ? new Padding(10, 6, 30, 6)
+            : new Padding(10, 6, 34, 6);
+        picker.MinimumSize = new Size(width, height);
+        picker.MaximumSize = new Size(0, 0);
+        picker.Size = new Size(width, height);
+    }
+
+    /// <summary>
+    /// While idle: show InvariantCulture quoted text (pure 0-9, no 202٤ mix).
+    /// While focused / calendar open / spinning: restore real pattern so the user can edit.
+    /// </summary>
+    private static void WireLatinDisplayWhileIdle(KryptonDateTimePicker picker, string pattern)
+    {
+        var calendarOpen = false;
+
+        void ShowLatin()
+        {
+            var text = picker.Value.ToString(pattern, System.Globalization.CultureInfo.InvariantCulture);
+            var next = "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'";
+            if (!string.Equals(picker.CustomFormat, next, StringComparison.Ordinal))
+                picker.CustomFormat = next;
+        }
+
+        void ShowEditable()
+        {
+            if (!string.Equals(picker.CustomFormat, pattern, StringComparison.Ordinal))
+                picker.CustomFormat = pattern;
+        }
+
+        ShowLatin();
+        picker.GotFocus += (_, _) => ShowEditable();
+        picker.LostFocus += (_, _) =>
+        {
+            if (!calendarOpen)
+                ShowLatin();
+        };
+        picker.DropDown += (_, _) =>
+        {
+            calendarOpen = true;
+            ShowEditable();
+        };
+        picker.CloseUp += (_, _) =>
+        {
+            calendarOpen = false;
+            ShowLatin();
+        };
+        picker.ValueChanged += (_, _) =>
+        {
+            if (!picker.Focused && !calendarOpen)
+                ShowLatin();
+        };
+    }
+
+    /// <summary>
+    /// Best-effort: reduce native digit substitution for controls that honor CurrentCulture.
+    /// </summary>
+    private static void EnsureWesternDigitCulture()
+    {
+        var current = System.Globalization.CultureInfo.CurrentCulture;
+        if (current.NumberFormat.DigitSubstitution == System.Globalization.DigitShapes.None)
+            return;
+
+        var latin = (System.Globalization.CultureInfo)current.Clone();
+        latin.NumberFormat.DigitSubstitution = System.Globalization.DigitShapes.None;
+        System.Globalization.CultureInfo.CurrentCulture = latin;
+        System.Globalization.CultureInfo.CurrentUICulture = latin;
     }
 
     public void RefreshData() => RunReport();
 
     private void RunReport()
     {
-        var from = _dtFrom.Value.Date;
-        var to = _dtTo.Value.Date;
-        if (to < from)
-        {
-            (from, to) = (to, from);
-            _dtFrom.Value = from;
-            _dtTo.Value = to;
-        }
+        var (from, to) = GetSelectedRange();
 
         var cur = _services.CurrentSettings.CurrencySymbol;
         var financial = _services.Reports.GetFinancialSummary(from, to);
 
-        _lblKpi1Val.Text = Money.Format(financial.TotalSalesMinor, cur);
-        _lblKpi1Sub.Text = $"{financial.SalesInvoiceCount} فاتورة بيع";
+        SetKpi(_lblKpi1Val, Money.Format(financial.TotalSalesMinor, cur));
+        SetKpi(_lblKpi1Sub, $"{financial.SalesInvoiceCount} فاتورة بيع");
 
-        _lblKpi2Val.Text = Money.Format(financial.TotalPurchasesMinor, cur);
-        _lblKpi2Sub.Text = $"{financial.PurchaseInvoiceCount} فاتورة شراء";
+        SetKpi(_lblKpi2Val, Money.Format(financial.TotalSalesDiscountsMinor, cur));
+        SetKpi(_lblKpi2Sub, financial.DiscountedSalesCount > 0
+            ? $"{financial.DiscountedSalesCount} فاتورة عليها خصم"
+            : "لا توجد خصومات في الفترة");
 
-        _lblKpi3Val.Text = Money.Format(financial.GrossProfitMinor, cur);
-        _lblKpi3Sub.Text = $"تكلفة البضاعة المباعة: {Money.Format(financial.CostOfGoodsSoldMinor, cur)}";
+        SetKpi(_lblKpi3Val, Money.Format(financial.GrossProfitMinor, cur));
+        SetKpi(_lblKpi3Sub, $"تكلفة البضاعة: {Money.Format(financial.CostOfGoodsSoldMinor, cur)}");
 
-        _lblKpi4Val.Text = Money.Format(financial.NetCashFlowMinor, cur);
-        _lblKpi4Sub.Text = financial.NetCashFlowMinor >= 0 ? "فائض نقدي في الفترة" : "المشتريات أكبر من المبيعات";
+        SetKpi(_lblKpi4Val, Money.Format(financial.TotalPurchasesMinor, cur));
+        SetKpi(_lblKpi4Sub, financial.TotalPurchaseDiscountsMinor > 0
+            ? $"{financial.PurchaseInvoiceCount} شراء | خصم موردين: {Money.Format(financial.TotalPurchaseDiscountsMinor, cur)}"
+            : $"{financial.PurchaseInvoiceCount} فاتورة شراء");
 
-        _currentSummaryLine = $"المبيعات: {Money.Format(financial.TotalSalesMinor, cur)}  |  المشتريات: {Money.Format(financial.TotalPurchasesMinor, cur)}  |  الأرباح: {Money.Format(financial.GrossProfitMinor, cur)}";
+        _currentSummaryLine =
+            $"المبيعات: {Money.Format(financial.TotalSalesMinor, cur)}  |  الخصومات: {Money.Format(financial.TotalSalesDiscountsMinor, cur)}  |  المشتريات: {Money.Format(financial.TotalPurchasesMinor, cur)}  |  الأرباح: {Money.Format(financial.GrossProfitMinor, cur)}";
 
         _gridMain.Columns.Clear();
         _gridMain.Rows.Clear();
 
         switch (_cmbReportType.SelectedIndex)
         {
-            case 0: // Daily Financial Breakdown
-                _lblTableTitle.Text = $"الملخص اليومي للمبيعات والمشتريات والأرباح ({from:yyyy/MM/dd} - {to:yyyy/MM/dd})";
+            case 0:
+                _lblTableTitle.Text = $"\u200Fالملخص اليومي للمبيعات والخصومات والمشتريات ({FormatRange(from)} - {FormatRange(to)})";
                 _gridMain.Columns.Add("Date", "التاريخ");
-                _gridMain.Columns.Add("SalesCount", "عدد فواتير البيع");
-                _gridMain.Columns.Add("Sales", "إجمالي المبيعات");
-                _gridMain.Columns.Add("PurchasesCount", "عدد فواتير الشراء");
+                _gridMain.Columns.Add("SalesCount", "فواتير البيع");
+                _gridMain.Columns.Add("Sales", "صافي المبيعات");
+                _gridMain.Columns.Add("Discounts", "خصومات المبيعات");
+                _gridMain.Columns.Add("PurchasesCount", "فواتير الشراء");
                 _gridMain.Columns.Add("Purchases", "إجمالي المشتريات");
                 _gridMain.Columns.Add("Profit", "صافي الربح التقديري");
                 foreach (var d in financial.DailyBreakdown)
@@ -278,21 +876,25 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                         d.DateKey,
                         d.SalesCount,
                         Money.Format(d.SalesMinor, cur),
+                        Money.Format(d.SalesDiscountsMinor, cur),
                         d.PurchasesCount,
                         Money.Format(d.PurchasesMinor, cur),
                         Money.Format(d.ProfitMinor, cur));
                 }
                 break;
 
-            case 1: // Detailed Sales
-                var salesRep = _services.Reports.GetSalesReport(from, to, includeVoided: true);
-                _lblTableTitle.Text = $"تقرير المبيعات التفصيلي ({salesRep.InvoiceCount} فاتورة مكتملة | {salesRep.TotalUnitsSold} وحدة)";
+            case 1:
+                var salesRep = _services.Reports.GetSalesReport(from, to, includeVoided: true, cashierUserId: GetSelectedCashierUserId());
+                _lblTableTitle.Text =
+                    $"\u200Fتقرير المبيعات التفصيلي ({salesRep.InvoiceCount} فاتورة | خصومات: {Money.Format(salesRep.TotalDiscountsMinor, cur)}{EmployeeTitleSuffix()})";
                 _gridMain.Columns.Add("Inv", "رقم الفاتورة");
                 _gridMain.Columns.Add("Date", "التاريخ والوقت");
                 _gridMain.Columns.Add("Customer", "المشتري");
                 _gridMain.Columns.Add("Cashier", "الصيدلي");
                 _gridMain.Columns.Add("Units", "الكمية");
+                _gridMain.Columns.Add("Subtotal", "المجموع");
                 _gridMain.Columns.Add("Discount", "الخصم");
+                _gridMain.Columns.Add("Reason", "سبب الخصم");
                 _gridMain.Columns.Add("Net", "الصافي");
                 _gridMain.Columns.Add("Profit", "الربح التقديري");
                 _gridMain.Columns.Add("Status", "الحالة");
@@ -304,23 +906,124 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                         r.CustomerName,
                         r.CashierName,
                         r.TotalUnits,
+                        Money.Format(r.SubtotalMinor, cur),
                         Money.Format(r.DiscountMinor, cur),
+                        string.IsNullOrWhiteSpace(r.DiscountReason) ? "-" : r.DiscountReason,
                         Money.Format(r.NetTotalMinor, cur),
                         Money.Format(r.EstimatedProfitMinor, cur),
                         r.Status == "Completed" ? "مكتملة" : "ملغاة");
                 }
                 break;
 
-            case 2: // Detailed Purchases
+            case 2:
+                var discountRep = _services.Reports.GetSalesReport(from, to, includeVoided: false, cashierUserId: GetSelectedCashierUserId());
+                var discounted = discountRep.Rows.Where(r => r.DiscountMinor > 0).ToList();
+                _lblTableTitle.Text =
+                    $"\u200Fتقرير الخصومات ({discounted.Count} فاتورة | إجمالي الخصم: {Money.Format(discountRep.TotalDiscountsMinor, cur)}{EmployeeTitleSuffix()})";
+                _gridMain.Columns.Add("Inv", "رقم الفاتورة");
+                _gridMain.Columns.Add("Date", "التاريخ والوقت");
+                _gridMain.Columns.Add("Customer", "المشتري");
+                _gridMain.Columns.Add("Cashier", "الصيدلي");
+                _gridMain.Columns.Add("Subtotal", "المجموع قبل الخصم");
+                _gridMain.Columns.Add("Discount", "قيمة الخصم");
+                _gridMain.Columns.Add("Reason", "سبب الخصم");
+                _gridMain.Columns.Add("Net", "الصافي بعد الخصم");
+                foreach (var r in discounted)
+                {
+                    _gridMain.Rows.Add(
+                        r.InvoiceNumber,
+                        UtcClock.FormatLocalDateTime(r.SaleDateUtc),
+                        r.CustomerName,
+                        r.CashierName,
+                        Money.Format(r.SubtotalMinor, cur),
+                        Money.Format(r.DiscountMinor, cur),
+                        string.IsNullOrWhiteSpace(r.DiscountReason) ? "-" : r.DiscountReason,
+                        Money.Format(r.NetTotalMinor, cur));
+                }
+                break;
+
+            case 3:
+            {
+                var cashierId = GetSelectedCashierUserId();
+                if (!string.IsNullOrWhiteSpace(cashierId))
+                {
+                    // موظف محدد: تفصيل بكل فاتورة باعها (مبيعات / خصم / مقبوضات)
+                    var empSales = _services.Reports.GetSalesReport(from, to, includeVoided: true, cashierUserId: cashierId);
+                    _lblTableTitle.Text =
+                        $"\u200Fتفاصيل فواتير الموظف ({empSales.Rows.Count} فاتورة | مبيعات: {Money.Format(empSales.TotalSalesMinor, cur)} | خصومات: {Money.Format(empSales.TotalDiscountsMinor, cur)} | مقبوضات: {Money.Format(empSales.TotalCollectedMinor, cur)}{EmployeeTitleSuffix()})";
+                    _gridMain.Columns.Add("Inv", "رقم الفاتورة");
+                    _gridMain.Columns.Add("Date", "التاريخ والوقت");
+                    _gridMain.Columns.Add("Customer", "المشتري");
+                    _gridMain.Columns.Add("Units", "الكمية");
+                    _gridMain.Columns.Add("Subtotal", "المجموع");
+                    _gridMain.Columns.Add("Discount", "الخصم");
+                    _gridMain.Columns.Add("Reason", "سبب الخصم");
+                    _gridMain.Columns.Add("Net", "الصافي");
+                    _gridMain.Columns.Add("Collected", "المقبوض");
+                    _gridMain.Columns.Add("Remaining", "المتبقي");
+                    _gridMain.Columns.Add("Method", "طريقة الدفع");
+                    _gridMain.Columns.Add("Status", "الحالة");
+                    foreach (var r in empSales.Rows)
+                    {
+                        _gridMain.Rows.Add(
+                            r.InvoiceNumber,
+                            UtcClock.FormatLocalDateTime(r.SaleDateUtc),
+                            r.CustomerName,
+                            r.TotalUnits,
+                            Money.Format(r.SubtotalMinor, cur),
+                            Money.Format(r.DiscountMinor, cur),
+                            string.IsNullOrWhiteSpace(r.DiscountReason) ? "-" : r.DiscountReason,
+                            Money.Format(r.NetTotalMinor, cur),
+                            Money.Format(r.PaidAmountMinor, cur),
+                            Money.Format(r.RemainingMinor, cur),
+                            DescribePaymentMethod(r.PaymentMethod),
+                            r.Status == "Completed" ? "مكتملة" : "ملغاة");
+                    }
+                }
+                else
+                {
+                    var empRep = _services.Reports.GetEmployeeSalesReport(from, to);
+                    _lblTableTitle.Text =
+                        $"\u200Fتقرير الموظفين ({empRep.EmployeeCount} موظف | مبيعات: {Money.Format(empRep.TotalNetSalesMinor, cur)} | خصومات: {Money.Format(empRep.TotalDiscountsMinor, cur)} | مقبوضات: {Money.Format(empRep.TotalCollectedMinor, cur)})";
+                    _gridMain.Columns.Add("Emp", "الموظف");
+                    _gridMain.Columns.Add("Invoices", "عدد الفواتير");
+                    _gridMain.Columns.Add("DiscCount", "فواتير بخصم");
+                    _gridMain.Columns.Add("Subtotal", "المجموع قبل الخصم");
+                    _gridMain.Columns.Add("Discounts", "إجمالي الخصومات");
+                    _gridMain.Columns.Add("Net", "صافي المبيعات");
+                    _gridMain.Columns.Add("Collected", "المقبوضات");
+                    _gridMain.Columns.Add("Remaining", "المتبقي على العملاء");
+                    _gridMain.Columns.Add("Profit", "الربح التقديري");
+                    foreach (var r in empRep.Rows)
+                    {
+                        _gridMain.Rows.Add(
+                            r.CashierName,
+                            r.InvoiceCount,
+                            r.DiscountedInvoiceCount,
+                            Money.Format(r.SubtotalMinor, cur),
+                            Money.Format(r.DiscountsMinor, cur),
+                            Money.Format(r.NetSalesMinor, cur),
+                            Money.Format(r.CollectedMinor, cur),
+                            Money.Format(r.RemainingMinor, cur),
+                            Money.Format(r.EstimatedProfitMinor, cur));
+                    }
+                }
+                break;
+            }
+
+            case 4:
                 var purRep = _services.Reports.GetPurchasesReport(from, to);
-                _lblTableTitle.Text = $"تقرير المشتريات التفصيلي ({purRep.InvoiceCount} فاتورة | {purRep.TotalUnitsPurchased} وحدة)";
+                _lblTableTitle.Text =
+                    $"\u200Fتقرير المشتريات التفصيلي ({purRep.InvoiceCount} فاتورة | خصومات: {Money.Format(purRep.TotalDiscountsMinor, cur)})";
                 _gridMain.Columns.Add("Inv", "رقم الفاتورة");
                 _gridMain.Columns.Add("Date", "التاريخ والوقت");
                 _gridMain.Columns.Add("Supplier", "المورد");
                 _gridMain.Columns.Add("Ref", "مرجع المورد");
                 _gridMain.Columns.Add("User", "المسجل");
                 _gridMain.Columns.Add("Units", "عدد الوحدات");
-                _gridMain.Columns.Add("Total", "إجمالي التكلفة");
+                _gridMain.Columns.Add("Subtotal", "قبل الخصم");
+                _gridMain.Columns.Add("Discount", "الخصم");
+                _gridMain.Columns.Add("Total", "صافي التكلفة");
                 foreach (var r in purRep.Rows)
                 {
                     _gridMain.Rows.Add(
@@ -330,12 +1033,14 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                         r.SupplierInvoiceRef,
                         r.RecordedByName,
                         r.TotalUnits,
+                        Money.Format(r.SubtotalMinor, cur),
+                        Money.Format(r.DiscountMinor, cur),
                         Money.Format(r.TotalCostMinor, cur));
                 }
                 break;
 
-            case 3: // Top Selling Medicines
-                _lblTableTitle.Text = $"أكثر الأدوية مبيعاً ({from:yyyy/MM/dd} - {to:yyyy/MM/dd})";
+            case 5:
+                _lblTableTitle.Text = $"\u200Fأكثر الأدوية مبيعاً ({FormatRange(from)} - {FormatRange(to)})";
                 _gridMain.Columns.Add("Med", "اسم الدواء");
                 _gridMain.Columns.Add("Qty", "الكمية المباعة");
                 _gridMain.Columns.Add("Rev", "إجمالي المبيعات");
@@ -350,10 +1055,11 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                 }
                 break;
 
-            case 4: // Low Stock & Expiry Alerts
+            case 6:
                 var lowStock = _services.Reports.GetLowStockAlerts();
                 var expiry = _services.Reports.GetExpiryAlerts(90);
-                _lblTableTitle.Text = $"تنبيهات المخزون ({lowStock.Count} نواقص | {expiry.Count} تشغيلة قريبة/منتهية الصلاحية)";
+                _lblTableTitle.Text =
+                    $"\u200Fتنبيهات المخزون ({lowStock.Count} نواقص | {expiry.Count} تشغيلة قريبة/منتهية الصلاحية)";
                 _gridMain.Columns.Add("AlertType", "نوع التنبيه");
                 _gridMain.Columns.Add("Medicine", "اسم الدواء");
                 _gridMain.Columns.Add("Detail", "التفاصيل / التشغيلة");
@@ -374,5 +1080,70 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                 }
                 break;
         }
+
+        FinalizeReportGrid();
+    }
+
+    private void FinalizeReportGrid()
+    {
+        _gridMain.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+        _gridMain.ScrollBars = ScrollBars.Both;
+        _gridMain.ShowCellToolTips = true;
+
+        foreach (DataGridViewColumn col in _gridMain.Columns)
+        {
+            col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            col.DefaultCellStyle.WrapMode = DataGridViewTriState.False;
+            col.SortMode = DataGridViewColumnSortMode.NotSortable;
+            col.MinimumWidth = 80;
+            col.Resizable = DataGridViewTriState.True;
+
+            // Size to content then lock width — avoids RTL ellipsis on long INV-/date values.
+            var minPreferred = ResolveReportColumnWidth(col.Name, col.HeaderText);
+            col.AutoSizeMode = DataGridViewAutoSizeColumnMode.AllCells;
+            var contentW = col.Width;
+            col.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+            col.Width = Math.Max(minPreferred, contentW + 16);
+
+            // LTR codes/dates read clearer when anchored away from RTL clip edge.
+            if (col.Name is "Inv" or "Invoice" or "Date")
+                col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+        }
+
+        // Full text on hover when still long.
+        foreach (DataGridViewRow row in _gridMain.Rows)
+        {
+            foreach (DataGridViewCell cell in row.Cells)
+            {
+                if (cell.Value is not null)
+                    cell.ToolTipText = cell.Value.ToString();
+            }
+        }
+    }
+
+    private static int ResolveReportColumnWidth(string name, string header)
+    {
+        // Floor widths; FinalizeReportGrid grows further from actual cell content.
+        return name switch
+        {
+            "Inv" or "Invoice" => 240,
+            "Date" => 210,
+            "Customer" or "Supplier" or "Med" or "Medicine" or "Emp" => 170,
+            "Cashier" or "User" => 150,
+            "Reason" or "Detail" or "Note" or "Ref" or "AlertType" => 160,
+            "Subtotal" or "Discount" or "Discounts" or "Net" or "Collected" or "Remaining"
+                or "Profit" or "Sales" or "Purchases" or "Total" or "Rev" or "Paid" => 140,
+            "Method" or "Status" => 120,
+            "Units" or "Qty" or "Invoices" or "DiscCount" or "SalesCount" or "PurchasesCount" => 100,
+            _ => Math.Max(120, TextRenderer.MeasureText(header, AppTheme.FontBold(10.5f)).Width + 36)
+        };
+    }
+
+    private static void SetKpi(Label lbl, string text)
+    {
+        lbl.RightToLeft = RightToLeft.No;
+        lbl.TextAlign = ContentAlignment.MiddleRight;
+        lbl.Text = "\u200F" + text;
     }
 }

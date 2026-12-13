@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 
 namespace Pharmacy.Desktop.Theme;
 
@@ -43,7 +44,7 @@ public sealed class LoginCardSurface : Panel
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         DoubleBuffered = true;
         BackColor = Color.FromArgb(15, 23, 42);
-        RightToLeft = RightToLeft.Yes;
+        RightToLeft = RightToLeft.No;
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -96,14 +97,26 @@ public sealed class PharmacyMark : Control
     }
 }
 
-/// <summary>Single-line input shell with leading icon and optional trailing action.</summary>
+/// <summary>
+/// Login input: rounded fill + border painted by the shell; only the TextBox is a child,
+/// inset so corners stay visible. Icons are painted (not child Labels) to avoid covering corners.
+/// </summary>
 public sealed class LoginFieldShell : Panel
 {
-    private readonly Label _icon;
+    private const int EmSetMargins = 0xD3;
+    private const int EcLeftMargin = 0x1;
+    private const int EcRightMargin = 0x2;
+    private const int CornerRadius = 10;
+    private const int SidePad = 14;
+    private const int IconSlot = 36;
+
     private readonly TextBox _input;
-    private readonly Label? _action;
+    private readonly string _glyph;
+    private string? _actionGlyph;
+    private Rectangle _actionHit = Rectangle.Empty;
     private bool _focused;
     private bool _hover;
+    private bool _actionHot;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public TextBox Input => _input;
@@ -114,127 +127,201 @@ public sealed class LoginFieldShell : Panel
     public LoginFieldShell(string glyph, bool password = false, string? actionGlyph = null)
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-        var height = Math.Max(52, AppTheme.InputHeight(11f));
+        var height = Math.Max(56, AppTheme.InputHeight(11f) + 4);
         Height = height;
         MinimumSize = new Size(120, height);
         MaximumSize = new Size(10000, height);
         BackColor = Color.White;
         DoubleBuffered = true;
-        RightToLeft = RightToLeft.Yes;
-        Padding = new Padding(1);
+        RightToLeft = RightToLeft.No;
+        Padding = Padding.Empty;
+        Margin = new Padding(1, 4, 1, 4);
         Cursor = Cursors.IBeam;
 
-        _icon = new Label
-        {
-            Text = glyph,
-            Font = new Font("Segoe MDL2 Assets", 11.5f),
-            ForeColor = AppTheme.TextMuted,
-            Dock = DockStyle.Right,
-            Width = 44,
-            TextAlign = ContentAlignment.MiddleCenter,
-            Padding = new Padding(0, 4, 0, 0),
-            BackColor = Color.FromArgb(248, 250, 252)
-        };
+        _glyph = glyph;
+        _actionGlyph = actionGlyph;
 
+        var fill = Color.FromArgb(248, 250, 252);
         _input = new TextBox
         {
             BorderStyle = BorderStyle.None,
-            Font = AppTheme.FontRegular(11f),
+            Font = AppTheme.FontRegular(11.5f),
             ForeColor = AppTheme.TextPrimary,
-            BackColor = Color.FromArgb(248, 250, 252),
+            BackColor = fill,
             RightToLeft = RightToLeft.Yes,
-            Margin = new Padding(0)
+            TextAlign = HorizontalAlignment.Left,
+            Margin = Padding.Empty,
+            Multiline = false,
+            AutoSize = false
         };
         if (password)
             _input.UseSystemPasswordChar = true;
 
-        _input.GotFocus += (_, _) => SetFocus(true);
-        _input.LostFocus += (_, _) => SetFocus(false);
-
-        if (!string.IsNullOrEmpty(actionGlyph))
+        _input.GotFocus += (_, _) =>
         {
-            _action = new Label
-            {
-                Text = actionGlyph,
-                Font = new Font("Segoe MDL2 Assets", 11.5f),
-                ForeColor = AppTheme.TextMuted,
-                Dock = DockStyle.Left,
-                Width = 44,
-                TextAlign = ContentAlignment.MiddleCenter,
-                Padding = new Padding(0, 4, 0, 0),
-                Cursor = Cursors.Hand,
-                BackColor = Color.FromArgb(248, 250, 252)
-            };
-            _action.Click += (_, _) => ActionClick?.Invoke(this, EventArgs.Empty);
-            _action.MouseEnter += (_, _) => { _action.ForeColor = AppTheme.PrimaryDark; };
-            _action.MouseLeave += (_, _) => { _action.ForeColor = AppTheme.TextMuted; };
-        }
-
-        // Vertically centered borderless textbox inside the painted shell.
-        var inputHost = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = Color.FromArgb(248, 250, 252),
-            Padding = new Padding(2, 0, 2, 0)
+            SetFocus(true);
+            if (_input.TextLength == 0)
+                _input.Select(0, 0);
         };
-        inputHost.Controls.Add(_input);
-        inputHost.Resize += (_, _) => PlaceInput(inputHost);
-        inputHost.HandleCreated += (_, _) => PlaceInput(inputHost);
+        _input.LostFocus += (_, _) => SetFocus(false);
+        _input.HandleCreated += (_, _) => ApplyEditMargins();
+        _input.TextChanged += (_, _) => Invalidate();
 
-        Controls.Add(inputHost);
-        if (_action is not null)
-            Controls.Add(_action);
-        Controls.Add(_icon);
+        Controls.Add(_input);
 
+        Resize += (_, _) => LayoutShell();
+        HandleCreated += (_, _) => LayoutShell();
         MouseEnter += (_, _) => { _hover = true; Invalidate(); };
-        MouseLeave += (_, _) => { _hover = false; Invalidate(); };
-        Click += (_, _) => _input.Focus();
-        _icon.Click += (_, _) => _input.Focus();
-        inputHost.Click += (_, _) => _input.Focus();
+        MouseLeave += (_, _) =>
+        {
+            _hover = false;
+            _actionHot = false;
+            Invalidate();
+        };
+        MouseMove += (_, e) =>
+        {
+            if (_actionGlyph is null) return;
+            var hot = _actionHit.Contains(e.Location);
+            if (hot == _actionHot) return;
+            _actionHot = hot;
+            Cursor = hot ? Cursors.Hand : Cursors.IBeam;
+            Invalidate();
+        };
+        MouseClick += (_, e) =>
+        {
+            if (_actionGlyph is not null && _actionHit.Contains(e.Location))
+                ActionClick?.Invoke(this, EventArgs.Empty);
+            else
+                _input.Focus();
+        };
+        Click += (_, _) =>
+        {
+            if (_actionGlyph is null || !_actionHit.Contains(PointToClient(Cursor.Position)))
+                _input.Focus();
+        };
+
+        LayoutShell();
     }
 
-    private void PlaceInput(Control host)
+    private void LayoutShell()
     {
-        var line = Math.Max(_input.PreferredHeight, _input.Height);
-        _input.Width = Math.Max(40, host.ClientSize.Width - 8);
-        _input.Left = 4;
-        var top = (host.ClientSize.Height - line) / 2;
-        // The caret sits in the upper half of Cairo's line box, so drop it to the icon center.
-        _input.Top = Math.Max(0, top + 4);
+        if (Width < 24 || Height < 24)
+            return;
+
+        // Keep a full ring around the TextBox so the rounded border is never covered.
+        const int ring = 3;
+        var hasAction = !string.IsNullOrEmpty(_actionGlyph);
+        var left = ring + (hasAction ? IconSlot + 4 : SidePad);
+        var right = Width - ring - IconSlot - 4;
+        var top = (Height - _input.PreferredHeight) / 2;
+        // Cairo caret sits high — slight downward nudge.
+        top = Math.Max(ring + 2, top + 2);
+        var h = Math.Max(18, Height - top - ring - 2);
+        _input.SetBounds(left, top, Math.Max(40, right - left), h);
+
+        if (hasAction)
+            _actionHit = new Rectangle(ring + 2, ring, IconSlot, Height - ring * 2);
+        else
+            _actionHit = Rectangle.Empty;
+
+        ApplyEditMargins();
+        Invalidate();
+    }
+
+    private void ApplyEditMargins()
+    {
+        if (!_input.IsHandleCreated)
+            return;
+        // Breathing room before the leading icon (physical right in RTL).
+        const int left = 4;
+        const int right = 10;
+        var margins = (IntPtr)((right << 16) | (left & 0xFFFF));
+        NativeMethods.SendMessage(
+            _input.Handle,
+            EmSetMargins,
+            (IntPtr)(EcLeftMargin | EcRightMargin),
+            margins);
     }
 
     public void SetActionGlyph(string glyph)
     {
-        if (_action is null) return;
-        _action.Text = glyph;
+        _actionGlyph = glyph;
+        LayoutShell();
     }
 
     private void SetFocus(bool focused)
     {
         _focused = focused;
         var fill = focused ? Color.FromArgb(240, 253, 250) : Color.FromArgb(248, 250, 252);
-        _icon.ForeColor = focused ? AppTheme.Primary : AppTheme.TextMuted;
-        _icon.BackColor = fill;
-        if (_action is not null)
-            _action.BackColor = fill;
         _input.BackColor = fill;
-        if (_input.Parent is not null)
-            _input.Parent.BackColor = fill;
         Invalidate();
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        // White card behind the rounded field.
+        e.Graphics.Clear(Color.White);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-        using var path = SidebarNavItem.Rounded(rect, 10);
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
         var fillColor = _focused ? Color.FromArgb(240, 253, 250) : Color.FromArgb(248, 250, 252);
+        var borderColor = _focused
+            ? AppTheme.Primary
+            : (_hover ? Color.FromArgb(148, 163, 184) : AppTheme.InputBorder);
+        var borderW = _focused ? 2f : 1.5f;
+
+        // Inset stroke so anti-alias pixels stay inside the control bounds.
+        var inset = borderW / 2f;
+        var rect = new RectangleF(inset, inset, Width - borderW - 0.5f, Height - borderW - 0.5f);
+        using var path = RoundedF(rect, CornerRadius);
         using var fill = new SolidBrush(fillColor);
-        var borderColor = _focused ? AppTheme.Primary : (_hover ? Color.FromArgb(148, 163, 184) : AppTheme.BorderColor);
-        using var border = new Pen(borderColor, _focused ? 1.8f : 1f);
+        using var border = new Pen(borderColor, borderW);
         g.FillPath(fill, path);
         g.DrawPath(border, path);
+
+        using var iconFont = new Font("Segoe MDL2 Assets", 12f);
+        var iconColor = _focused ? AppTheme.Primary : AppTheme.TextMuted;
+        using var iconBrush = new SolidBrush(iconColor);
+        using var center = new StringFormat
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
+            FormatFlags = StringFormatFlags.NoWrap
+        };
+
+        var iconRect = new RectangleF(Width - SidePad - IconSlot, 0, IconSlot, Height);
+        g.DrawString(_glyph, iconFont, iconBrush, iconRect, center);
+
+        if (!string.IsNullOrEmpty(_actionGlyph))
+        {
+            using var actionBrush = new SolidBrush(_actionHot ? AppTheme.PrimaryDark : AppTheme.TextMuted);
+            var actionRect = new RectangleF(_actionHit.X, _actionHit.Y, _actionHit.Width, _actionHit.Height);
+            g.DrawString(_actionGlyph, iconFont, actionBrush, actionRect, center);
+        }
+    }
+
+    private static GraphicsPath RoundedF(RectangleF bounds, int radius)
+    {
+        var path = new GraphicsPath();
+        var d = Math.Min(radius * 2f, Math.Min(bounds.Width, bounds.Height));
+        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+        path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    private static class NativeMethods
+    {
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
     }
 }
 
@@ -253,32 +340,52 @@ public sealed class LoginHintStrip : Control
     public LoginHintStrip()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-        Height = 34;
+        Height = 86;
+        MinimumSize = new Size(80, 80);
+        Margin = new Padding(1, 4, 1, 6);
         BackColor = Color.White;
+        RightToLeft = RightToLeft.No;
     }
+
+    protected override void OnPaintBackground(PaintEventArgs e) => e.Graphics.Clear(Color.White);
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
         if (Width < 8 || Height < 8) return;
 
-        var rect = new Rectangle(0, 1, Width - 1, Height - 3);
-        using var path = SidebarNavItem.Rounded(rect, 8);
+        const float penW = 1.5f;
+        var inset = penW / 2f;
+        var rect = new RectangleF(inset, inset, Width - penW - 0.5f, Height - penW - 0.5f);
+        using var path = RoundedF(rect, 8);
         using var fill = new SolidBrush(Color.FromArgb(240, 253, 250));
-        using var border = new Pen(Color.FromArgb(153, 246, 228));
+        using var border = new Pen(Color.FromArgb(153, 246, 228), penW);
         g.FillPath(fill, path);
         g.DrawPath(border, path);
 
         using var font = AppTheme.FontRegular(10.5f);
-        using var brush = new SolidBrush(AppTheme.PrimaryDark);
-        using var format = new StringFormat
-        {
-            Alignment = StringAlignment.Center,
-            LineAlignment = StringAlignment.Center,
-            FormatFlags = StringFormatFlags.DirectionRightToLeft
-        };
-        g.DrawString(_message, font, brush, rect, format);
+        var textRect = Rectangle.Round(RectangleF.Inflate(rect, -16, -14));
+        var flags = TextFormatFlags.HorizontalCenter
+                    | TextFormatFlags.VerticalCenter
+                    | TextFormatFlags.WordBreak
+                    | TextFormatFlags.TextBoxControl
+                    | TextFormatFlags.NoPrefix
+                    | TextFormatFlags.NoPadding;
+        TextRenderer.DrawText(g, _message, font, textRect, AppTheme.PrimaryDark, flags);
+    }
+
+    private static GraphicsPath RoundedF(RectangleF bounds, int radius)
+    {
+        var path = new GraphicsPath();
+        var d = Math.Min(radius * 2f, Math.Min(bounds.Width, bounds.Height));
+        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+        path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 }

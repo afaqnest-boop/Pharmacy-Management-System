@@ -84,81 +84,144 @@ public sealed class MainForm : KryptonForm
         _clockTimer.Start();
         _lblDate.Text = FormatToday();
 
-        NavigateTo("dashboard");
+        var home = AppNavKeys.All.Select(x => x.Key).FirstOrDefault(_navItems.ContainsKey)
+            ?? _navItems.Keys.FirstOrDefault()
+            ?? AppNavKeys.Dashboard;
+        NavigateTo(home);
         AppTheme.PolishText(this);
         LayoutChrome();
     }
 
     private Panel BuildSidebar(string pharmacyName)
     {
+        const int sidebarW = 300;
         var sidebar = new Panel
         {
             Dock = DockStyle.Right,
-            Width = 300,
+            Width = sidebarW,
             BackColor = AppTheme.SidebarBg,
-            Padding = new Padding(12, 18, 12, 12)
+            Padding = new Padding(10, 16, 10, 12),
+            RightToLeft = RightToLeft.No
         };
 
-        var brand = new Panel { Dock = DockStyle.Top, Height = 96, BackColor = AppTheme.SidebarBg };
+        var nameFont = AppTheme.FontHeading(14f);
+        var subFont = AppTheme.FontRegular(10.5f);
+        var nameH = TextRenderer.MeasureText(
+            "أبجد",
+            nameFont,
+            new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Height + 6;
+        var subH = TextRenderer.MeasureText(
+            "أبجد",
+            subFont,
+            new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Height + 4;
+
+        var brand = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = Math.Max(88, nameH + subH + 36),
+            BackColor = AppTheme.SidebarBg,
+            Padding = new Padding(4, 6, 4, 10),
+            RightToLeft = RightToLeft.No
+        };
+
         var mark = new PharmacyMark
         {
             Size = new Size(42, 42),
-            Location = new Point(188, 8),
             BackColor = AppTheme.SidebarBg
         };
-        brand.Resize += (_, _) =>
-            mark.Location = new Point(Math.Max(8, brand.ClientSize.Width - 50), 8);
+
         _lblPharmacyName = new Label
         {
-            Text = pharmacyName,
-            Font = AppTheme.FontHeading(14f),
+            Text = "\u200F" + pharmacyName,
+            Font = nameFont,
             ForeColor = Color.White,
-            Dock = DockStyle.Top,
-            Padding = new Padding(8, 2, 56, 2),
-            TextAlign = ContentAlignment.MiddleRight
+            AutoSize = false,
+            AutoEllipsis = true,
+            RightToLeft = RightToLeft.No,
+            TextAlign = ContentAlignment.MiddleRight,
+            Padding = new Padding(4, 0, 8, 0)
         };
-        _lblPharmacyName.Height = _lblPharmacyName.Font.Height + 8;
         var brandSubtitle = new Label
         {
-            Text = "نظام إدارة الصيدلية",
-            Font = AppTheme.FontRegular(11f),
+            Text = "\u200Fنظام إدارة الصيدلية",
+            Font = subFont,
             ForeColor = AppTheme.SidebarMuted,
-            Dock = DockStyle.Top,
-            Padding = new Padding(8, 0, 56, 2),
-            TextAlign = ContentAlignment.MiddleRight
+            AutoSize = false,
+            AutoEllipsis = false,
+            RightToLeft = RightToLeft.No,
+            TextAlign = ContentAlignment.MiddleRight,
+            Padding = new Padding(4, 0, 8, 0)
         };
-        brandSubtitle.Height = brandSubtitle.Font.Height + 6;
-        brand.Height = _lblPharmacyName.Height + brandSubtitle.Height + 28;
+
+        void LayoutBrand()
+        {
+            var pad = brand.Padding;
+            var markX = Math.Max(pad.Left, brand.ClientSize.Width - pad.Right - mark.Width);
+            var markY = pad.Top + Math.Max(0, (nameH + subH - mark.Height) / 2);
+            mark.Location = new Point(markX, markY);
+
+            var textW = Math.Max(40, markX - pad.Left - 8);
+            _lblPharmacyName.SetBounds(pad.Left, pad.Top, textW, nameH);
+            brandSubtitle.SetBounds(pad.Left, pad.Top + nameH, textW, subH);
+        }
+
         brand.Controls.Add(brandSubtitle);
         brand.Controls.Add(_lblPharmacyName);
         brand.Controls.Add(mark);
+        brand.Resize += (_, _) => LayoutBrand();
+        LayoutBrand();
 
-        var nav = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.SidebarBg, Padding = new Padding(0, 12, 0, 0) };
-        var isAdmin = _services.CurrentUser?.Role == UserRoles.Admin;
-        AddNav(nav, "settings", "\uE713", "الإعدادات", isAdmin);
-        AddNav(nav, "reports", "\uE9D2", "التقارير", isAdmin);
-        AddNav(nav, "suppliers", "\uE716", "الموردون", isAdmin);
-        AddNav(nav, "purchases", "\uE7B8", "المشتريات", isAdmin);
-        AddNav(nav, "customers", "\uE77B", "العملاء", true);
-        AddNav(nav, "inventory", "\uE8F1", "المخزون", true);
-        AddNav(nav, "pos", "\uE7BF", "نقطة البيع", true);
-        AddNav(nav, "dashboard", "\uE80F", "لوحة التحكم", true);
+        var nav = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = AppTheme.SidebarBg,
+            Padding = new Padding(0, 8, 0, 8),
+            RightToLeft = RightToLeft.No,
+            AutoScroll = true
+        };
 
-        var logout = new SidebarNavItem
+        var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
+        // Dock.Top + BringToFront: last AddNav ends up at the top (Arabic reading order).
+        AddNav(nav, AppNavKeys.Settings, "\uE713", "الإعدادات", allowed.Contains(AppNavKeys.Settings));
+        AddNav(nav, AppNavKeys.Users, "\uE8D7", "المستخدمون", allowed.Contains(AppNavKeys.Users));
+        AddNav(nav, AppNavKeys.Reports, "\uE9D2", "التقارير", allowed.Contains(AppNavKeys.Reports));
+        AddNav(nav, AppNavKeys.Suppliers, "\uE716", "الموردون", allowed.Contains(AppNavKeys.Suppliers));
+        AddNav(nav, AppNavKeys.Purchases, "\uE7B8", "المشتريات", allowed.Contains(AppNavKeys.Purchases));
+        AddNav(nav, AppNavKeys.Customers, "\uE77B", "العملاء", allowed.Contains(AppNavKeys.Customers));
+        AddNav(nav, AppNavKeys.Inventory, "\uE8F1", "المخزون", allowed.Contains(AppNavKeys.Inventory));
+        AddNav(nav, AppNavKeys.Pos, "\uE7BF", "نقطة البيع", allowed.Contains(AppNavKeys.Pos));
+        AddNav(nav, AppNavKeys.Dashboard, "\uE80F", "لوحة التحكم", allowed.Contains(AppNavKeys.Dashboard));
+
+        var logoutHost = new Panel
         {
             Dock = DockStyle.Bottom,
+            Height = SidebarNavItem.ItemHeight + 10,
+            BackColor = AppTheme.SidebarBg,
+            Padding = new Padding(0, 6, 0, 0),
+            RightToLeft = RightToLeft.No
+        };
+        logoutHost.Paint += (_, e) =>
+        {
+            using var pen = new Pen(Color.FromArgb(51, 65, 85));
+            e.Graphics.DrawLine(pen, 8, 0, logoutHost.Width - 8, 0);
+        };
+        var logout = new SidebarNavItem
+        {
+            Dock = DockStyle.Fill,
             Glyph = "\uE7E8",
-            Label = "تسجيل الخروج",
-            RightToLeft = RightToLeft.Yes
+            Label = "تسجيل الخروج"
         };
         logout.Click += (_, _) =>
         {
             LoggedOut = true;
             Close();
         };
+        logoutHost.Controls.Add(logout);
 
         sidebar.Controls.Add(nav);
-        sidebar.Controls.Add(logout);
+        sidebar.Controls.Add(logoutHost);
         sidebar.Controls.Add(brand);
         return sidebar;
     }
@@ -352,9 +415,9 @@ public sealed class MainForm : KryptonForm
         var item = new SidebarNavItem
         {
             Dock = DockStyle.Top,
+            Height = SidebarNavItem.ItemHeight,
             Glyph = glyph,
             Label = label,
-            RightToLeft = RightToLeft.Yes,
             Tag = key,
             AccessibleName = label,
             Name = $"nav_{key}"
@@ -363,6 +426,24 @@ public sealed class MainForm : KryptonForm
         parent.Controls.Add(item);
         item.BringToFront();
         _navItems[key] = item;
+    }
+
+    /// <summary>
+    /// Refresh sidebar visibility after the signed-in user's permissions were edited.
+    /// </summary>
+    public void ReloadNavigationForCurrentUser()
+    {
+        var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
+        foreach (var (key, item) in _navItems)
+            item.Visible = allowed.Contains(key);
+
+        if (!string.IsNullOrEmpty(_activeKey) && _navItems.TryGetValue(_activeKey, out var active) && !active.Visible)
+        {
+            var fallback = AppNavKeys.All.Select(x => x.Key).FirstOrDefault(k => _navItems.TryGetValue(k, out var n) && n.Visible)
+                ?? _navItems.FirstOrDefault(x => x.Value.Visible).Key;
+            if (!string.IsNullOrEmpty(fallback))
+                NavigateTo(fallback);
+        }
     }
 
     public void NavigateTo(string key)
@@ -399,6 +480,7 @@ public sealed class MainForm : KryptonForm
             "customers" => ("العملاء", "حسابات العملاء والديون والدفعات"),
             "suppliers" => ("الموردون", "حسابات الموردين والمستحقات والدفعات"),
             "reports" => ("التقارير", "المبيعات والمشتريات والأرباح"),
+            "users" => ("المستخدمون", "الحسابات والصلاحيات وسجل النشاط"),
             "settings" => ("الإعدادات", "الصيدلية والمزامنة والنسخ الاحتياطي"),
             _ => ("لوحة التحكم", "ملخص تشغيل الصيدلية")
         };
@@ -422,6 +504,7 @@ public sealed class MainForm : KryptonForm
                 "suppliers" => new SuppliersControl(_services),
                 "customers" => new CustomersControl(_services),
                 "reports" => new ReportsControl(_services),
+                "users" => new UsersControl(_services),
                 "settings" => new SettingsControl(_services, RefreshBrandHeader),
                 _ => new DashboardControl(_services)
             };

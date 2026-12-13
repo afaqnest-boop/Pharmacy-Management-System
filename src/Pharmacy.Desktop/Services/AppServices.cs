@@ -14,6 +14,7 @@ public sealed class AppServices : IDisposable
     public DatabaseBackupService BackupService { get; }
 
     public UserRepository Users { get; }
+    public UserActivityRepository UserActivity { get; }
     public SettingsRepository Settings { get; }
     public SupplierRepository Suppliers { get; }
     public MedicineRepository Medicines { get; }
@@ -48,6 +49,7 @@ public sealed class AppServices : IDisposable
         Initializer.Initialize(bundledCloudConfig);
 
         Users = new UserRepository(ConnectionFactory, UnitOfWork);
+        UserActivity = new UserActivityRepository(ConnectionFactory);
         Settings = new SettingsRepository(ConnectionFactory, UnitOfWork);
         Suppliers = new SupplierRepository(ConnectionFactory, UnitOfWork);
         Medicines = new MedicineRepository(ConnectionFactory, UnitOfWork);

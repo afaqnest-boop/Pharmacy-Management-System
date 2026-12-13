@@ -67,10 +67,27 @@ public static class AppTheme
     public static int CaptionHeight(float fontSize = 10.5f)
     {
         using var font = FontBold(Math.Max(fontSize, 10.5f));
-        return font.Height + 8;
+        // GlyphHeight + bottom slack so Arabic descenders are not clipped.
+        return GlyphHeight(font) + 14;
     }
 
     public static int FieldStackHeight(float fontSize = 10.5f) => CaptionHeight(fontSize) + InputHeight(fontSize) + 16;
+
+    /// <summary>
+    /// Chrome caption font (OS-fixed title strip). Prefer Regular — SemiBold Cairo clips in that strip.
+    /// Readable dialog titles use <see cref="EnsureClientTitleBar"/> instead.
+    /// </summary>
+    public const float FormHeaderFontSize = 8.5f;
+
+    /// <summary>
+    /// Horizontal room for close button; vertical padding must stay tiny — the caption height is OS-fixed.
+    /// </summary>
+    public static readonly Padding FormHeaderPadding = new(12, 1, 36, 1);
+
+    /// <summary>In-client dialog title (Arabic-safe). Used when <c>lightChrome: true</c>.</summary>
+    public const float FormClientTitleFontSize = 11f;
+
+    private const string ClientTitleTag = "AppTheme.ClientTitle";
 
     private static (FontFamily Body, FontFamily Emphasis) LoadFontFamilies()
     {
@@ -202,13 +219,136 @@ public static class AppTheme
         if (form.StateCommon is not null)
         {
             form.StateCommon.Back.Color1 = CanvasBg;
-            form.StateCommon.Header.Back.Color1 = SidebarBg;
-            form.StateCommon.Header.Back.Color2 = PrimaryDark;
-            form.StateCommon.Header.Content.ShortText.Color1 = Color.White;
-            form.StateCommon.Header.Content.ShortText.Font = FontBold(10.5f);
             form.StateCommon.Border.Color1 = SidebarBg;
             form.StateCommon.Border.Rounding = 8;
         }
+
+        ApplyFormHeader(form);
+    }
+
+    /// <summary>
+    /// Single rule for Krypton form titles. Do not restyle headers ad hoc.
+    /// Light dialogs: OS chrome text is hidden; readable Arabic title is an in-client strip
+    /// (<see cref="EnsureClientTitleBar"/>) because the Krypton caption height cannot grow.
+    /// </summary>
+    /// <param name="lightChrome">White chrome + in-client title (dialogs like user editor).</param>
+    public static void ApplyFormHeader(KryptonForm form, bool lightChrome = false)
+    {
+        if (form.StateCommon?.Header?.Content is null)
+            return;
+
+        form.ShowIcon = false;
+
+        var back1 = lightChrome ? Color.White : SidebarBg;
+        var back2 = lightChrome ? Color.White : PrimaryDark;
+        // Light chrome: paint caption the same color as the bar so form.Text stays for the taskbar
+        // without a clipped Arabic glyph row. Dark chrome: small Regular font in the strip.
+        var chromeText = lightChrome ? Color.White : Color.White;
+        StyleFormHeaderContent(form.StateCommon.Header.Content, chromeText);
+        StyleFormHeaderContent(form.StateActive.Header.Content, chromeText);
+        StyleFormHeaderContent(form.StateInactive.Header.Content, chromeText);
+        StyleFormHeaderBack(form.StateCommon.Header.Back, back1, back2);
+        StyleFormHeaderBack(form.StateActive.Header.Back, back1, back2);
+        StyleFormHeaderBack(form.StateInactive.Header.Back, back1, back2);
+        if (lightChrome)
+        {
+            form.StateCommon.Back.Color1 = Color.White;
+            EnsureClientTitleBar(form);
+        }
+    }
+
+    /// <summary>
+    /// Docked Arabic title under the OS chrome — full glyph height, MiddleRight, no clipping.
+    /// Idempotent; safe to call from constructors and <c>Shown</c>.
+    /// </summary>
+    public static void EnsureClientTitleBar(KryptonForm form)
+    {
+        var host = ClientHost(form);
+        var bar = host.Controls
+            .OfType<Panel>()
+            .FirstOrDefault(p => Equals(p.Tag, ClientTitleTag));
+
+        Label title;
+        if (bar is null)
+        {
+            var font = FontBold(FormClientTitleFontSize);
+            var height = GlyphHeight(font) + 22;
+            bar = new Panel
+            {
+                Tag = ClientTitleTag,
+                Dock = DockStyle.Top,
+                Height = height,
+                BackColor = Color.White,
+                Padding = new Padding(20, 8, 20, 8),
+                RightToLeft = RightToLeft.No
+            };
+            title = new Label
+            {
+                Name = "ClientTitleLabel",
+                Dock = DockStyle.Fill,
+                AutoSize = false,
+                AutoEllipsis = false,
+                TextAlign = ContentAlignment.MiddleRight,
+                RightToLeft = RightToLeft.No,
+                Font = font,
+                ForeColor = TextPrimary,
+                BackColor = Color.White,
+                Padding = new Padding(0, 2, 0, 4)
+            };
+            bar.Controls.Add(title);
+            bar.Paint += (_, e) =>
+            {
+                using var pen = new Pen(BorderColor);
+                e.Graphics.DrawLine(pen, 0, bar.Height - 1, bar.Width, bar.Height - 1);
+            };
+            host.Controls.Add(bar);
+        }
+        else
+        {
+            title = bar.Controls.Find("ClientTitleLabel", false).OfType<Label>().FirstOrDefault()
+                    ?? bar.Controls.OfType<Label>().First();
+        }
+
+        title.Text = "\u200F" + (form.Text ?? string.Empty);
+        bar.BringToFront();
+        form.PerformLayout();
+    }
+
+    private static void StyleFormHeaderContent(PaletteContent content, Color textColor)
+    {
+        // Regular (not SemiBold) — shorter metrics fit the fixed OS caption strip.
+        content.ShortText.Font = FontRegular(FormHeaderFontSize);
+        content.ShortText.Color1 = textColor;
+        content.ShortText.Trim = PaletteTextTrim.Character;
+        content.ShortText.TextH = PaletteRelativeAlign.Near;
+        content.ShortText.TextV = PaletteRelativeAlign.Center;
+        content.Padding = FormHeaderPadding;
+    }
+
+    private static void StyleFormHeaderBack(PaletteBack back, Color c1, Color c2)
+    {
+        back.Color1 = c1;
+        back.Color2 = c2;
+    }
+
+    /// <summary>
+    /// Arabic-friendly message box: right-aligned text + RTL reading (period/marks stay correct).
+    /// </summary>
+    public static DialogResult ShowRtlMessage(
+        IWin32Window? owner,
+        string text,
+        string caption,
+        MessageBoxButtons buttons = MessageBoxButtons.OK,
+        MessageBoxIcon icon = MessageBoxIcon.None)
+    {
+        return MessageBox.Show(
+            owner,
+            text,
+            caption,
+            buttons,
+            icon,
+            MessageBoxDefaultButton.Button1,
+            MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
     }
 
     public static void StylePrimaryButton(KryptonButton btn, float fontSize = 10f)
@@ -639,8 +779,9 @@ public static class AppTheme
     {
         fontSize = Math.Max(fontSize, 10.5f);
         var font = FontRegular(fontSize);
-        var height = GlyphHeight(font) + 16;
-        var width = TextWidth("2026/12/12", font) + 84;
+        // Extra height/padding so first/last digits are not clipped by border or drop button.
+        var height = InputHeight(fontSize) + 4;
+        var width = TextWidth("2026/12/12", font) + 110;
         picker.RightToLeft = RightToLeft.No;
         picker.Format = DateTimePickerFormat.Custom;
         picker.CustomFormat = "yyyy/MM/dd";
@@ -651,7 +792,7 @@ public static class AppTheme
         picker.StateCommon.Border.Width = 1;
         picker.StateCommon.Content.Font = font;
         picker.StateCommon.Content.Color1 = TextPrimary;
-        picker.StateCommon.Content.Padding = new Padding(16, 4, 10, 2);
+        picker.StateCommon.Content.Padding = new Padding(18, 8, 18, 8);
         picker.StateActive.Border.Color1 = Primary;
         picker.StateActive.Border.Color2 = Primary;
         picker.MinimumSize = new Size(width, height);
@@ -686,9 +827,16 @@ public static class AppTheme
     public static void StyleCheck(KryptonCheckBox check, float fontSize = 9.5f)
     {
         fontSize = Math.Max(fontSize, 10.5f);
-        check.StateCommon.ShortText.Font = FontRegular(fontSize);
+        var font = FontRegular(fontSize);
+        check.StateCommon.ShortText.Font = font;
         check.StateCommon.ShortText.Color1 = TextPrimary;
+        check.StateCommon.ShortText.Trim = PaletteTextTrim.Character;
+        check.StateCommon.ShortText.TextH = PaletteRelativeAlign.Far;
+        check.StateCommon.ShortText.TextV = PaletteRelativeAlign.Center;
         check.StateNormal.ShortText.Color1 = TextPrimary;
+        check.StateNormal.ShortText.Trim = PaletteTextTrim.Character;
+        check.StateNormal.ShortText.TextH = PaletteRelativeAlign.Far;
+        check.Padding = new Padding(4, 2, 4, 2);
     }
 
     public static void StyleDataGrid(KryptonDataGridView grid)
@@ -724,8 +872,13 @@ public static class AppTheme
         grid.StateCommon.HeaderColumn.Border.Color1 = BorderColor;
 
         grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
+        // With RightToLeft=Yes: Near = بداية القراءة العربية (يمين الشاشة).
+        grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
         grid.DefaultCellStyle.SelectionBackColor = PrimaryLight;
         grid.DefaultCellStyle.SelectionForeColor = TextPrimary;
+        grid.StateCommon.DataCell.Content.TextH = PaletteRelativeAlign.Near;
+        grid.StateCommon.HeaderColumn.Content.TextH = PaletteRelativeAlign.Near;
     }
 
     public static Panel CreateCardPanel(Padding? padding = null)
@@ -807,10 +960,19 @@ public sealed class RoundedCardPanel : Panel
     {
         var g = e.Graphics;
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        g.Clear(Parent?.BackColor ?? AppTheme.CanvasBg);
+        // Fill the full client with card color first so child Arabic text is never
+        // painted over the canvas wedges of a rounded cutout (which looked like clipping).
+        g.Clear(AppTheme.CardBg);
         var rect = CardRect();
         if (rect.Width < 8 || rect.Height < 8) return;
+        // Soft outer ring matching the canvas so the card still reads as rounded.
+        var parentBg = Parent?.BackColor ?? AppTheme.CanvasBg;
+        using var outside = new Region(new Rectangle(0, 0, Width, Height));
         using var path = SidebarNavItem.Rounded(rect, AppTheme.Radius);
+        using var inside = new Region(path);
+        outside.Exclude(inside);
+        using var brush = new SolidBrush(parentBg);
+        g.FillRegion(brush, outside);
         using var fill = new SolidBrush(AppTheme.CardBg);
         g.FillPath(fill, path);
     }

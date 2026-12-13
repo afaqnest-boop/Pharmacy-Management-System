@@ -50,9 +50,10 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
         Dock = DockStyle.Fill;
         BackColor = AppTheme.CanvasBg;
-        RightToLeft = RightToLeft.Yes;
+        RightToLeft = RightToLeft.No;
         Padding = new Padding(16);
 
+        const int actionBtnH = 40;
         var split = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -68,6 +69,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         var catalogCard = AppTheme.CreateCardPanel(new Padding(14));
         catalogCard.Dock = DockStyle.Fill;
         catalogCard.Margin = new Padding(8, 0, 0, 0);
+        catalogCard.RightToLeft = RightToLeft.No;
 
         var feedbackFont = AppTheme.FontRegular(10.5f);
         var catalogHeader = CreateSectionHeader("إدخال سريع");
@@ -100,14 +102,15 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         };
         _lblScanFeedback = new Label
         {
-            Text = "جاهز لمسح الباركود أو البحث بالاسم",
+            Text = "\u200Fجاهز لمسح الباركود أو البحث بالاسم",
             Font = feedbackFont,
             ForeColor = AppTheme.TextMuted,
             Dock = DockStyle.Bottom,
-            Height = feedbackFont.Height + 8,
+            Height = feedbackFont.Height + 10,
             RightToLeft = RightToLeft.No,
             AutoEllipsis = false,
-            TextAlign = ContentAlignment.MiddleRight
+            TextAlign = ContentAlignment.MiddleRight,
+            Padding = new Padding(2, 2, 2, 2)
         };
         _tips.SetToolTip(_lblScanFeedback, _lblScanFeedback.Text);
         inputPanel.Controls.Add(_lblScanFeedback);
@@ -115,6 +118,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
         _gridCatalog = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_gridCatalog);
+        ApplyGridRtlAlignment(_gridCatalog);
         _gridCatalog.Columns.Add("Id", "Id");
         _gridCatalog.Columns["Id"]!.Visible = false;
         _gridCatalog.Columns.Add("Name", "اسم الدواء");
@@ -144,9 +148,11 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         {
             Text = "+ إضافة الدواء المحدد إلى السلة",
             Dock = DockStyle.Bottom,
-            Enabled = false
+            Enabled = false,
+            Height = actionBtnH + 4
         };
         AppTheme.StylePrimaryButton(_btnAddCatalog, 10.5f);
+        FitActionButton(_btnAddCatalog, actionBtnH + 4, 220);
         MuteWhenDisabled(_btnAddCatalog);
         _btnAddCatalog.Click += (_, _) => AddSelectedCatalogMedicine();
 
@@ -158,10 +164,11 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         var cartCard = AppTheme.CreateCardPanel(new Padding(14));
         cartCard.Dock = DockStyle.Fill;
         cartCard.Margin = new Padding(0, 0, 8, 0);
+        cartCard.RightToLeft = RightToLeft.No;
 
         _lblCartCount = new Label
         {
-            Text = "0 أصناف",
+            Text = "\u200F0 أصناف",
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextMuted,
             AutoSize = true,
@@ -172,18 +179,18 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         };
         var cartHeader = CreateSectionHeader("سلة البيع", _lblCartCount);
 
-        _btnPlus = new KryptonButton { Text = "+1" };
-        _btnMinus = new KryptonButton { Text = "-1" };
-        _btnRemove = new KryptonButton { Text = "حذف الصنف" };
-        _btnClear = new KryptonButton { Text = "إفراغ" };
+        _btnPlus = new KryptonButton { Text = "+1", Margin = new Padding(6, 0, 0, 0) };
+        _btnMinus = new KryptonButton { Text = "-1", Margin = new Padding(6, 0, 0, 0) };
+        _btnRemove = new KryptonButton { Text = "حذف الصنف", Margin = new Padding(6, 0, 0, 0) };
+        _btnClear = new KryptonButton { Text = "إفراغ", Margin = new Padding(6, 0, 0, 0) };
         AppTheme.StyleToolbarButton(_btnPlus);
         AppTheme.StyleToolbarButton(_btnMinus);
         AppTheme.StyleToolbarButton(_btnRemove, emphasize: true);
         AppTheme.StyleToolbarButton(_btnClear, emphasize: true);
-        var qtyWidth = Math.Max(_btnPlus.Width, _btnMinus.Width);
-        _btnPlus.Width = _btnMinus.Width = qtyWidth;
-        _btnPlus.MinimumSize = new Size(qtyWidth, _btnPlus.Height);
-        _btnMinus.MinimumSize = new Size(qtyWidth, _btnMinus.Height);
+        FitActionButton(_btnPlus, actionBtnH, 56);
+        FitActionButton(_btnMinus, actionBtnH, 56);
+        FitActionButton(_btnRemove, actionBtnH, 110);
+        FitActionButton(_btnClear, actionBtnH, 80);
         _btnPlus.Click += (_, _) => AdjustSelectedCartQty(+1);
         _btnMinus.Click += (_, _) => AdjustSelectedCartQty(-1);
         _btnRemove.Click += (_, _) => RemoveSelectedCartLine();
@@ -196,13 +203,15 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             WrapContents = false,
             RightToLeft = RightToLeft.No,
             BackColor = Color.White,
-            Height = _btnClear.Height + 12,
-            Padding = new Padding(0, 4, 0, 4)
+            Height = actionBtnH + 12,
+            Padding = new Padding(0, 4, 0, 4),
+            AutoScroll = true
         };
-        toolRow.Controls.Add(_btnClear);
-        toolRow.Controls.Add(_btnRemove);
-        toolRow.Controls.Add(_btnMinus);
+        // RightToLeft flow: first added on the right.
         toolRow.Controls.Add(_btnPlus);
+        toolRow.Controls.Add(_btnMinus);
+        toolRow.Controls.Add(_btnRemove);
+        toolRow.Controls.Add(_btnClear);
 
         var cartHead = new Panel
         {
@@ -215,6 +224,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
         _gridCart = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_gridCart);
+        ApplyGridRtlAlignment(_gridCart);
         _gridCart.Columns.Add("MedicineId", "Id");
         _gridCart.Columns["MedicineId"]!.Visible = false;
         _gridCart.Columns.Add("Name", "الصنف");
@@ -289,6 +299,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         };
         AppTheme.StyleSuccessButton(_btnCheckout, 11f);
         _btnCheckout.Height = AppTheme.InputHeight(11f) + 8;
+        FitActionButton(_btnCheckout, _btnCheckout.Height, 180);
         MuteWhenDisabled(_btnCheckout);
         _btnCheckout.Click += (_, _) => ProcessCheckout();
 
@@ -447,8 +458,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
     {
         if (med.TotalQuantity <= 0)
         {
-            KryptonMessageBox.Show(this, $"لا توجد كمية قابلة للبيع من '{med.ArabicName}'. الكمية المتاحة غير منتهية الصلاحية: 0.",
-                "غير قابل للبيع", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+            AppTheme.ShowRtlMessage(this, $"لا توجد كمية قابلة للبيع من «{med.ArabicName}». الكمية المتاحة غير منتهية الصلاحية: 0.",
+                "غير قابل للبيع", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
 
@@ -457,8 +468,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         {
             if (existing.Quantity + 1 > med.TotalQuantity)
             {
-                KryptonMessageBox.Show(this, $"الكمية المطلوبة أكبر من المخزون القابل للبيع من '{med.ArabicName}'. المتاح (غير منتهي الصلاحية): {med.TotalQuantity}.",
-                    "كمية غير كافية", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+                AppTheme.ShowRtlMessage(this, $"الكمية المطلوبة أكبر من المخزون القابل للبيع من «{med.ArabicName}». المتاح غير منتهي الصلاحية: {med.TotalQuantity}.",
+                    "كمية غير كافية", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
             existing.Quantity++;
@@ -491,18 +502,18 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         var newQty = line.Quantity + delta;
         if (newQty <= 0)
         {
-            KryptonMessageBox.Show(this,
+            AppTheme.ShowRtlMessage(this,
                 "لا يمكن تقليل الكمية عن 1. استخدم «حذف الصنف» لإزالة السطر من السلة.",
                 "الكمية",
-                KryptonMessageBoxButtons.OK,
-                KryptonMessageBoxIcon.Information);
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
             return;
         }
 
         if (newQty > line.AvailableStock)
         {
-            KryptonMessageBox.Show(this, $"الكمية المطلوبة أكبر من المخزون القابل للبيع. المتاح (غير منتهي الصلاحية): {line.AvailableStock}.",
-                "كمية غير كافية", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+            AppTheme.ShowRtlMessage(this, $"الكمية المطلوبة أكبر من المخزون القابل للبيع. المتاح غير منتهي الصلاحية: {line.AvailableStock}.",
+                "كمية غير كافية", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -523,11 +534,11 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         if (_cart.Count == 0)
             return;
 
-        var answer = KryptonMessageBox.Show(this,
+        var answer = AppTheme.ShowRtlMessage(this,
             "هل تريد إفراغ السلة؟ ستُزال كل الأصناف من عملية البيع الحالية.",
             "إفراغ السلة",
-            KryptonMessageBoxButtons.YesNo,
-            KryptonMessageBoxIcon.Warning);
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning);
         if (answer != DialogResult.Yes)
             return;
 
@@ -559,8 +570,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         }
 
         _lblCartCount.Text = _cart.Count == 0
-            ? "0 أصناف"
-            : $"{_cart.Count} أصناف · {_cart.Sum(c => c.Quantity)} وحدة";
+            ? "\u200F0 أصناف"
+            : $"\u200F{_cart.Count} أصناف · {_cart.Sum(c => c.Quantity)} وحدة";
 
         if (!string.IsNullOrEmpty(selectMedicineId))
         {
@@ -642,10 +653,10 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         if (discount > subtotal)
         {
             SetFeedback("الخصم لا يمكن أن يتجاوز المجموع الفرعي.", AppTheme.Warning);
-            KryptonMessageBox.Show(this,
+            AppTheme.ShowRtlMessage(this,
                 "الخصم لا يمكن أن يتجاوز المجموع الفرعي. عدّل قيمة الخصم ثم أعد المحاولة.",
                 "خصم غير صالح",
-                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -653,8 +664,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         if (discount > 0 && string.IsNullOrWhiteSpace(discountReason))
         {
             SetFeedback("أدخل سبب الخصم", AppTheme.Warning);
-            KryptonMessageBox.Show(this, "أدخل سبب الخصم", "سبب الخصم",
-                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+            AppTheme.ShowRtlMessage(this, "أدخل سبب الخصم", "سبب الخصم",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
             _txtDiscountReason.Focus();
             return;
         }
@@ -687,6 +698,10 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 }).ToList()
             });
 
+            _services.UserActivity.Log(
+                _services.CurrentUser!.Id,
+                UserActivityActions.SaleCompleted,
+                $"فاتورة {sale.InvoiceNumber} — صافي {Money.Format(sale.NetTotalMinor, _services.CurrentSettings.CurrencySymbol)}");
             _services.SyncCoordinator.NotifyLocalChange();
 
             if (dlg.ShouldPrintReceipt)
@@ -701,8 +716,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         catch (Exception ex)
         {
             SetFeedback(ex.Message, AppTheme.Danger);
-            KryptonMessageBox.Show(this, ex.Message, "تعذر إتمام البيع",
-                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Error);
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر إتمام البيع",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -720,7 +735,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
     private void SetFeedback(string text, Color color)
     {
-        _lblScanFeedback.Text = text;
+        _lblScanFeedback.Text = text.StartsWith('\u200F') ? text : "\u200F" + text;
         _lblScanFeedback.ForeColor = color;
         _lblScanFeedback.AutoEllipsis = false;
         _tips.SetToolTip(_lblScanFeedback, text);
@@ -732,14 +747,14 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         var header = new Panel
         {
             Dock = DockStyle.Top,
-            Height = titleFont.Height + 16,
+            Height = titleFont.Height + 20,
             BackColor = Color.FromArgb(240, 253, 250),
             Padding = new Padding(10, 6, 10, 6),
             RightToLeft = RightToLeft.No
         };
         var lblTitle = new Label
         {
-            Text = title,
+            Text = title.StartsWith('\u200F') ? title : "\u200F" + title,
             Font = titleFont,
             ForeColor = AppTheme.PrimaryDark,
             Dock = DockStyle.Right,
@@ -747,7 +762,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             AutoEllipsis = false,
             RightToLeft = RightToLeft.No,
             TextAlign = ContentAlignment.MiddleRight,
-            Padding = new Padding(4, 0, 0, 0)
+            Padding = new Padding(4, 2, 0, 2)
         };
         if (trailing is not null)
         {
@@ -763,7 +778,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
     private static Label EmptyHint(string text) => new()
     {
-        Text = text,
+        Text = text.StartsWith('\u200F') ? text : "\u200F" + text,
         Dock = DockStyle.Fill,
         TextAlign = ContentAlignment.MiddleCenter,
         Font = AppTheme.FontRegular(12f),
@@ -787,7 +802,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
     private static Label CaptionLabel(string text, bool bold = false) => new()
     {
-        Text = text,
+        Text = text.StartsWith('\u200F') ? text : "\u200F" + text,
         Font = bold ? AppTheme.FontBold(12f) : AppTheme.FontRegular(10.5f),
         ForeColor = bold ? AppTheme.TextPrimary : AppTheme.TextMuted,
         Dock = DockStyle.Fill,
@@ -795,6 +810,62 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         AutoEllipsis = false,
         TextAlign = ContentAlignment.MiddleRight
     };
+
+    private static void ApplyGridRtlAlignment(KryptonDataGridView grid)
+    {
+        grid.RightToLeft = RightToLeft.Yes;
+        grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.RowsDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.AlternatingRowsDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.StateCommon.DataCell.Content.TextH = PaletteRelativeAlign.Near;
+        grid.StateCommon.HeaderColumn.Content.TextH = PaletteRelativeAlign.Near;
+        grid.CellFormatting += (_, e) =>
+        {
+            if (e.RowIndex >= 0)
+                e.CellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        };
+    }
+
+    private static void FitActionButton(KryptonButton btn, int height, int minWidth = 120)
+    {
+        void Apply()
+        {
+            var font = btn.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10.5f);
+            var textW = TextRenderer.MeasureText(
+                btn.Text,
+                font,
+                new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            var pad = new Padding(16, 6, 16, 6);
+            var width = Math.Max(minWidth, textW + pad.Horizontal + 28);
+            btn.MinimumSize = new Size(width, height);
+            if (btn.Dock == DockStyle.None)
+                btn.Size = new Size(width, height);
+            else
+                btn.Height = height;
+
+            foreach (var content in new[]
+                     {
+                         btn.StateCommon.Content,
+                         btn.StateNormal.Content,
+                         btn.StateTracking.Content,
+                         btn.StatePressed.Content,
+                         btn.StateDisabled.Content,
+                         btn.OverrideDefault.Content,
+                         btn.OverrideFocus.Content
+                     })
+            {
+                content.Padding = pad;
+                content.ShortText.Trim = PaletteTextTrim.Hide;
+                content.ShortText.TextH = PaletteRelativeAlign.Center;
+                content.ShortText.TextV = PaletteRelativeAlign.Center;
+            }
+        }
+
+        Apply();
+        btn.HandleCreated += (_, _) => Apply();
+    }
 
     private static void AlignDiscount(KryptonNumericUpDown input)
     {
