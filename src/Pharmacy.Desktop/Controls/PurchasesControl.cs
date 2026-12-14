@@ -17,9 +17,13 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         public string MedicineName { get; set; } = string.Empty;
         public string BatchNumber { get; set; } = string.Empty;
         public string ExpiryDate { get; set; } = string.Empty;
+        /// <summary>Entered qty in packaging unit.</summary>
         public int Quantity { get; set; }
+        /// <summary>Cost / sale per packaging unit (normalized at receive).</summary>
         public long UnitCostMinor { get; set; }
         public long UnitSalePriceMinor { get; set; }
+        public string PackagingUnitNameAr { get; set; } = "حبة";
+        public int PackagingFactor { get; set; } = 1;
         public long LineTotalMinor => Quantity * UnitCostMinor;
     }
 
@@ -34,6 +38,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private readonly KryptonTextBox _txtSupplierRef;
     private readonly KryptonTextBox _txtNotes;
     private readonly KryptonComboBox _cmbMedicine;
+    private readonly KryptonComboBox _cmbPackUnit = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
+    private List<MedicineUnit> _packUnits = [];
     private readonly KryptonTextBox _txtBatchNumber;
     private readonly KryptonDateTimePicker _dtExpiry;
     private readonly KryptonNumericUpDown _numQty;
@@ -123,15 +129,10 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _cmbMedicine = new KryptonComboBox { Width = 200, DropDownStyle = ComboBoxStyle.DropDownList };
         AppTheme.StyleCombo(_cmbMedicine);
         StyleArabicCombo(_cmbMedicine);
-        _cmbMedicine.SelectedIndexChanged += (_, _) =>
-        {
-            if (_cmbMedicine.SelectedIndex >= 0 && _cmbMedicine.SelectedIndex < _medicines.Count)
-            {
-                var med = _medicines[_cmbMedicine.SelectedIndex];
-                _numUnitCost.Value = Money.ToDecimal(med.DefaultPurchasePriceMinor);
-                _numSalePrice.Value = Money.ToDecimal(med.SalePriceMinor);
-            }
-        };
+        AppTheme.StyleCombo(_cmbPackUnit);
+        StyleArabicCombo(_cmbPackUnit);
+        _cmbMedicine.SelectedIndexChanged += (_, _) => OnMedicineOrPackChanged(reloadUnits: true);
+        _cmbPackUnit.SelectedIndexChanged += (_, _) => OnMedicineOrPackChanged(reloadUnits: false);
         var btnQuickMedicine = new KryptonButton { Text = "+ دواء", Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
         AppTheme.StyleSecondaryButton(btnQuickMedicine, 9f);
         FitActionButton(btnQuickMedicine, actionBtnH, 90);
@@ -149,6 +150,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         itemFlow.Controls.Add(btnQuickMedicine);
         itemFlow.Controls.Add(WrapField("رقم التشغيلة", _txtBatchNumber, 140));
         itemFlow.Controls.Add(WrapField("تاريخ الصلاحية", _dtExpiry, 188));
+        itemFlow.Controls.Add(WrapField("العبوة", _cmbPackUnit, 140));
         itemFlow.Controls.Add(WrapField("الكمية", _numQty, 100));
         itemFlow.Controls.Add(WrapField("تكلفة الوحدة", _numUnitCost, 140));
         itemFlow.Controls.Add(WrapField("سعر البيع", _numSalePrice, 120));
@@ -221,6 +223,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridDraft.Columns.Add("Batch", "التشغيلة");
         _gridDraft.Columns.Add("Expiry", "الصلاحية");
         _gridDraft.Columns.Add("Qty", "الكمية");
+        _gridDraft.Columns.Add("Unit", "العبوة");
         _gridDraft.Columns.Add("UnitCost", "تكلفة الوحدة");
         _gridDraft.Columns.Add("SalePrice", "سعر البيع");
         _gridDraft.Columns.Add("LineTotal", "الإجمالي");
@@ -633,6 +636,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             if (found >= 0) idx = found;
         }
         _cmbMedicine.SelectedIndex = idx;
+        OnMedicineOrPackChanged(reloadUnits: true);
     }
 
     private void AddMedicineDialog()
@@ -660,6 +664,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         }
 
         var med = _medicines[_cmbMedicine.SelectedIndex];
+        var (unitName, factor) = SelectedPackUnit();
         _draftItems.Add(new DraftPurchaseItem
         {
             MedicineId = med.Id,
@@ -668,10 +673,55 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             ExpiryDate = _dtExpiry.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             Quantity = (int)_numQty.Value,
             UnitCostMinor = Money.FromDecimal(_numUnitCost.Value),
-            UnitSalePriceMinor = Money.FromDecimal(_numSalePrice.Value)
+            UnitSalePriceMinor = Money.FromDecimal(_numSalePrice.Value),
+            PackagingUnitNameAr = unitName,
+            PackagingFactor = factor
         });
 
         RenderDraft();
+    }
+
+    private void OnMedicineOrPackChanged(bool reloadUnits)
+    {
+        if (_cmbMedicine.SelectedIndex < 0 || _cmbMedicine.SelectedIndex >= _medicines.Count)
+            return;
+
+        var med = _medicines[_cmbMedicine.SelectedIndex];
+        if (reloadUnits)
+            ReloadPackUnits(med.Id);
+
+        var (_, factor) = SelectedPackUnit();
+        // Prices in UI are per chosen packaging unit; catalog stores per-base.
+        _numUnitCost.Value = Money.ToDecimal(med.DefaultPurchasePriceMinor * (long)factor);
+        _numSalePrice.Value = Money.ToDecimal(med.SalePriceMinor * (long)factor);
+    }
+
+    private void ReloadPackUnits(string medicineId)
+    {
+        _packUnits = _services.MedicineUnits.ListForMedicine(medicineId).ToList();
+        if (_packUnits.Count == 0)
+        {
+            _services.MedicineUnits.EnsureBaseUnit(medicineId);
+            _packUnits = _services.MedicineUnits.ListForMedicine(medicineId).ToList();
+        }
+
+        _cmbPackUnit.Items.Clear();
+        foreach (var u in _packUnits)
+            _cmbPackUnit.Items.Add($"{u.UnitNameAr} = {u.FactorToBase}");
+        if (_cmbPackUnit.Items.Count == 0)
+            _cmbPackUnit.Items.Add("حبة = 1");
+        _cmbPackUnit.SelectedIndex = 0;
+    }
+
+    private (string Name, int Factor) SelectedPackUnit()
+    {
+        if (_cmbPackUnit.SelectedIndex >= 0 && _cmbPackUnit.SelectedIndex < _packUnits.Count)
+        {
+            var u = _packUnits[_cmbPackUnit.SelectedIndex];
+            return (u.UnitNameAr, Math.Max(1, u.FactorToBase));
+        }
+
+        return ("حبة", 1);
     }
 
     private void RenderDraft()
@@ -685,6 +735,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 item.BatchNumber,
                 item.ExpiryDate,
                 item.Quantity,
+                item.PackagingUnitNameAr,
                 Money.Format(item.UnitCostMinor, cur),
                 Money.Format(item.UnitSalePriceMinor, cur),
                 Money.Format(item.LineTotalMinor, cur));
@@ -763,7 +814,9 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                     ExpiryDate = d.ExpiryDate,
                     Quantity = d.Quantity,
                     UnitCostMinor = d.UnitCostMinor,
-                    UnitSalePriceMinor = d.UnitSalePriceMinor
+                    UnitSalePriceMinor = d.UnitSalePriceMinor,
+                    PackagingUnitNameAr = d.PackagingUnitNameAr,
+                    PackagingFactor = d.PackagingFactor
                 }).ToList()
             });
 

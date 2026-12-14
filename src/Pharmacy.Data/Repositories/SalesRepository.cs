@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
 using Pharmacy.Core.Sales;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
@@ -86,6 +87,14 @@ public sealed class SalesRepository
                 if (reqItem.UnitPriceMinor < 0)
                     throw new ArgumentException("سعر البيع يجب أن يكون موجباً.");
 
+                var packFactor = reqItem.PackagingFactor < 1 ? 1 : reqItem.PackagingFactor;
+                var packName = string.IsNullOrWhiteSpace(reqItem.PackagingUnitNameAr)
+                    ? PackagingUnitNames.Base
+                    : reqItem.PackagingUnitNameAr.Trim();
+                var packagingQty = reqItem.Quantity;
+                var baseQty = PackagingUnitRules.ToBaseQuantity(reqItem.Quantity, packFactor);
+                var baseUnitPrice = PackagingUnitRules.ToBaseUnitPrice(reqItem.UnitPriceMinor, packFactor);
+
                 // Lookup medicine name
                 string medicineName;
                 using (var medCmd = conn.CreateCommand())
@@ -120,13 +129,14 @@ public sealed class SalesRepository
                 }
 
                 var totalAvailable = batches.Sum(b => b.QtyRemaining);
-                if (totalAvailable < reqItem.Quantity)
+                if (totalAvailable < baseQty)
                 {
                     throw new InvalidOperationException(
-                        $"الكمية القابلة للبيع من '{medicineName}' غير كافية. المتاح (غير منتهي الصلاحية): {totalAvailable}، المطلوب: {reqItem.Quantity}.");
+                        $"الكمية القابلة للبيع من '{medicineName}' غير كافية. المتاح (غير منتهي الصلاحية): {totalAvailable} حبة، المطلوب: {baseQty} حبة.");
                 }
 
-                var remainingToDispense = reqItem.Quantity;
+                var remainingToDispense = baseQty;
+                var firstSlice = true;
                 foreach (var (batchId, qtyRemaining, unitCostMinor) in batches)
                 {
                     if (remainingToDispense <= 0) break;
@@ -154,7 +164,7 @@ public sealed class SalesRepository
                         }
                     }
 
-                    var lineTotal = reqItem.UnitPriceMinor * take;
+                    var lineTotal = baseUnitPrice * take;
                     subtotalMinor += lineTotal;
 
                     saleItems.Add(new SaleItem
@@ -165,10 +175,14 @@ public sealed class SalesRepository
                         MedicineArabicName = medicineName,
                         BatchId = batchId,
                         Quantity = take,
-                        UnitPriceMinor = reqItem.UnitPriceMinor,
+                        UnitPriceMinor = baseUnitPrice,
                         UnitCostMinor = unitCostMinor,
-                        LineTotalMinor = lineTotal
+                        LineTotalMinor = lineTotal,
+                        PackagingUnitNameAr = packName,
+                        PackagingQty = firstSlice ? packagingQty : null,
+                        PackagingFactor = packFactor
                     });
+                    firstSlice = false;
 
                     movements.Add(new StockMovement
                     {
@@ -292,10 +306,12 @@ public sealed class SalesRepository
                 insItem.CommandText = """
                     INSERT INTO SaleItems (
                         Id, SaleId, MedicineId, BatchId, Quantity,
-                        UnitPriceMinor, UnitCostMinor, LineTotalMinor
+                        UnitPriceMinor, UnitCostMinor, LineTotalMinor,
+                        PackagingUnitNameAr, PackagingQty, PackagingFactor
                     ) VALUES (
                         @Id, @SaleId, @MedicineId, @BatchId, @Quantity,
-                        @UnitPriceMinor, @UnitCostMinor, @LineTotalMinor
+                        @UnitPriceMinor, @UnitCostMinor, @LineTotalMinor,
+                        @PackagingUnitNameAr, @PackagingQty, @PackagingFactor
                     );
                     """;
                 insItem.Parameters.AddWithValue("@Id", item.Id);
@@ -306,6 +322,9 @@ public sealed class SalesRepository
                 insItem.Parameters.AddWithValue("@UnitPriceMinor", item.UnitPriceMinor);
                 insItem.Parameters.AddWithValue("@UnitCostMinor", item.UnitCostMinor);
                 insItem.Parameters.AddWithValue("@LineTotalMinor", item.LineTotalMinor);
+                insItem.Parameters.AddWithValue("@PackagingUnitNameAr", (object?)item.PackagingUnitNameAr ?? DBNull.Value);
+                insItem.Parameters.AddWithValue("@PackagingQty", (object?)item.PackagingQty ?? DBNull.Value);
+                insItem.Parameters.AddWithValue("@PackagingFactor", item.PackagingFactor < 1 ? 1 : item.PackagingFactor);
                 insItem.ExecuteNonQuery();
             }
 
@@ -731,7 +750,8 @@ public sealed class SalesRepository
         itemCmd.Transaction = tx;
         itemCmd.CommandText = """
             SELECT si.Id, si.SaleId, si.MedicineId, m.ArabicName, si.BatchId,
-                   si.Quantity, si.UnitPriceMinor, si.UnitCostMinor, si.LineTotalMinor
+                   si.Quantity, si.UnitPriceMinor, si.UnitCostMinor, si.LineTotalMinor,
+                   si.PackagingUnitNameAr, si.PackagingQty, si.PackagingFactor
             FROM SaleItems si
             INNER JOIN Medicines m ON m.Id = si.MedicineId
             WHERE si.SaleId = @SaleId;
@@ -750,7 +770,10 @@ public sealed class SalesRepository
                 Quantity = ir.GetInt32(5),
                 UnitPriceMinor = ir.GetInt64(6),
                 UnitCostMinor = ir.GetInt64(7),
-                LineTotalMinor = ir.GetInt64(8)
+                LineTotalMinor = ir.GetInt64(8),
+                PackagingUnitNameAr = ir.IsDBNull(9) ? null : ir.GetString(9),
+                PackagingQty = ir.IsDBNull(10) ? null : ir.GetInt32(10),
+                PackagingFactor = ir.IsDBNull(11) ? 1 : Math.Max(1, ir.GetInt32(11))
             });
         }
 

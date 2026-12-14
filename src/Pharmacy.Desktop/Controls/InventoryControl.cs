@@ -2,6 +2,7 @@ using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
 using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
@@ -243,6 +244,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
                             ? "قريب الانتهاء"
                             : "متوفر";
 
+            var packHint = PackHint(m.Id, m.TotalQuantity);
             var idx = _gridMedicines.Rows.Add(
                 m.Id,
                 m.Barcode ?? "-",
@@ -253,7 +255,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
                 m.Category ?? "-",
                 Money.Format(m.DefaultPurchasePriceMinor, cur),
                 Money.Format(m.SalePriceMinor, cur),
-                m.TotalQuantity,
+                string.IsNullOrEmpty(packHint) ? m.TotalQuantity.ToString() : $"{m.TotalQuantity} حبة ({packHint})",
                 m.ReorderLevel,
                 m.NearestExpiryDate ?? "-",
                 status);
@@ -290,6 +292,18 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         return _allMedicines.FirstOrDefault(m => m.Id == id);
     }
 
+    private string PackHint(string medicineId, int baseQty)
+    {
+        var units = _services.MedicineUnits.ListForMedicine(medicineId)
+            .Where(u => u.FactorToBase > 1)
+            .OrderByDescending(u => u.FactorToBase)
+            .ToList();
+        if (units.Count == 0)
+            return "";
+        var best = units[0];
+        return PackagingUnitRules.FormatAsPacks(baseQty, best.FactorToBase, best.UnitNameAr);
+    }
+
     private void LoadBatchesForSelected()
     {
         _gridBatches.Rows.Clear();
@@ -300,8 +314,10 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             return;
         }
 
-        _lblBatchesTitle.Text =
-            $"\u200Fتشغيلات: {med.ArabicName} — المتاح {med.TotalQuantity} {med.Unit}";
+        var packHint = PackHint(med.Id, med.TotalQuantity);
+        _lblBatchesTitle.Text = string.IsNullOrEmpty(packHint)
+            ? $"\u200Fتشغيلات: {med.ArabicName} — المتاح {med.TotalQuantity} حبة"
+            : $"\u200Fتشغيلات: {med.ArabicName} — المتاح {med.TotalQuantity} حبة ({packHint})";
         var cur = _services.CurrentSettings.CurrencySymbol;
         var batches = _services.Medicines.GetBatchesForMedicine(med.Id, includeEmpty: false);
 

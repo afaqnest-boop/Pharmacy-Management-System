@@ -84,7 +84,10 @@ public sealed class MainForm : KryptonForm
         _clockTimer.Start();
         _lblDate.Text = FormatToday();
 
-        var home = AppNavKeys.All.Select(x => x.Key).FirstOrDefault(_navItems.ContainsKey)
+        // Prefer daily home even if All[] starts with admin keys (sidebar visual order).
+        var homePreference = new[] { AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.Customers };
+        var home = homePreference.FirstOrDefault(_navItems.ContainsKey)
+            ?? AppNavKeys.All.Select(x => x.Key).FirstOrDefault(_navItems.ContainsKey)
             ?? _navItems.Keys.FirstOrDefault()
             ?? AppNavKeys.Dashboard;
         NavigateTo(home);
@@ -173,27 +176,41 @@ public sealed class MainForm : KryptonForm
         brand.Resize += (_, _) => LayoutBrand();
         LayoutBrand();
 
-        var nav = new Panel
+        // Flow top→bottom in add order (Dock.Top + BringToFront was reversing headers vs items).
+        var nav = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             BackColor = AppTheme.SidebarBg,
             Padding = new Padding(0, 8, 0, 8),
             RightToLeft = RightToLeft.No,
-            AutoScroll = true
+            AutoScroll = true,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false
+        };
+        nav.Resize += (_, _) =>
+        {
+            var w = Math.Max(40, nav.ClientSize.Width - 4);
+            foreach (Control c in nav.Controls)
+                c.Width = w;
         };
 
         var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
-        // Dock.Top + BringToFront: last AddNav ends up at the top (Arabic reading order).
-        AddNav(nav, AppNavKeys.Settings, "\uE713", "الإعدادات", allowed.Contains(AppNavKeys.Settings));
-        AddNav(nav, AppNavKeys.Users, "\uE8D7", "المستخدمون", allowed.Contains(AppNavKeys.Users));
-        AddNav(nav, AppNavKeys.Reports, "\uE9D2", "التقارير", allowed.Contains(AppNavKeys.Reports));
-        AddNav(nav, AppNavKeys.Suppliers, "\uE716", "الموردون", allowed.Contains(AppNavKeys.Suppliers));
-        AddNav(nav, AppNavKeys.Purchases, "\uE7B8", "المشتريات", allowed.Contains(AppNavKeys.Purchases));
-        AddNav(nav, AppNavKeys.Customers, "\uE77B", "العملاء", allowed.Contains(AppNavKeys.Customers));
-        AddNav(nav, AppNavKeys.InventoryCount, "\uE9D9", "الجرد", allowed.Contains(AppNavKeys.InventoryCount));
-        AddNav(nav, AppNavKeys.Inventory, "\uE8F1", "المخزون", allowed.Contains(AppNavKeys.Inventory));
-        AddNav(nav, AppNavKeys.Pos, "\uE7BF", "نقطة البيع", allowed.Contains(AppNavKeys.Pos));
+        // Visual order top → bottom (section header immediately above its items).
+        AddNavSection(nav, "التشغيل اليومي", AppNavKeys.DailyOpsKeys.Any(allowed.Contains));
         AddNav(nav, AppNavKeys.Dashboard, "\uE80F", "لوحة التحكم", allowed.Contains(AppNavKeys.Dashboard));
+        AddNav(nav, AppNavKeys.Pos, "\uE7BF", "نقطة البيع", allowed.Contains(AppNavKeys.Pos));
+        AddNav(nav, AppNavKeys.Customers, "\uE77B", "العملاء", allowed.Contains(AppNavKeys.Customers));
+
+        AddNavSection(nav, "المخزون والتوريد", AppNavKeys.StockSupplyKeys.Any(allowed.Contains));
+        AddNav(nav, AppNavKeys.Inventory, "\uE8F1", "المخزون", allowed.Contains(AppNavKeys.Inventory));
+        AddNav(nav, AppNavKeys.InventoryCount, "\uE9D9", "الجرد", allowed.Contains(AppNavKeys.InventoryCount));
+        AddNav(nav, AppNavKeys.Purchases, "\uE7B8", "المشتريات", allowed.Contains(AppNavKeys.Purchases));
+        AddNav(nav, AppNavKeys.Suppliers, "\uE716", "الموردون", allowed.Contains(AppNavKeys.Suppliers));
+
+        AddNavSection(nav, "الإدارة", AppNavKeys.AdminKeys.Any(allowed.Contains));
+        AddNav(nav, AppNavKeys.Reports, "\uE9D2", "التقارير", allowed.Contains(AppNavKeys.Reports));
+        AddNav(nav, AppNavKeys.Users, "\uE8D7", "المستخدمون", allowed.Contains(AppNavKeys.Users));
+        AddNav(nav, AppNavKeys.Settings, "\uE713", "الإعدادات", allowed.Contains(AppNavKeys.Settings));
 
         var logoutHost = new Panel
         {
@@ -410,23 +427,48 @@ public sealed class MainForm : KryptonForm
             + label.Padding.Horizontal + 8;
     }
 
-    private void AddNav(Panel parent, string key, string glyph, string label, bool visible)
+    private void AddNav(Control parent, string key, string glyph, string label, bool visible)
     {
         if (!visible) return;
+        var w = Math.Max(40, parent.ClientSize.Width - 4);
         var item = new SidebarNavItem
         {
-            Dock = DockStyle.Top,
+            Dock = DockStyle.None,
+            Width = w,
             Height = SidebarNavItem.ItemHeight,
             Glyph = glyph,
             Label = label,
             Tag = key,
             AccessibleName = label,
-            Name = $"nav_{key}"
+            Name = $"nav_{key}",
+            Margin = new Padding(0, SidebarNavItem.ItemGap / 2, 0, SidebarNavItem.ItemGap / 2)
         };
         item.Click += (_, _) => NavigateTo(key);
         parent.Controls.Add(item);
-        item.BringToFront();
         _navItems[key] = item;
+    }
+
+    private static void AddNavSection(Control parent, string title, bool visible)
+    {
+        if (!visible) return;
+        var w = Math.Max(40, parent.ClientSize.Width - 4);
+        var header = new Label
+        {
+            Dock = DockStyle.None,
+            Width = w,
+            Height = 28,
+            Text = "\u200F" + title,
+            Font = AppTheme.FontBold(9.5f),
+            ForeColor = AppTheme.SidebarMuted,
+            BackColor = AppTheme.SidebarBg,
+            TextAlign = ContentAlignment.BottomRight,
+            RightToLeft = RightToLeft.No,
+            Padding = new Padding(10, 0, 12, 4),
+            Margin = new Padding(0, 10, 0, 2),
+            AutoEllipsis = true,
+            Name = $"nav_section_{title}"
+        };
+        parent.Controls.Add(header);
     }
 
     /// <summary>
@@ -440,7 +482,9 @@ public sealed class MainForm : KryptonForm
 
         if (!string.IsNullOrEmpty(_activeKey) && _navItems.TryGetValue(_activeKey, out var active) && !active.Visible)
         {
-            var fallback = AppNavKeys.All.Select(x => x.Key).FirstOrDefault(k => _navItems.TryGetValue(k, out var n) && n.Visible)
+            var homePreference = new[] { AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.Customers };
+            var fallback = homePreference.FirstOrDefault(k => _navItems.TryGetValue(k, out var n) && n.Visible)
+                ?? AppNavKeys.All.Select(x => x.Key).FirstOrDefault(k => _navItems.TryGetValue(k, out var n) && n.Visible)
                 ?? _navItems.FirstOrDefault(x => x.Value.Visible).Key;
             if (!string.IsNullOrEmpty(fallback))
                 NavigateTo(fallback);

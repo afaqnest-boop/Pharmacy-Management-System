@@ -35,10 +35,14 @@ public sealed class PurchaseItem
     public string BatchId { get; set; } = string.Empty;
     public string BatchNumber { get; set; } = string.Empty;
     public string ExpiryDate { get; set; } = string.Empty; // yyyy-MM-dd
+    /// <summary>Received quantity in base units (حبة).</summary>
     public int Quantity { get; set; }
     public long UnitCostMinor { get; set; }
     public long UnitSalePriceMinor { get; set; }
     public long LineTotalMinor { get; set; }
+    public string? PackagingUnitNameAr { get; set; }
+    public int? PackagingQty { get; set; }
+    public int PackagingFactor { get; set; } = 1;
 }
 
 public sealed class PurchaseCreateRequest
@@ -62,8 +66,12 @@ public sealed class PurchaseCreateItemRequest
     public string MedicineId { get; set; } = string.Empty;
     public string BatchNumber { get; set; } = string.Empty;
     public string ExpiryDate { get; set; } = string.Empty; // yyyy-MM-dd
+    /// <summary>Entered quantity in the chosen packaging unit.</summary>
     public int Quantity { get; set; }
+    /// <summary>Cost per chosen packaging unit; normalized to per-base on receive.</summary>
     public long UnitCostMinor { get; set; }
-    /// <summary>When &gt; 0, updates Medicines.SalePriceMinor for the received medicine.</summary>
+    /// <summary>When &gt; 0, sale price per packaging unit → normalized to per-base on Medicines.</summary>
     public long UnitSalePriceMinor { get; set; }
+    public string? PackagingUnitNameAr { get; set; }
+    public int PackagingFactor { get; set; } = 1;
 }

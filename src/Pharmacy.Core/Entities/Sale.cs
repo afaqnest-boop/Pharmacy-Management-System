@@ -51,10 +51,16 @@ public sealed class SaleItem
     public string MedicineId { get; set; } = string.Empty;
     public string MedicineArabicName { get; set; } = string.Empty;
     public string? BatchId { get; set; }
+    /// <summary>Quantity in base units (حبة) — source of truth for stock.</summary>
     public int Quantity { get; set; }
     public long UnitPriceMinor { get; set; }
     public long UnitCostMinor { get; set; }
     public long LineTotalMinor { get; set; }
+    /// <summary>Sold packaging label for receipt (optional).</summary>
+    public string? PackagingUnitNameAr { get; set; }
+    /// <summary>Entered qty in packaging unit (optional display).</summary>
+    public int? PackagingQty { get; set; }
+    public int PackagingFactor { get; set; } = 1;
 }
 
 public sealed class SaleCheckoutRequest
@@ -75,6 +81,10 @@ public sealed class SaleCheckoutRequest
 public sealed class SaleCheckoutItemRequest
 {
     public string MedicineId { get; set; } = string.Empty;
+    /// <summary>Entered quantity in the chosen packaging unit (converted to base before FEFO).</summary>
     public int Quantity { get; set; }
+    /// <summary>Price per chosen packaging unit; converted to per-base for storage.</summary>
     public long UnitPriceMinor { get; set; }
+    public string? PackagingUnitNameAr { get; set; }
+    public int PackagingFactor { get; set; } = 1;
 }

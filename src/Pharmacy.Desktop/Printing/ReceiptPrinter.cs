@@ -160,18 +160,28 @@ public static class ReceiptPrinter
 
         // Consolidate same medicine lines for a brief, clean buyer invoice
         var grouped = sale.Items
-            .GroupBy(i => new { i.MedicineId, i.MedicineArabicName, i.UnitPriceMinor })
-            .Select(grp => new
+            .GroupBy(i => new { i.MedicineId, i.MedicineArabicName, i.UnitPriceMinor, i.PackagingUnitNameAr, i.PackagingFactor })
+            .Select(grp =>
             {
-                Name = grp.Key.MedicineArabicName,
-                Qty = grp.Sum(x => x.Quantity),
-                LineTotal = grp.Sum(x => x.LineTotalMinor)
+                var baseQty = grp.Sum(x => x.Quantity);
+                var packQty = grp.Select(x => x.PackagingQty).FirstOrDefault(q => q.HasValue);
+                var factor = grp.Key.PackagingFactor < 1 ? 1 : grp.Key.PackagingFactor;
+                var unit = string.IsNullOrWhiteSpace(grp.Key.PackagingUnitNameAr) ? "حبة" : grp.Key.PackagingUnitNameAr!;
+                var qtyLabel = packQty.HasValue && factor > 1
+                    ? $"{packQty.Value} {unit}"
+                    : $"{baseQty} {(factor > 1 ? unit : "حبة")}";
+                return new
+                {
+                    Name = grp.Key.MedicineArabicName,
+                    QtyLabel = qtyLabel,
+                    LineTotal = grp.Sum(x => x.LineTotalMinor)
+                };
             });
 
         foreach (var item in grouped)
         {
             g.DrawString(item.Name, fReg, Brushes.Black, new RectangleF(left + colTotalW + colQtyW, y, colNameW, 20), sfRight);
-            g.DrawString(item.Qty.ToString(), fReg, Brushes.Black, new RectangleF(left + colTotalW, y, colQtyW, 20), sfCenter);
+            g.DrawString(item.QtyLabel, fReg, Brushes.Black, new RectangleF(left + colTotalW, y, colQtyW, 20), sfCenter);
             g.DrawString(Money.Format(item.LineTotal), fReg, Brushes.Black, new RectangleF(left, y, colTotalW, 20), sfLeft);
             y += 20;
         }
@@ -248,19 +258,29 @@ public static class ReceiptPrinter
         y += 28;
 
         var grouped = sale.Items
-            .GroupBy(i => new { i.MedicineId, i.MedicineArabicName, i.UnitPriceMinor })
-            .Select(grp => new
+            .GroupBy(i => new { i.MedicineId, i.MedicineArabicName, i.UnitPriceMinor, i.PackagingUnitNameAr, i.PackagingFactor })
+            .Select(grp =>
             {
-                Name = grp.Key.MedicineArabicName,
-                Qty = grp.Sum(x => x.Quantity),
-                UnitPrice = grp.Key.UnitPriceMinor,
-                LineTotal = grp.Sum(x => x.LineTotalMinor)
+                var baseQty = grp.Sum(x => x.Quantity);
+                var packQty = grp.Select(x => x.PackagingQty).FirstOrDefault(q => q.HasValue);
+                var factor = grp.Key.PackagingFactor < 1 ? 1 : grp.Key.PackagingFactor;
+                var unit = string.IsNullOrWhiteSpace(grp.Key.PackagingUnitNameAr) ? "حبة" : grp.Key.PackagingUnitNameAr!;
+                var qtyLabel = packQty.HasValue && factor > 1
+                    ? $"{packQty.Value} {unit}"
+                    : $"{baseQty} {(factor > 1 ? unit : "حبة")}";
+                return new
+                {
+                    Name = grp.Key.MedicineArabicName,
+                    QtyLabel = qtyLabel,
+                    UnitPrice = grp.Key.UnitPriceMinor,
+                    LineTotal = grp.Sum(x => x.LineTotalMinor)
+                };
             });
 
         foreach (var item in grouped)
         {
             g.DrawString(item.Name, fReg, Brushes.Black, new RectangleF(left + wTotal + wPrice + wQty, y + 2, wName - 6, 22), sfRight);
-            g.DrawString(item.Qty.ToString(), fReg, Brushes.Black, new RectangleF(left + wTotal + wPrice, y + 2, wQty, 22), sfCenter);
+            g.DrawString(item.QtyLabel, fReg, Brushes.Black, new RectangleF(left + wTotal + wPrice, y + 2, wQty, 22), sfCenter);
             g.DrawString(Money.Format(item.UnitPrice), fReg, Brushes.Black, new RectangleF(left + wTotal, y + 2, wPrice, 22), sfCenter);
             g.DrawString(Money.Format(item.LineTotal), fReg, Brushes.Black, new RectangleF(left + 6, y + 2, wTotal - 6, 22), sfLeft);
             y += 24;

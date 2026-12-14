@@ -189,7 +189,10 @@ public sealed class MedicineRepository
                     upd.ExecuteNonQuery();
                 }
 
-                SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Medicine, medicine.Id, SyncOperations.Upsert, medicine);
+                MedicineUnitRepository.EnsureBaseUnitInTx(conn, tx, medicine.Id);
+                medicine.PackagingUnits = LoadPackagingUnitsInTx(conn, tx, medicine.Id);
+                // schemaVersion 2: payload may include PackagingUnits; base qty remains source of truth elsewhere.
+                SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Medicine, medicine.Id, SyncOperations.Upsert, medicine, schemaVersion: 2);
                 return medicine;
             });
         }
@@ -202,6 +205,35 @@ public sealed class MedicineRepository
                     : MedicineRegistrationRules.DuplicateBarcodeMessage(code),
                 ex);
         }
+    }
+
+    private static List<MedicineUnit> LoadPackagingUnitsInTx(SqliteConnection conn, SqliteTransaction tx, string medicineId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive
+            FROM MedicineUnits
+            WHERE MedicineId = @MedicineId AND IsActive = 1
+            ORDER BY SortOrder ASC, FactorToBase ASC;
+            """;
+        cmd.Parameters.AddWithValue("@MedicineId", medicineId);
+        var list = new List<MedicineUnit>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            list.Add(new MedicineUnit
+            {
+                Id = r.GetString(0),
+                MedicineId = r.GetString(1),
+                UnitNameAr = r.GetString(2),
+                FactorToBase = r.GetInt32(3),
+                SortOrder = r.GetInt32(4),
+                IsActive = r.GetInt32(5) != 0
+            });
+        }
+
+        return list;
     }
 
     public void SoftDelete(string medicineId)

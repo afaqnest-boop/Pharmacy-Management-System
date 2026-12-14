@@ -156,6 +156,17 @@ public sealed class DemoSeedService
             });
             medIds.Add(saved.Id);
             report.MedicinesInserted++;
+
+            // Multi-unit packaging for several demo medicines (factors → حبة directly).
+            if (i < 10)
+            {
+                var units = new MedicineUnitRepository(factory, uow);
+                units.ReplaceForMedicine(saved.Id,
+                [
+                    (PackagingUnitNames.Pack, 10),
+                    (PackagingUnitNames.Carton, i % 2 == 0 ? 100 : 120)
+                ]);
+            }
         }
 
         var supplierIds = new List<string>();

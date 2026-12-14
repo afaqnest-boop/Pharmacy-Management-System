@@ -92,6 +92,11 @@ public sealed class DatabaseInitializer
             ApplyMigration12(conn);
         }
 
+        if (GetCurrentVersion(conn) < 13)
+        {
+            ApplyMigration13(conn);
+        }
+
         SeedDefaultsIfNeeded(conn);
 
         if (!string.IsNullOrWhiteSpace(bundledCloudConfigPath) && File.Exists(bundledCloudConfigPath))
@@ -1230,6 +1235,83 @@ public sealed class DatabaseInitializer
         using var mig = conn.CreateCommand();
         mig.Transaction = tx;
         mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (12, 'InventoryCountSessions', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Packaging units (العبوة): MedicineUnits table; optional packaging labels on sale/purchase lines.
+    /// Stock quantities remain base units (حبة). FactorToBase always converts directly to حبة (no nested packs).
+    /// </summary>
+    private static void ApplyMigration13(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS MedicineUnits (
+                    Id TEXT PRIMARY KEY,
+                    MedicineId TEXT NOT NULL,
+                    UnitNameAr TEXT NOT NULL,
+                    FactorToBase INTEGER NOT NULL CHECK (FactorToBase >= 1),
+                    SortOrder INTEGER NOT NULL DEFAULT 0,
+                    IsActive INTEGER NOT NULL DEFAULT 1,
+                    FOREIGN KEY (MedicineId) REFERENCES Medicines(Id),
+                    UNIQUE (MedicineId, UnitNameAr)
+                );
+
+                CREATE INDEX IF NOT EXISTS IX_MedicineUnits_Medicine
+                    ON MedicineUnits(MedicineId, IsActive, SortOrder);
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        // Seed base unit حبة=1 for every existing medicine (idempotent via UNIQUE).
+        var medicineIds = new List<string>();
+        using (var list = conn.CreateCommand())
+        {
+            list.Transaction = tx;
+            list.CommandText = "SELECT Id FROM Medicines WHERE DeletedAtUtc IS NULL;";
+            using var reader = list.ExecuteReader();
+            while (reader.Read())
+                medicineIds.Add(reader.GetString(0));
+        }
+
+        foreach (var medicineId in medicineIds)
+        {
+            using var seed = conn.CreateCommand();
+            seed.Transaction = tx;
+            seed.CommandText = """
+                INSERT OR IGNORE INTO MedicineUnits (Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive)
+                VALUES (@Id, @MedicineId, 'حبة', 1, 0, 1);
+                """;
+            seed.Parameters.AddWithValue("@Id", Guid.NewGuid().ToString("D"));
+            seed.Parameters.AddWithValue("@MedicineId", medicineId);
+            seed.ExecuteNonQuery();
+        }
+
+        void AddCol(string table, string column, string ddl)
+        {
+            if (ColumnExists(conn, tx, table, column))
+                return;
+            using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {ddl};";
+            alter.ExecuteNonQuery();
+        }
+
+        AddCol("SaleItems", "PackagingUnitNameAr", "PackagingUnitNameAr TEXT NULL");
+        AddCol("SaleItems", "PackagingQty", "PackagingQty INTEGER NULL");
+        AddCol("SaleItems", "PackagingFactor", "PackagingFactor INTEGER NOT NULL DEFAULT 1");
+        AddCol("PurchaseItems", "PackagingUnitNameAr", "PackagingUnitNameAr TEXT NULL");
+        AddCol("PurchaseItems", "PackagingQty", "PackagingQty INTEGER NULL");
+        AddCol("PurchaseItems", "PackagingFactor", "PackagingFactor INTEGER NOT NULL DEFAULT 1");
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (13, 'PackagingUnits', @Now);";
         mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
         mig.ExecuteNonQuery();
         tx.Commit();

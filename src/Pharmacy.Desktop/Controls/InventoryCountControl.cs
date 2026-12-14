@@ -22,6 +22,9 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnComplete;
     private readonly KryptonButton _btnCancel;
     private readonly KryptonButton _btnExport;
+    private readonly KryptonComboBox _cmbCountUnit = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
+    private int _displayFactor = 1;
+    private string _displayUnitName = PackagingUnitNames.Base;
     private InventoryCountSession? _active;
     private List<InventoryCountLine> _lines = [];
 
@@ -147,6 +150,25 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _txtSearch.RightToLeft = RightToLeft.Yes;
         _txtSearch.Height = AppTheme.InputHeight();
         _txtSearch.TextChanged += (_, _) => RenderLines();
+        AppTheme.StyleCombo(_cmbCountUnit);
+        _cmbCountUnit.RightToLeft = RightToLeft.No;
+        _cmbCountUnit.Items.AddRange(["حبة (×1)", "باكت (×10)", "كرتون (×100)"]);
+        _cmbCountUnit.SelectedIndex = 0;
+        _cmbCountUnit.SelectedIndexChanged += (_, _) =>
+        {
+            SyncDisplayUnitFromCombo();
+            RenderLines();
+        };
+        var unitHost = new Panel
+        {
+            Dock = DockStyle.Right,
+            Width = 150,
+            BackColor = Color.White,
+            Padding = new Padding(8, AppTheme.CaptionHeight(10f), 0, 0)
+        };
+        _cmbCountUnit.Dock = DockStyle.Top;
+        unitHost.Controls.Add(_cmbCountUnit);
+        searchHost.Controls.Add(unitHost);
         searchHost.Controls.Add(_txtSearch);
         searchHost.Controls.Add(searchCap);
         detailCard.Controls.Add(searchHost);
@@ -162,7 +184,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _gridLines.Columns.Add("Expiry", "الصلاحية");
         _gridLines.Columns.Add("Book", "دفتري");
         _gridLines.Columns.Add("Counted", "فعلي");
-        _gridLines.Columns.Add("Variance", "فرق");
+        _gridLines.Columns.Add("Variance", "فرق (حبة)");
         _gridLines.Columns.Add("Notes", "ملاحظة");
         foreach (DataGridViewColumn col in _gridLines.Columns)
         {
@@ -294,17 +316,24 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _gridLines.Columns["Counted"]!.ReadOnly = !editable;
         _gridLines.Columns["Notes"]!.ReadOnly = !editable;
 
+        SyncDisplayUnitFromCombo();
         _gridLines.Rows.Clear();
         foreach (var l in filtered)
         {
+            var bookDisp = _displayFactor <= 1
+                ? l.BookQty
+                : PackagingUnitRules.FloorPacksFromBase(l.BookQty, _displayFactor);
+            var countedDisp = _displayFactor <= 1
+                ? l.EffectiveCountedQty
+                : PackagingUnitRules.FloorPacksFromBase(l.EffectiveCountedQty, _displayFactor);
             _gridLines.Rows.Add(
                 l.Id,
                 l.MedicineArabicName,
                 l.BatchNumber,
                 l.ExpiryDate,
-                l.BookQty,
-                l.EffectiveCountedQty,
-                l.Variance,
+                bookDisp,
+                countedDisp,
+                l.Variance, // always base for Complete/Adjustment
                 l.LineNotes ?? "");
         }
 
@@ -332,10 +361,41 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             if (line is null) continue;
 
             if (int.TryParse(Convert.ToString(row.Cells["Counted"].Value), out var counted) && counted >= 0)
-                line.CountedQty = counted;
+            {
+                if (_displayFactor <= 1)
+                {
+                    line.CountedQty = counted;
+                }
+                else
+                {
+                    // Entered packs → base, keep leftover حبة from previous base so floor display is lossless.
+                    var rem = line.EffectiveCountedQty % _displayFactor;
+                    line.CountedQty = PackagingUnitRules.ToBaseQuantity(counted, _displayFactor) + rem;
+                }
+            }
             line.LineNotes = Convert.ToString(row.Cells["Notes"].Value);
             row.Cells["Variance"].Value = line.Variance;
         }
+    }
+
+    private void SyncDisplayUnitFromCombo()
+    {
+        _displayFactor = _cmbCountUnit.SelectedIndex switch
+        {
+            1 => 10,
+            2 => 100,
+            _ => 1
+        };
+        _displayUnitName = _cmbCountUnit.SelectedIndex switch
+        {
+            1 => PackagingUnitNames.Pack,
+            2 => PackagingUnitNames.Carton,
+            _ => PackagingUnitNames.Base
+        };
+        if (_gridLines.Columns["Book"] is { } book)
+            book.HeaderText = _displayFactor <= 1 ? "دفتري (حبة)" : $"دفتري ({_displayUnitName})";
+        if (_gridLines.Columns["Counted"] is { } counted)
+            counted.HeaderText = _displayFactor <= 1 ? "فعلي (حبة)" : $"فعلي ({_displayUnitName})";
     }
 
     private void StartSession()

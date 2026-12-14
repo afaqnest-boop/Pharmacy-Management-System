@@ -47,13 +47,16 @@ public static class AppNavKeys
     public const string Users = "users";
     public const string Settings = "settings";
 
+    /// <summary>
+    /// Canonical sidebar / permissions order (top→bottom): daily ops → stock/supply → admin.
+    /// </summary>
     public static readonly (string Key, string Title)[] All =
     [
         (Dashboard, "لوحة التحكم"),
         (Pos, "نقطة البيع"),
+        (Customers, "العملاء"),
         (Inventory, "المخزون"),
         (InventoryCount, "الجرد"),
-        (Customers, "العملاء"),
         (Purchases, "المشتريات"),
         (Suppliers, "الموردون"),
         (Reports, "التقارير"),
@@ -61,11 +64,15 @@ public static class AppNavKeys
         (Settings, "الإعدادات")
     ];
 
+    public static readonly string[] DailyOpsKeys = [Dashboard, Pos, Customers];
+    public static readonly string[] StockSupplyKeys = [Inventory, InventoryCount, Purchases, Suppliers];
+    public static readonly string[] AdminKeys = [Reports, Users, Settings];
+
     public static readonly string[] AdminDefaults =
         All.Select(x => x.Key).ToArray();
 
     public static readonly string[] CashierDefaults =
-        [Dashboard, Pos, Inventory, InventoryCount, Customers];
+        [Dashboard, Pos, Customers, Inventory, InventoryCount];
 
     public static string Serialize(IEnumerable<string> keys) =>
         string.Join(",", keys.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct(StringComparer.OrdinalIgnoreCase));

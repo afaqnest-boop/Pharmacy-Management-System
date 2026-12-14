@@ -26,6 +26,9 @@ public sealed class MedicineEditorForm : KryptonForm
     private readonly Label _lblPurchase = new();
     private readonly Label _lblSale = new();
     private readonly Label _lblReorder = new();
+    private readonly Label _lblPackFactor = new();
+    private readonly Label _lblCartonFactor = new();
+    private readonly Label _lblPackHint = new();
     private readonly Label _lblHint = new();
     private readonly KryptonTextBox _txtBarcode = new();
     private readonly KryptonTextBox _txtArabicName = new();
@@ -36,6 +39,8 @@ public sealed class MedicineEditorForm : KryptonForm
     private readonly KryptonNumericUpDown _numPurchasePrice = new();
     private readonly KryptonNumericUpDown _numSalePrice = new();
     private readonly KryptonNumericUpDown _numReorder = new();
+    private readonly KryptonNumericUpDown _numPackFactor = new();
+    private readonly KryptonNumericUpDown _numCartonFactor = new();
     private readonly KryptonButton _btnSave = new() { Text = "حفظ الدواء" };
     private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
 
@@ -47,8 +52,8 @@ public sealed class MedicineEditorForm : KryptonForm
         _existing = existing;
 
         Text = existing is null ? "إضافة دواء جديد" : $"تعديل الدواء: {existing.ArabicName}";
-        Size = new Size(640, 780);
-        MinimumSize = new Size(620, 740);
+        Size = new Size(640, 900);
+        MinimumSize = new Size(620, 860);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -76,6 +81,11 @@ public sealed class MedicineEditorForm : KryptonForm
         StyleFieldLabel(_lblPurchase, "\u200Fسعر الشراء الافتراضي");
         StyleFieldLabel(_lblSale, "\u200Fسعر البيع للجمهور\u200E *");
         StyleFieldLabel(_lblReorder, "\u200Fحد إعادة الطلب للتنبيه");
+        StyleFieldLabel(_lblPackFactor, "\u200Fباكت = كم حبة (0 = بدون)");
+        StyleFieldLabel(_lblCartonFactor, "\u200Fكرتون = كم حبة (0 = بدون)");
+        StyleFieldLabel(_lblPackHint,
+            "\u200Fالمخزون يُحفظ دائماً بالحبة. الباكت/الكرتون يحوّلان مباشرة إلى حبة (بدون تداخل).",
+            muted: true);
         StyleFieldLabel(_lblHint,
             "\u200Fالتسجيل يضيف الدواء للكتالوج فقط — الكمية تُضاف لاحقاً من المشتريات.",
             muted: true);
@@ -101,6 +111,12 @@ public sealed class MedicineEditorForm : KryptonForm
         _numReorder.Maximum = 100_000;
         _numReorder.Value = 10;
         AppTheme.StyleNumeric(_numReorder);
+        _numPackFactor.Maximum = 100_000;
+        _numPackFactor.Minimum = 0;
+        AppTheme.StyleNumeric(_numPackFactor);
+        _numCartonFactor.Maximum = 100_000;
+        _numCartonFactor.Minimum = 0;
+        AppTheme.StyleNumeric(_numCartonFactor);
 
         if (existing is not null)
         {
@@ -113,10 +129,17 @@ public sealed class MedicineEditorForm : KryptonForm
             _numPurchasePrice.Value = Money.ToDecimal(existing.DefaultPurchasePriceMinor);
             _numSalePrice.Value = Money.ToDecimal(existing.SalePriceMinor);
             _numReorder.Value = existing.ReorderLevel;
+            var units = _services.MedicineUnits.ListForMedicine(existing.Id);
+            var pack = units.FirstOrDefault(u => u.UnitNameAr == PackagingUnitNames.Pack);
+            var carton = units.FirstOrDefault(u => u.UnitNameAr == PackagingUnitNames.Carton);
+            if (pack is not null) _numPackFactor.Value = pack.FactorToBase;
+            if (carton is not null) _numCartonFactor.Value = carton.FactorToBase;
         }
         else
         {
             _txtUnit.Text = "أقراص";
+            _numPackFactor.Value = 10;
+            _numCartonFactor.Value = 100;
         }
 
         foreach (Control c in new Control[]
@@ -126,7 +149,9 @@ public sealed class MedicineEditorForm : KryptonForm
                      _lblScientific, _txtScientific, _lblCategory, _txtCategory,
                      _lblStrength, _txtStrength, _lblUnit, _txtUnit,
                      _lblPurchase, _numPurchasePrice, _lblSale, _numSalePrice,
-                     _lblReorder, _numReorder, _lblHint
+                     _lblReorder, _numReorder,
+                     _lblPackFactor, _numPackFactor, _lblCartonFactor, _numCartonFactor,
+                     _lblPackHint, _lblHint
                  })
         {
             _body.Controls.Add(c);
@@ -233,6 +258,12 @@ public sealed class MedicineEditorForm : KryptonForm
         _numReorder.SetBounds(xPrimary, y, colW, inputH);
         y += inputH + gapRows;
 
+        PlacePair(_lblPackFactor, _numPackFactor, _lblCartonFactor, _numCartonFactor);
+
+        _lblPackHint.SetBounds(pad.Left, y, contentW, 44);
+        _lblPackHint.TextAlign = ContentAlignment.TopRight;
+        y += 48;
+
         _lblHint.SetBounds(pad.Left, y, contentW, 52);
         _lblHint.TextAlign = ContentAlignment.TopRight;
         y += 56 + pad.Bottom;
@@ -292,6 +323,14 @@ public sealed class MedicineEditorForm : KryptonForm
             med.IsActive = true;
 
             SavedMedicine = _services.MedicineRegistration.RegisterOrUpdate(med);
+
+            var extras = new List<(string NameAr, int Factor)>();
+            if (_numPackFactor.Value >= 1)
+                extras.Add((PackagingUnitNames.Pack, (int)_numPackFactor.Value));
+            if (_numCartonFactor.Value >= 1)
+                extras.Add((PackagingUnitNames.Carton, (int)_numCartonFactor.Value));
+            _services.MedicineUnits.ReplaceForMedicine(SavedMedicine.Id, extras);
+
             DialogResult = DialogResult.OK;
             Close();
         }
