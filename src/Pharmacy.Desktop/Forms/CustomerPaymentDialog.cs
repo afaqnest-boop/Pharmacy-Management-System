@@ -12,10 +12,21 @@ public sealed class CustomerPaymentDialog : KryptonForm
     private readonly AppServices _services;
     private readonly Customer _customer;
     private readonly Sale _sale;
+    private readonly Label _lblSummary = new();
+    private readonly Label _lblAmount = new();
+    private readonly Label _lblMethod = new();
+    private readonly Label _lblNotes = new();
     private readonly KryptonNumericUpDown _numAmount = new();
     private readonly KryptonComboBox _cmbMethod = new();
     private readonly KryptonTextBox _txtNotes = new();
+    private readonly KryptonButton _btnSave = new() { Text = "تأكيد الدفعة" };
+    private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
+    private readonly Panel _body = new();
+    private readonly Panel _footer = new();
     private readonly string _clientRequestId = Guid.NewGuid().ToString("D");
+
+    /// <summary>Amount the dialog offers to collect. This is collectible debt, not the original unpaid total.</summary>
+    public long SuggestedAmountMinor => Money.FromDecimal(_numAmount.Value);
 
     public CustomerPaymentDialog(AppServices services, Customer customer, Sale sale)
     {
@@ -23,74 +34,191 @@ public sealed class CustomerPaymentDialog : KryptonForm
         _customer = customer;
         _sale = sale;
 
-        Text = $"تسجيل دفعة — {sale.InvoiceNumber}";
-        Size = new Size(440, 380);
+        Text = "تسجيل دفعة من العميل";
+        Size = new Size(480, 480);
+        MinimumSize = new Size(460, 440);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
         AppTheme.ConfigureRtlForm(this);
+        RightToLeftLayout = false;
+        AppTheme.ApplyFormHeader(this, lightChrome: true);
 
         var cur = services.CurrentSettings.CurrencySymbol;
-        var body = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(22, 14, 22, 10) };
-        body.Controls.Add(new Label
-        {
-            Text = $"العميل: {customer.Name}\nالمتبقي على الفاتورة: {Money.Format(sale.RemainingMinor, cur)}",
-            Font = AppTheme.FontBold(10f),
-            ForeColor = AppTheme.TextPrimary,
-            Dock = DockStyle.Top,
-            Height = 48,
-            TextAlign = ContentAlignment.TopRight
-        });
+
+        _body.Dock = DockStyle.Fill;
+        _body.BackColor = Color.White;
+        _body.Padding = new Padding(28, 16, 28, 12);
+        _body.RightToLeft = RightToLeft.No;
+
+        var due = sale.CollectibleRemainingMinor;
+        _lblSummary.Text =
+            $"\u200Fالعميل: {customer.Name}\nالمتبقي على الفاتورة {sale.InvoiceNumber}: {Money.Format(due, cur)}";
+        _lblSummary.Font = AppTheme.FontBold(10f);
+        _lblSummary.ForeColor = AppTheme.TextPrimary;
+        _lblSummary.AutoSize = false;
+        _lblSummary.AutoEllipsis = false;
+        _lblSummary.RightToLeft = RightToLeft.No;
+        _lblSummary.TextAlign = ContentAlignment.TopRight;
+        _lblSummary.Padding = new Padding(4, 4, 4, 4);
+        _lblSummary.BackColor = Color.White;
+
+        StyleFieldLabel(_lblAmount, $"\u200Fمبلغ الدفعة ({cur})");
+        StyleFieldLabel(_lblMethod, "\u200Fطريقة الدفع");
+        StyleFieldLabel(_lblNotes, "\u200Fمرجع / ملاحظات — اختياري");
 
         _numAmount.DecimalPlaces = 2;
-        _numAmount.Maximum = Money.ToDecimal(sale.RemainingMinor);
-        _numAmount.Minimum = 0.01m;
-        _numAmount.Value = Money.ToDecimal(sale.RemainingMinor);
+        if (due <= 0)
+        {
+            _numAmount.Minimum = 0;
+            _numAmount.Maximum = 0;
+            _numAmount.Value = 0;
+        }
+        else
+        {
+            var payable = Money.ToDecimal(due);
+            _numAmount.Maximum = payable;
+            _numAmount.Minimum = 0.01m;
+            _numAmount.Value = payable;
+        }
         AppTheme.StyleNumeric(_numAmount, 12f);
-        AddRow(body, $"مبلغ الدفعة ({cur})", _numAmount);
 
         _cmbMethod.DropDownStyle = ComboBoxStyle.DropDownList;
         _cmbMethod.Items.AddRange(["نقدي", "بطاقة", "تحويل بنكي", "أخرى"]);
         _cmbMethod.SelectedIndex = 0;
         AppTheme.StyleCombo(_cmbMethod);
-        AddRow(body, "طريقة الدفع", _cmbMethod);
+        StyleArabicCombo(_cmbMethod);
 
         AppTheme.StyleTextBox(_txtNotes);
-        AddRow(body, "مرجع / ملاحظات (اختياري)", _txtNotes);
+        _txtNotes.RightToLeft = RightToLeft.Yes;
+        AppTheme.ProtectInputBorders(_txtNotes);
 
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 58, BackColor = Color.White, Padding = new Padding(22, 10, 22, 10) };
-        var btnSave = new KryptonButton { Text = "تأكيد الدفعة", Dock = DockStyle.Right, Width = 140 };
-        AppTheme.StyleSuccessButton(btnSave, 10f);
-        btnSave.Click += (_, _) => Save();
-        var btnCancel = new KryptonButton { Text = "إلغاء", Dock = DockStyle.Left, Width = 100 };
-        AppTheme.StyleSecondaryButton(btnCancel, 10f);
-        btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
-        footer.Controls.Add(btnCancel);
-        footer.Controls.Add(btnSave);
+        _body.Controls.Add(_lblSummary);
+        _body.Controls.Add(_lblAmount);
+        _body.Controls.Add(_numAmount);
+        _body.Controls.Add(_lblMethod);
+        _body.Controls.Add(_cmbMethod);
+        _body.Controls.Add(_lblNotes);
+        _body.Controls.Add(_txtNotes);
+        _body.Resize += (_, _) => LayoutBody();
+
+        const int btnH = 46;
+        _footer.Dock = DockStyle.Bottom;
+        _footer.Height = btnH + 32;
+        _footer.BackColor = Color.White;
+        _footer.Padding = new Padding(28, 14, 28, 14);
+        _footer.RightToLeft = RightToLeft.No;
+
+        AppTheme.StyleSuccessButton(_btnSave, 10f);
+        AppTheme.StyleSecondaryButton(_btnCancel, 10f);
+        PolishDialogButton(_btnSave, btnH, 140);
+        PolishDialogButton(_btnCancel, btnH, 120);
+        _btnSave.Click += (_, _) => Save();
+        _btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+        _footer.Controls.Add(_btnCancel);
+        _footer.Controls.Add(_btnSave);
+        _footer.Resize += (_, _) => LayoutFooter(btnH);
 
         var host = AppTheme.ClientHost(this);
-        host.Controls.Add(body);
-        host.Controls.Add(footer);
-        AcceptButton = btnSave;
+        host.Controls.Add(_body);
+        host.Controls.Add(_footer);
+        AcceptButton = _btnSave;
+        CancelButton = _btnCancel;
+
+        Shown += (_, _) =>
+        {
+            AppTheme.ApplyFormHeader(this, lightChrome: true);
+            PolishDialogButton(_btnSave, btnH, 140);
+            PolishDialogButton(_btnCancel, btnH, 120);
+            LayoutBody();
+            LayoutFooter(btnH);
+        };
     }
 
-    private static void AddRow(Panel parent, string label, Control ctrl)
+    private static void StyleFieldLabel(Label lbl, string text)
     {
-        var p = new Panel { Dock = DockStyle.Top, Height = 64 };
-        ctrl.Dock = DockStyle.Top;
-        p.Controls.Add(ctrl);
-        p.Controls.Add(new Label
+        lbl.Text = text;
+        lbl.Font = AppTheme.FontBold(10.5f);
+        lbl.ForeColor = AppTheme.TextPrimary;
+        lbl.AutoSize = false;
+        lbl.AutoEllipsis = false;
+        lbl.RightToLeft = RightToLeft.No;
+        lbl.TextAlign = ContentAlignment.MiddleRight;
+        lbl.Padding = new Padding(4, 4, 4, 4);
+        lbl.BackColor = Color.White;
+    }
+
+    private static void StyleArabicCombo(KryptonComboBox combo)
+    {
+        combo.RightToLeft = RightToLeft.No;
+        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
+        combo.StateCommon.ComboBox.Content.Padding = new Padding(12, 6, 36, 6);
+        combo.StateNormal.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
+        combo.StateActive.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
+        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Far;
+    }
+
+    private void LayoutBody()
+    {
+        var pad = _body.Padding;
+        var w = Math.Max(40, _body.ClientSize.Width - pad.Horizontal);
+        var x = pad.Left;
+        var y = pad.Top;
+        var labelH = Math.Max(AppTheme.CaptionHeight(10.5f), 34);
+        const int gapLabelField = 8;
+        const int gapFields = 14;
+        var inputH = Math.Max(AppTheme.InputHeight(), 40);
+
+        _lblSummary.SetBounds(x, y, w, 56);
+        y += 56 + 12;
+
+        void Place(Label label, Control field)
         {
-            Text = label,
-            Font = AppTheme.FontBold(9.5f),
-            ForeColor = AppTheme.TextPrimary,
-            Dock = DockStyle.Top,
-            Height = 22,
-            TextAlign = ContentAlignment.MiddleRight
-        });
-        parent.Controls.Add(p);
-        p.BringToFront();
+            label.SetBounds(x, y, w, labelH);
+            y += labelH + gapLabelField;
+            field.SetBounds(x, y, w, inputH);
+            y += inputH + gapFields;
+        }
+
+        Place(_lblAmount, _numAmount);
+        Place(_lblMethod, _cmbMethod);
+        Place(_lblNotes, _txtNotes);
+    }
+
+    private void LayoutFooter(int btnH)
+    {
+        const int gap = 10;
+        _btnSave.Size = new Size(Math.Max(140, _btnSave.Width), btnH);
+        _btnCancel.Size = new Size(Math.Max(120, _btnCancel.Width), btnH);
+        _btnSave.Location = new Point(_footer.ClientSize.Width - _footer.Padding.Right - _btnSave.Width, _footer.Padding.Top);
+        _btnCancel.Location = new Point(_btnSave.Left - gap - _btnCancel.Width, _footer.Padding.Top);
+    }
+
+    private static void PolishDialogButton(KryptonButton btn, int height, int minWidth)
+    {
+        var font = btn.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10f);
+        var textW = TextRenderer.MeasureText(btn.Text, font).Width;
+        var pad = new Padding(20, 8, 20, 8);
+        var width = Math.Max(minWidth, textW + pad.Horizontal + 16);
+        btn.MinimumSize = new Size(width, height);
+        btn.Size = new Size(width, height);
+        foreach (var content in new[]
+                 {
+                     btn.StateCommon.Content,
+                     btn.StateNormal.Content,
+                     btn.StateTracking.Content,
+                     btn.StatePressed.Content,
+                     btn.StateDisabled.Content,
+                     btn.OverrideDefault.Content,
+                     btn.OverrideFocus.Content
+                 })
+        {
+            content.Padding = pad;
+            content.ShortText.Trim = PaletteTextTrim.Hide;
+            content.ShortText.TextH = PaletteRelativeAlign.Center;
+            content.ShortText.TextV = PaletteRelativeAlign.Center;
+        }
     }
 
     private void Save()
@@ -110,7 +238,7 @@ public sealed class CustomerPaymentDialog : KryptonForm
                 _sale.Id,
                 Money.FromDecimal(_numAmount.Value),
                 method,
-                _services.CurrentUser!.Id,
+                _services.RequireUserId(),
                 string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim(),
                 _clientRequestId);
 
@@ -119,8 +247,7 @@ public sealed class CustomerPaymentDialog : KryptonForm
         }
         catch (Exception ex)
         {
-            KryptonMessageBox.Show(this, ex.Message, "تعذر تسجيل الدفعة",
-                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Error);
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر تسجيل الدفعة");
         }
     }
 }

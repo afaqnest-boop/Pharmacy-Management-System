@@ -69,7 +69,7 @@ public sealed class SyncRepository
             SELECT SeqNo, EventId, AggregateType, AggregateId, Operation, SchemaVersion,
                    PayloadJson, CreatedAtUtc, Status, RetryCount, NextAttemptAtUtc, LastError, SyncedAtUtc
             FROM SyncOutbox
-            ORDER BY SeqNo DESC
+            ORDER BY CreatedAtUtc DESC, SeqNo DESC
             LIMIT @Limit;
             """;
         cmd.Parameters.AddWithValue("@Limit", limit);
@@ -316,6 +316,10 @@ public sealed class SyncRepository
                     upsert.Parameters.AddWithValue("@DeletedAt", (object?)sup.DeletedAtUtc ?? DBNull.Value);
                     upsert.ExecuteNonQuery();
                 }
+                else if (ev.AggregateType == SyncAggregateTypes.MedicinePackaging)
+                {
+                    ApplyPackaging(conn, tx, ev);
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(nextCursor))
@@ -332,6 +336,64 @@ public sealed class SyncRepository
                 curCmd.ExecuteNonQuery();
             }
         });
+    }
+
+    private static void ApplyPackaging(SqliteConnection conn, SqliteTransaction tx, SyncPullEvent ev)
+    {
+        var payload = JsonSerializer.Deserialize<MedicinePackagingPayload>(ev.PayloadJson, JsonOptions);
+        if (payload is null || string.IsNullOrWhiteSpace(payload.MedicineId))
+            return;
+
+        var incoming = string.IsNullOrWhiteSpace(payload.UpdatedAtUtc) ? ev.UpdatedAtUtc : payload.UpdatedAtUtc;
+        using (var check = conn.CreateCommand())
+        {
+            check.Transaction = tx;
+            check.CommandText = "SELECT MAX(UpdatedAtUtc) FROM MedicineUnits WHERE MedicineId = @Id;";
+            check.Parameters.AddWithValue("@Id", payload.MedicineId);
+            var local = check.ExecuteScalar()?.ToString();
+            if (!string.IsNullOrWhiteSpace(local) && string.CompareOrdinal(local, incoming) > 0)
+                return;
+        }
+
+        using (var soft = conn.CreateCommand())
+        {
+            soft.Transaction = tx;
+            soft.CommandText = """
+                UPDATE MedicineUnits
+                SET IsActive = 0, UpdatedAtUtc = @Now
+                WHERE MedicineId = @Id AND UnitNameAr <> @Base;
+                """;
+            soft.Parameters.AddWithValue("@Now", incoming);
+            soft.Parameters.AddWithValue("@Id", payload.MedicineId);
+            soft.Parameters.AddWithValue("@Base", PackagingUnitNames.Base);
+            soft.ExecuteNonQuery();
+        }
+
+        foreach (var unit in payload.Units)
+        {
+            if (string.IsNullOrWhiteSpace(unit.UnitNameAr))
+                continue;
+            var name = unit.UnitNameAr.Trim();
+            var factor = string.Equals(name, PackagingUnitNames.Base, StringComparison.Ordinal) ? 1 : Math.Max(1, unit.FactorToBase);
+            using var upsert = conn.CreateCommand();
+            upsert.Transaction = tx;
+            upsert.CommandText = """
+                INSERT INTO MedicineUnits (Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive, UpdatedAtUtc)
+                VALUES (@Id, @MedicineId, @Name, @Factor, @Sort, 1, @Now)
+                ON CONFLICT(MedicineId, UnitNameAr) DO UPDATE SET
+                    FactorToBase = excluded.FactorToBase,
+                    SortOrder = excluded.SortOrder,
+                    IsActive = 1,
+                    UpdatedAtUtc = excluded.UpdatedAtUtc;
+                """;
+            upsert.Parameters.AddWithValue("@Id", string.IsNullOrWhiteSpace(unit.Id) ? Guid.NewGuid().ToString("D") : unit.Id);
+            upsert.Parameters.AddWithValue("@MedicineId", payload.MedicineId);
+            upsert.Parameters.AddWithValue("@Name", name);
+            upsert.Parameters.AddWithValue("@Factor", factor);
+            upsert.Parameters.AddWithValue("@Sort", unit.SortOrder);
+            upsert.Parameters.AddWithValue("@Now", incoming);
+            upsert.ExecuteNonQuery();
+        }
     }
 
     private static void UpdateLastSyncError(SqliteConnection conn, SqliteTransaction tx, string errorMessage)

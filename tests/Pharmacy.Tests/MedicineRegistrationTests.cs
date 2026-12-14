@@ -14,7 +14,7 @@ public sealed class MedicineRegistrationTests
         using var fx = new TestDatabaseFixture();
         var reg = new MedicineRegistrationService(fx.Medicines);
 
-        var saved = reg.RegisterOrUpdate(new Medicine
+        var saved = reg.AsAdmin(fx, new Medicine
         {
             ArabicName = "Panadol",
             Strength = "500mg",
@@ -42,7 +42,7 @@ public sealed class MedicineRegistrationTests
         using var fx = new TestDatabaseFixture();
         var reg = new MedicineRegistrationService(fx.Medicines);
 
-        var ex = Assert.Throws<ArgumentException>(() => reg.RegisterOrUpdate(new Medicine
+        var ex = Assert.Throws<ArgumentException>(() => reg.AsAdmin(fx, new Medicine
         {
             ArabicName = "   ",
             SalePriceMinor = 100
@@ -63,7 +63,7 @@ public sealed class MedicineRegistrationTests
         using var fx = new TestDatabaseFixture();
         var reg = new MedicineRegistrationService(fx.Medicines);
 
-        var first = reg.RegisterOrUpdate(new Medicine
+        var first = reg.AsAdmin(fx, new Medicine
         {
             ArabicName = "Medicine A",
             Barcode = "BC-100",
@@ -73,7 +73,7 @@ public sealed class MedicineRegistrationTests
         Assert.Equal("BC-100", first.Barcode);
         Assert.Equal(0, fx.Medicines.GetById(first.Id)!.TotalQuantity);
 
-        var withoutBarcode = reg.RegisterOrUpdate(new Medicine
+        var withoutBarcode = reg.AsAdmin(fx, new Medicine
         {
             ArabicName = "Medicine B",
             Barcode = null,
@@ -82,7 +82,7 @@ public sealed class MedicineRegistrationTests
         });
         Assert.Null(withoutBarcode.Barcode);
 
-        var dup = Assert.Throws<ArgumentException>(() => reg.RegisterOrUpdate(new Medicine
+        var dup = Assert.Throws<ArgumentException>(() => reg.AsAdmin(fx, new Medicine
         {
             ArabicName = "Medicine C",
             Barcode = "BC-100",
@@ -98,8 +98,8 @@ public sealed class MedicineRegistrationTests
         using var fx = new TestDatabaseFixture();
         var reg = new MedicineRegistrationService(fx.Medicines);
 
-        reg.RegisterOrUpdate(new Medicine { ArabicName = "Panadol", Strength = "500mg", SalePriceMinor = 300, Unit = "Tablets" });
-        var second = reg.RegisterOrUpdate(new Medicine { ArabicName = "Panadol Extra", Strength = "650mg", SalePriceMinor = 400, Unit = "Tablets" });
+        reg.AsAdmin(fx, new Medicine { ArabicName = "Panadol", Strength = "500mg", SalePriceMinor = 300, Unit = "Tablets" });
+        var second = reg.AsAdmin(fx, new Medicine { ArabicName = "Panadol Extra", Strength = "650mg", SalePriceMinor = 400, Unit = "Tablets" });
 
         Assert.Equal(2, reg.GetActiveCatalog().Count);
         Assert.Contains(reg.GetActiveCatalog(), m => m.Id == second.Id);
@@ -111,7 +111,7 @@ public sealed class MedicineRegistrationTests
         using var fx = new TestDatabaseFixture();
         var reg = new MedicineRegistrationService(fx.Medicines);
 
-        var panadol = reg.RegisterOrUpdate(new Medicine
+        var panadol = reg.AsAdmin(fx, new Medicine
         {
             ArabicName = "Panadol",
             Strength = "500mg",
@@ -128,11 +128,11 @@ public sealed class MedicineRegistrationTests
     {
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var supplier = fx.Suppliers.Save(new Supplier { Name = "مورد الاختبار" });
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد الاختبار" });
         var reg = new MedicineRegistrationService(fx.Medicines);
         var receiving = new PurchaseReceivingService(fx.Purchases);
 
-        var panadol = reg.RegisterOrUpdate(new Medicine
+        var panadol = reg.AsAdmin(fx, new Medicine
         {
             ArabicName = "Panadol",
             Strength = "500mg",
@@ -221,12 +221,12 @@ public sealed class MedicineRegistrationTests
             using (var fx = new TestDatabaseFixture(dbPath, deleteOnDispose: false))
             {
                 var admin = fx.Users.Authenticate("admin", "1234")!;
-                var supplier = fx.Suppliers.Save(new Supplier { Name = "مورد الاختبار" });
+                var supplier = fx.SaveSupplier(new Supplier { Name = "مورد الاختبار" });
                 supplierId = supplier.Id;
                 var reg = new MedicineRegistrationService(fx.Medicines);
                 var receiving = new PurchaseReceivingService(fx.Purchases);
 
-                var panadol = reg.RegisterOrUpdate(new Medicine
+                var panadol = reg.AsAdmin(fx, new Medicine
                 {
                     ArabicName = "Panadol",
                     Strength = "500mg",
@@ -290,10 +290,10 @@ public sealed class MedicineRegistrationTests
     public void Register_DoesNotCreatePurchaseOrSupplierDebt()
     {
         using var fx = new TestDatabaseFixture();
-        var supplierBefore = fx.Suppliers.Save(new Supplier { Name = "مورد ثابت", BalanceMinor = 0 });
+        var supplierBefore = fx.SaveSupplier(new Supplier { Name = "مورد ثابت", BalanceMinor = 0 });
         var reg = new MedicineRegistrationService(fx.Medicines);
 
-        reg.RegisterOrUpdate(new Medicine
+        reg.AsAdmin(fx, new Medicine
         {
             ArabicName = "Panadol",
             Strength = "500mg",

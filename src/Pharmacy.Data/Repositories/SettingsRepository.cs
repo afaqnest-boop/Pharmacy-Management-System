@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Security;
@@ -54,10 +55,11 @@ public sealed class SettingsRepository
         };
     }
 
-    public void SaveSettings(PharmacySettings settings, bool enqueueSync = true)
+    public void SaveSettings(PharmacySettings settings, bool enqueueSync = true, string? actingUserId = null)
     {
         _uow.Execute((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.SettingsWrite);
             var now = UtcClock.NowIso();
             Upsert(conn, tx, "PharmacyName", settings.PharmacyName.Trim(), false, now);
             Upsert(conn, tx, "Phone", settings.Phone.Trim(), false, now);

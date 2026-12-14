@@ -72,7 +72,8 @@ public static class ReceiptPrinter
         if (isThermal)
         {
             // 80mm thermal roll (~315 hundredths of inch width), dynamic height based on item count
-            var heightHundredths = Math.Max(480, 340 + sale.Items.Count * 28);
+            var voidBanner = sale.Status == SaleStatuses.Voided ? 80 : 0;
+            var heightHundredths = Math.Max(480, 340 + sale.Items.Count * 28 + voidBanner);
             doc.DefaultPageSettings.PaperSize = new PaperSize("Thermal80mm", 315, heightHundredths);
             doc.DefaultPageSettings.Margins = new Margins(12, 12, 12, 12);
         }
@@ -139,6 +140,14 @@ public static class ReceiptPrinter
             DrawCenter($"هاتف: {settings.Phone}", fSmall, 16);
 
         DrawLine();
+        if (sale.Status == SaleStatuses.Voided)
+        {
+            DrawCenter("فاتورة ملغاة", fBold);
+            if (!string.IsNullOrWhiteSpace(sale.VoidReason))
+                DrawCenter(sale.VoidReason, fSmall, 16);
+            if (!string.IsNullOrWhiteSpace(sale.VoidedAtUtc))
+                DrawPair("تاريخ الإلغاء:", UtcClock.FormatLocalDateTime(sale.VoidedAtUtc), fSmall, 16);
+        }
         DrawPair("رقم الفاتورة:", sale.InvoiceNumber, fBold);
         DrawPair("التاريخ:", UtcClock.FormatLocalDateTime(sale.SaleDateUtc), fReg);
         if (!string.IsNullOrWhiteSpace(sale.CustomerName))
@@ -160,18 +169,28 @@ public static class ReceiptPrinter
 
         // Consolidate same medicine lines for a brief, clean buyer invoice
         var grouped = sale.Items
-            .GroupBy(i => new { i.MedicineId, i.MedicineArabicName, i.UnitPriceMinor })
-            .Select(grp => new
+            .GroupBy(i => new { i.MedicineId, i.MedicineArabicName, i.UnitPriceMinor, i.PackagingUnitNameAr, i.PackagingFactor })
+            .Select(grp =>
             {
-                Name = grp.Key.MedicineArabicName,
-                Qty = grp.Sum(x => x.Quantity),
-                LineTotal = grp.Sum(x => x.LineTotalMinor)
+                var baseQty = grp.Sum(x => x.Quantity);
+                var packQty = grp.Select(x => x.PackagingQty).FirstOrDefault(q => q.HasValue);
+                var factor = grp.Key.PackagingFactor < 1 ? 1 : grp.Key.PackagingFactor;
+                var unit = string.IsNullOrWhiteSpace(grp.Key.PackagingUnitNameAr) ? "حبة" : grp.Key.PackagingUnitNameAr!;
+                var qtyLabel = packQty.HasValue && factor > 1
+                    ? $"{packQty.Value} {unit}"
+                    : $"{baseQty} {(factor > 1 ? unit : "حبة")}";
+                return new
+                {
+                    Name = grp.Key.MedicineArabicName,
+                    QtyLabel = qtyLabel,
+                    LineTotal = grp.Sum(x => x.LineTotalMinor)
+                };
             });
 
         foreach (var item in grouped)
         {
             g.DrawString(item.Name, fReg, Brushes.Black, new RectangleF(left + colTotalW + colQtyW, y, colNameW, 20), sfRight);
-            g.DrawString(item.Qty.ToString(), fReg, Brushes.Black, new RectangleF(left + colTotalW, y, colQtyW, 20), sfCenter);
+            g.DrawString(item.QtyLabel, fReg, Brushes.Black, new RectangleF(left + colTotalW, y, colQtyW, 20), sfCenter);
             g.DrawString(Money.Format(item.LineTotal), fReg, Brushes.Black, new RectangleF(left, y, colTotalW, 20), sfLeft);
             y += 20;
         }
@@ -223,6 +242,22 @@ public static class ReceiptPrinter
         g.DrawLine(penSolid, left, y, left + width, y);
         y += 12;
 
+        if (sale.Status == SaleStatuses.Voided)
+        {
+            g.DrawString("فاتورة ملغاة", fBold, Brushes.Black, new RectangleF(left, y, width, 22), sfCenter);
+            y += 22;
+            if (!string.IsNullOrWhiteSpace(sale.VoidReason))
+            {
+                g.DrawString(sale.VoidReason, fReg, Brushes.Black, new RectangleF(left, y, width, 22), sfCenter);
+                y += 22;
+            }
+            if (!string.IsNullOrWhiteSpace(sale.VoidedAtUtc))
+            {
+                g.DrawString($"تاريخ الإلغاء: {UtcClock.FormatLocalDateTime(sale.VoidedAtUtc)}", fReg, Brushes.Black, new RectangleF(left, y, width, 22), sfCenter);
+                y += 24;
+            }
+        }
+
         g.DrawString($"فاتورة بيع مختصرة رقم: {sale.InvoiceNumber}", fBold, Brushes.Black, new RectangleF(left, y, width, 22), sfRight);
         g.DrawString($"التاريخ: {UtcClock.FormatLocalDateTime(sale.SaleDateUtc)}", fReg, Brushes.Black, new RectangleF(left, y, width, 22), sfLeft);
         y += 24;
@@ -248,19 +283,29 @@ public static class ReceiptPrinter
         y += 28;
 
         var grouped = sale.Items
-            .GroupBy(i => new { i.MedicineId, i.MedicineArabicName, i.UnitPriceMinor })
-            .Select(grp => new
+            .GroupBy(i => new { i.MedicineId, i.MedicineArabicName, i.UnitPriceMinor, i.PackagingUnitNameAr, i.PackagingFactor })
+            .Select(grp =>
             {
-                Name = grp.Key.MedicineArabicName,
-                Qty = grp.Sum(x => x.Quantity),
-                UnitPrice = grp.Key.UnitPriceMinor,
-                LineTotal = grp.Sum(x => x.LineTotalMinor)
+                var baseQty = grp.Sum(x => x.Quantity);
+                var packQty = grp.Select(x => x.PackagingQty).FirstOrDefault(q => q.HasValue);
+                var factor = grp.Key.PackagingFactor < 1 ? 1 : grp.Key.PackagingFactor;
+                var unit = string.IsNullOrWhiteSpace(grp.Key.PackagingUnitNameAr) ? "حبة" : grp.Key.PackagingUnitNameAr!;
+                var qtyLabel = packQty.HasValue && factor > 1
+                    ? $"{packQty.Value} {unit}"
+                    : $"{baseQty} {(factor > 1 ? unit : "حبة")}";
+                return new
+                {
+                    Name = grp.Key.MedicineArabicName,
+                    QtyLabel = qtyLabel,
+                    UnitPrice = grp.Key.UnitPriceMinor,
+                    LineTotal = grp.Sum(x => x.LineTotalMinor)
+                };
             });
 
         foreach (var item in grouped)
         {
             g.DrawString(item.Name, fReg, Brushes.Black, new RectangleF(left + wTotal + wPrice + wQty, y + 2, wName - 6, 22), sfRight);
-            g.DrawString(item.Qty.ToString(), fReg, Brushes.Black, new RectangleF(left + wTotal + wPrice, y + 2, wQty, 22), sfCenter);
+            g.DrawString(item.QtyLabel, fReg, Brushes.Black, new RectangleF(left + wTotal + wPrice, y + 2, wQty, 22), sfCenter);
             g.DrawString(Money.Format(item.UnitPrice), fReg, Brushes.Black, new RectangleF(left + wTotal, y + 2, wPrice, 22), sfCenter);
             g.DrawString(Money.Format(item.LineTotal), fReg, Brushes.Black, new RectangleF(left + 6, y + 2, wTotal - 6, 22), sfLeft);
             y += 24;

@@ -22,10 +22,12 @@ public static class SyncAggregateTypes
     public const string Supplier = "Supplier";
     public const string Customer = "Customer";
     public const string Sale = "Sale";
+    public const string SaleReturn = "SaleReturn";
     public const string SalePayment = "SalePayment";
     public const string Purchase = "Purchase";
     public const string PurchasePayment = "PurchasePayment";
     public const string StockMovement = "StockMovement";
+    public const string MedicinePackaging = "MedicinePackaging";
     public const string User = "User";
     public const string AppSettings = "AppSettings";
 }
@@ -125,6 +127,13 @@ public sealed class SyncPullResponse
     public List<SyncPullEvent> Events { get; set; } = [];
     public string? NextCursor { get; set; }
     public bool HasMore { get; set; }
+}
+
+public sealed class MedicinePackagingPayload
+{
+    public string MedicineId { get; set; } = string.Empty;
+    public string UpdatedAtUtc { get; set; } = string.Empty;
+    public List<Pharmacy.Core.Entities.MedicineUnit> Units { get; set; } = [];
 }
 
 public interface ISyncTransport

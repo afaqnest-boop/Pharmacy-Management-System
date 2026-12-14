@@ -23,7 +23,10 @@ public sealed class SaleReportRow
     public int TotalUnits { get; set; }
     public long SubtotalMinor { get; set; }
     public long DiscountMinor { get; set; }
+    public string? DiscountReason { get; set; }
     public long NetTotalMinor { get; set; }
+    public long PaidAmountMinor { get; set; }
+    public long RemainingMinor => Math.Max(0, NetTotalMinor - PaidAmountMinor);
     public long EstimatedCostMinor { get; set; }
     public long EstimatedProfitMinor => NetTotalMinor - EstimatedCostMinor;
     public string Status { get; set; } = string.Empty;
@@ -35,6 +38,7 @@ public sealed class SalesReportSummary
     public int TotalUnitsSold { get; set; }
     public long TotalSalesMinor { get; set; }
     public long TotalDiscountsMinor { get; set; }
+    public long TotalCollectedMinor { get; set; }
     public long TotalCostMinor { get; set; }
     public long TotalProfitMinor => TotalSalesMinor - TotalCostMinor;
     public List<SaleReportRow> Rows { get; set; } = [];
@@ -49,6 +53,8 @@ public sealed class PurchaseReportRow
     public string SupplierInvoiceRef { get; set; } = string.Empty;
     public string RecordedByName { get; set; } = string.Empty;
     public int TotalUnits { get; set; }
+    public long SubtotalMinor { get; set; }
+    public long DiscountMinor { get; set; }
     public long TotalCostMinor { get; set; }
 }
 
@@ -57,6 +63,7 @@ public sealed class PurchasesReportSummary
     public int InvoiceCount { get; set; }
     public int TotalUnitsPurchased { get; set; }
     public long TotalPurchasesMinor { get; set; }
+    public long TotalDiscountsMinor { get; set; }
     public List<PurchaseReportRow> Rows { get; set; } = [];
 }
 
@@ -64,6 +71,7 @@ public sealed class DailyFinancialPoint
 {
     public string DateKey { get; set; } = string.Empty; // yyyy-MM-dd (local)
     public long SalesMinor { get; set; }
+    public long SalesDiscountsMinor { get; set; }
     public long PurchasesMinor { get; set; }
     public long ProfitMinor { get; set; }
     public int SalesCount { get; set; }
@@ -82,14 +90,44 @@ public sealed class TopSellingMedicineRow
 public sealed class FinancialPeriodSummary
 {
     public long TotalSalesMinor { get; set; }
+    public long TotalSalesDiscountsMinor { get; set; }
+    public int DiscountedSalesCount { get; set; }
     public int SalesInvoiceCount { get; set; }
     public long TotalPurchasesMinor { get; set; }
+    public long TotalPurchaseDiscountsMinor { get; set; }
     public int PurchaseInvoiceCount { get; set; }
     public long CostOfGoodsSoldMinor { get; set; }
     public long GrossProfitMinor => TotalSalesMinor - CostOfGoodsSoldMinor;
     public long NetCashFlowMinor => TotalSalesMinor - TotalPurchasesMinor;
     public List<DailyFinancialPoint> DailyBreakdown { get; set; } = [];
     public List<TopSellingMedicineRow> TopMedicines { get; set; } = [];
+}
+
+/// <summary>Per-cashier totals for sales, discounts, and collections (مقبوضات) in a period.</summary>
+public sealed class EmployeeSalesReportRow
+{
+    public string CashierUserId { get; set; } = string.Empty;
+    public string CashierName { get; set; } = string.Empty;
+    public int InvoiceCount { get; set; }
+    public int DiscountedInvoiceCount { get; set; }
+    public long SubtotalMinor { get; set; }
+    public long DiscountsMinor { get; set; }
+    public long NetSalesMinor { get; set; }
+    public long CollectedMinor { get; set; }
+    public long RemainingMinor { get; set; }
+    public long EstimatedCostMinor { get; set; }
+    public long EstimatedProfitMinor => NetSalesMinor - EstimatedCostMinor;
+}
+
+public sealed class EmployeeSalesReportSummary
+{
+    public int EmployeeCount { get; set; }
+    public int InvoiceCount { get; set; }
+    public long TotalNetSalesMinor { get; set; }
+    public long TotalDiscountsMinor { get; set; }
+    public long TotalCollectedMinor { get; set; }
+    public long TotalRemainingMinor { get; set; }
+    public List<EmployeeSalesReportRow> Rows { get; set; } = [];
 }
 
 public sealed class StockAlertItem

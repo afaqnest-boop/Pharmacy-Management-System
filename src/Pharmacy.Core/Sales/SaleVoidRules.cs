@@ -1,0 +1,24 @@
+using Pharmacy.Core.Entities;
+
+namespace Pharmacy.Core.Sales;
+
+/// <summary>
+/// Phase 5 void gate. Refunds of collected money are intentionally out of scope.
+/// </summary>
+public static class SaleVoidRules
+{
+    public const int MaxHistoryResults = 200;
+
+    public const string ReasonRequiredMessage = "أدخل سبب الإلغاء.";
+    public const string NotFoundMessage = "الفاتورة غير موجودة.";
+    public const string AlreadyVoidedMessage = "هذه الفاتورة ملغاة مسبقاً.";
+    public const string CollectedMoneyMessage =
+        "لا يمكن إلغاء هذه الفاتورة لأن عليها مبلغاً محصّلاً. الإلغاء متاح فقط للفاتورة التي لم يُدفع منها شيء، واسترجاع المبلغ غير متاح حالياً.";
+    public const string NotVoidableMessage = "لا يمكن إلغاء هذه الفاتورة.";
+    public const string HasReturnMessage = "لا يمكن إلغاء هذه الفاتورة لأن عليها مرتجعاً مسجلاً.";
+    public const string MissingBatchLinkMessage = "لا يمكن إلغاء الفاتورة لأن أحد بنودها غير مرتبط بتشغيلة.";
+    public const string MissingBatchMessage = "تعذر إرجاع الكمية لأن التشغيلة لم تعد موجودة.";
+
+    public static bool IsEligible(string? status, long paidAmountMinor) =>
+        status == SaleStatuses.Completed && paidAmountMinor == 0;
+}

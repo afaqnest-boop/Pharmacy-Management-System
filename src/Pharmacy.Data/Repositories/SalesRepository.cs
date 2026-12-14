@@ -2,16 +2,32 @@ using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
 using Pharmacy.Core.Sales;
+using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
+using Pharmacy.Data.Security;
 
 namespace Pharmacy.Data.Repositories;
 
-public sealed class SalesRepository
+public sealed partial class SalesRepository
 {
     private readonly SqliteConnectionFactory _factory;
     private readonly SqliteUnitOfWork _uow;
+
+    private const string SaleHeaderColumns = """
+        s.Id, s.PharmacyId, s.DeviceId, s.InvoiceNumber, s.SaleDateUtc, s.CustomerId, s.CustomerName,
+        s.SubtotalMinor, s.DiscountMinor, s.DiscountReason, s.NetTotalMinor, s.PaidAmountMinor, s.ChangeAmountMinor,
+        s.PaymentStatus, s.PaymentMethod, s.ClientRequestId, s.Status, s.CashierUserId, u.FullName, s.CreatedAtUtc,
+        s.VoidedAtUtc, s.VoidedByUserId, vu.FullName, s.VoidReason
+        """;
+
+    private const string SaleHeaderFrom = """
+        FROM Sales s
+        INNER JOIN Users u ON u.Id = s.CashierUserId
+        LEFT JOIN Users vu ON vu.Id = s.VoidedByUserId
+        """;
 
     public SalesRepository(SqliteConnectionFactory factory, SqliteUnitOfWork uow)
     {
@@ -38,8 +54,9 @@ public sealed class SalesRepository
         if (request.DiscountMinor > 0 && string.IsNullOrWhiteSpace(discountReason))
             throw new ArgumentException("أدخل سبب الخصم");
 
-        return _uow.Execute((conn, tx) =>
+        return _uow.ExecuteImmediate((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, request.CashierUserId, PharmacyOperation.SaleCheckout);
             var clientRequestId = string.IsNullOrWhiteSpace(request.ClientRequestId)
                 ? null
                 : request.ClientRequestId.Trim();
@@ -86,6 +103,14 @@ public sealed class SalesRepository
                 if (reqItem.UnitPriceMinor < 0)
                     throw new ArgumentException("سعر البيع يجب أن يكون موجباً.");
 
+                var packFactor = reqItem.PackagingFactor < 1 ? 1 : reqItem.PackagingFactor;
+                var packName = string.IsNullOrWhiteSpace(reqItem.PackagingUnitNameAr)
+                    ? PackagingUnitNames.Base
+                    : reqItem.PackagingUnitNameAr.Trim();
+                var packagingQty = reqItem.Quantity;
+                var baseQty = PackagingUnitRules.ToBaseQuantity(reqItem.Quantity, packFactor);
+                var baseUnitPrice = PackagingUnitRules.ToBaseUnitPrice(reqItem.UnitPriceMinor, packFactor);
+
                 // Lookup medicine name
                 string medicineName;
                 using (var medCmd = conn.CreateCommand())
@@ -120,13 +145,14 @@ public sealed class SalesRepository
                 }
 
                 var totalAvailable = batches.Sum(b => b.QtyRemaining);
-                if (totalAvailable < reqItem.Quantity)
+                if (totalAvailable < baseQty)
                 {
                     throw new InvalidOperationException(
-                        $"الكمية القابلة للبيع من '{medicineName}' غير كافية. المتاح (غير منتهي الصلاحية): {totalAvailable}، المطلوب: {reqItem.Quantity}.");
+                        $"الكمية القابلة للبيع من '{medicineName}' غير كافية. المتاح (غير منتهي الصلاحية): {totalAvailable} حبة، المطلوب: {baseQty} حبة.");
                 }
 
-                var remainingToDispense = reqItem.Quantity;
+                var remainingToDispense = baseQty;
+                var firstSlice = true;
                 foreach (var (batchId, qtyRemaining, unitCostMinor) in batches)
                 {
                     if (remainingToDispense <= 0) break;
@@ -154,7 +180,7 @@ public sealed class SalesRepository
                         }
                     }
 
-                    var lineTotal = reqItem.UnitPriceMinor * take;
+                    var lineTotal = baseUnitPrice * take;
                     subtotalMinor += lineTotal;
 
                     saleItems.Add(new SaleItem
@@ -165,10 +191,14 @@ public sealed class SalesRepository
                         MedicineArabicName = medicineName,
                         BatchId = batchId,
                         Quantity = take,
-                        UnitPriceMinor = reqItem.UnitPriceMinor,
+                        UnitPriceMinor = baseUnitPrice,
                         UnitCostMinor = unitCostMinor,
-                        LineTotalMinor = lineTotal
+                        LineTotalMinor = lineTotal,
+                        PackagingUnitNameAr = packName,
+                        PackagingQty = firstSlice ? packagingQty : null,
+                        PackagingFactor = packFactor
                     });
+                    firstSlice = false;
 
                     movements.Add(new StockMovement
                     {
@@ -292,10 +322,12 @@ public sealed class SalesRepository
                 insItem.CommandText = """
                     INSERT INTO SaleItems (
                         Id, SaleId, MedicineId, BatchId, Quantity,
-                        UnitPriceMinor, UnitCostMinor, LineTotalMinor
+                        UnitPriceMinor, UnitCostMinor, LineTotalMinor,
+                        PackagingUnitNameAr, PackagingQty, PackagingFactor
                     ) VALUES (
                         @Id, @SaleId, @MedicineId, @BatchId, @Quantity,
-                        @UnitPriceMinor, @UnitCostMinor, @LineTotalMinor
+                        @UnitPriceMinor, @UnitCostMinor, @LineTotalMinor,
+                        @PackagingUnitNameAr, @PackagingQty, @PackagingFactor
                     );
                     """;
                 insItem.Parameters.AddWithValue("@Id", item.Id);
@@ -306,35 +338,14 @@ public sealed class SalesRepository
                 insItem.Parameters.AddWithValue("@UnitPriceMinor", item.UnitPriceMinor);
                 insItem.Parameters.AddWithValue("@UnitCostMinor", item.UnitCostMinor);
                 insItem.Parameters.AddWithValue("@LineTotalMinor", item.LineTotalMinor);
+                insItem.Parameters.AddWithValue("@PackagingUnitNameAr", (object?)item.PackagingUnitNameAr ?? DBNull.Value);
+                insItem.Parameters.AddWithValue("@PackagingQty", (object?)item.PackagingQty ?? DBNull.Value);
+                insItem.Parameters.AddWithValue("@PackagingFactor", item.PackagingFactor < 1 ? 1 : item.PackagingFactor);
                 insItem.ExecuteNonQuery();
             }
 
             foreach (var movement in movements)
-            {
-                using var insMov = conn.CreateCommand();
-                insMov.Transaction = tx;
-                insMov.CommandText = """
-                    INSERT INTO StockMovements (
-                        Id, PharmacyId, DeviceId, MedicineId, BatchId, MovementType,
-                        QuantityDelta, UnitCostMinor, ReferenceType, ReferenceId, Notes, OccurredAtUtc
-                    ) VALUES (
-                        @Id, @PharmacyId, @DeviceId, @MedicineId, @BatchId, @MovementType,
-                        @Delta, @Cost, 'Sale', @RefId, @Notes, @OccurredAtUtc
-                    );
-                    """;
-                insMov.Parameters.AddWithValue("@Id", movement.Id);
-                insMov.Parameters.AddWithValue("@PharmacyId", movement.PharmacyId);
-                insMov.Parameters.AddWithValue("@DeviceId", movement.DeviceId);
-                insMov.Parameters.AddWithValue("@MedicineId", movement.MedicineId);
-                insMov.Parameters.AddWithValue("@BatchId", (object?)movement.BatchId ?? DBNull.Value);
-                insMov.Parameters.AddWithValue("@MovementType", movement.MovementType);
-                insMov.Parameters.AddWithValue("@Delta", movement.QuantityDelta);
-                insMov.Parameters.AddWithValue("@Cost", movement.UnitCostMinor);
-                insMov.Parameters.AddWithValue("@RefId", movement.ReferenceId);
-                insMov.Parameters.AddWithValue("@Notes", (object?)movement.Notes ?? DBNull.Value);
-                insMov.Parameters.AddWithValue("@OccurredAtUtc", movement.OccurredAtUtc);
-                insMov.ExecuteNonQuery();
-            }
+                StockLedger.Insert(conn, tx, movement);
 
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Sale, sale.Id, SyncOperations.Append, new
             {
@@ -342,38 +353,76 @@ public sealed class SalesRepository
                 StockMovements = movements
             });
 
+            UserActivityRepository.Insert(conn, tx, request.CashierUserId, UserActivityActions.SaleCompleted,
+                $"فاتورة {sale.InvoiceNumber}");
+
             return sale;
         });
     }
 
-    public void VoidSale(string saleId, string reason)
+    public void VoidSale(string saleId, string reason, string? actingUserId = null)
     {
-        _uow.Execute((conn, tx) =>
+        if (string.IsNullOrWhiteSpace(saleId))
+            throw new InvalidOperationException(SaleVoidRules.NotFoundMessage);
+        if (string.IsNullOrWhiteSpace(reason))
+            throw new ArgumentException(SaleVoidRules.ReasonRequiredMessage);
+        var trimmedReason = reason.Trim();
+
+        _uow.ExecuteImmediate((conn, tx) =>
         {
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.SaleVoid);
+            if (SaleHasReturn(conn, tx, saleId))
+                throw new InvalidOperationException(SaleVoidRules.HasReturnMessage);
             var now = UtcClock.NowIso();
             var (pharmacyId, deviceId, _) = SqliteUnitOfWork.GetSyncIdentity(conn, tx);
 
-            using (var check = conn.CreateCommand())
+            using (var claim = conn.CreateCommand())
             {
-                check.Transaction = tx;
-                check.CommandText = "SELECT Status, InvoiceNumber FROM Sales WHERE Id = @Id;";
-                check.Parameters.AddWithValue("@Id", saleId);
-                using var r = check.ExecuteReader();
-                if (!r.Read()) throw new InvalidOperationException("الفاتورة غير موجودة.");
-                if (r.GetString(0) == SaleStatuses.Voided)
-                    throw new InvalidOperationException("هذه الفاتورة ملغاة مسبقاً.");
+                claim.Transaction = tx;
+                claim.CommandText = """
+                    UPDATE Sales
+                    SET Status = @Voided,
+                        VoidedAtUtc = @Now,
+                        VoidedByUserId = @UserId,
+                        VoidReason = @Reason
+                    WHERE Id = @Id
+                      AND Status = @Completed
+                      AND PaidAmountMinor = 0;
+                    """;
+                claim.Parameters.AddWithValue("@Voided", SaleStatuses.Voided);
+                claim.Parameters.AddWithValue("@Now", now);
+                claim.Parameters.AddWithValue("@UserId", actor.Id);
+                claim.Parameters.AddWithValue("@Reason", trimmedReason);
+                claim.Parameters.AddWithValue("@Id", saleId);
+                claim.Parameters.AddWithValue("@Completed", SaleStatuses.Completed);
+                if (claim.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException(ExplainVoidRejection(conn, tx, saleId));
             }
 
-            using (var upd = conn.CreateCommand())
+            string invoiceNumber;
+            string? customerId;
+            long remainingMinor;
+            using (var header = conn.CreateCommand())
             {
-                upd.Transaction = tx;
-                upd.CommandText = "UPDATE Sales SET Status = @Status WHERE Id = @Id;";
-                upd.Parameters.AddWithValue("@Status", SaleStatuses.Voided);
-                upd.Parameters.AddWithValue("@Id", saleId);
-                upd.ExecuteNonQuery();
+                header.Transaction = tx;
+                header.CommandText = """
+                    SELECT InvoiceNumber, CustomerId, NetTotalMinor, PaidAmountMinor
+                    FROM Sales WHERE Id = @Id;
+                    """;
+                header.Parameters.AddWithValue("@Id", saleId);
+                using var r = header.ExecuteReader();
+                if (!r.Read())
+                    throw new InvalidOperationException(SaleVoidRules.NotFoundMessage);
+                invoiceNumber = r.GetString(0);
+                customerId = r.IsDBNull(1) ? null : r.GetString(1);
+                var net = r.GetInt64(2);
+                var paid = r.GetInt64(3);
+                if (paid != 0)
+                    throw new InvalidOperationException(SaleVoidRules.CollectedMoneyMessage);
+                remainingMinor = net - paid;
             }
 
-            var items = new List<(string MedicineId, string? BatchId, int Qty, long Cost)>();
+            var items = new List<(string MedicineId, string BatchId, int Qty, long Cost)>();
             using (var getItems = conn.CreateCommand())
             {
                 getItems.Transaction = tx;
@@ -382,16 +431,17 @@ public sealed class SalesRepository
                 using var r = getItems.ExecuteReader();
                 while (r.Read())
                 {
-                    items.Add((r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), r.GetInt32(2), r.GetInt64(3)));
+                    if (r.IsDBNull(1))
+                        throw new InvalidOperationException(SaleVoidRules.MissingBatchLinkMessage);
+                    items.Add((r.GetString(0), r.GetString(1), r.GetInt32(2), r.GetInt64(3)));
                 }
             }
 
             var movements = new List<StockMovement>();
             foreach (var (medicineId, batchId, qty, cost) in items)
             {
-                if (!string.IsNullOrEmpty(batchId))
+                using (var restore = conn.CreateCommand())
                 {
-                    using var restore = conn.CreateCommand();
                     restore.Transaction = tx;
                     restore.CommandText = """
                         UPDATE MedicineBatches
@@ -403,7 +453,8 @@ public sealed class SalesRepository
                     restore.Parameters.AddWithValue("@Qty", qty);
                     restore.Parameters.AddWithValue("@Now", now);
                     restore.Parameters.AddWithValue("@BatchId", batchId);
-                    restore.ExecuteNonQuery();
+                    if (restore.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException(SaleVoidRules.MissingBatchMessage);
                 }
 
                 var mov = new StockMovement
@@ -418,46 +469,114 @@ public sealed class SalesRepository
                     UnitCostMinor = cost,
                     ReferenceType = "SaleVoid",
                     ReferenceId = saleId,
-                    Notes = reason,
+                    Notes = trimmedReason,
                     OccurredAtUtc = now
                 };
                 movements.Add(mov);
-
-                using var insMov = conn.CreateCommand();
-                insMov.Transaction = tx;
-                insMov.CommandText = """
-                    INSERT INTO StockMovements (
-                        Id, PharmacyId, DeviceId, MedicineId, BatchId, MovementType,
-                        QuantityDelta, UnitCostMinor, ReferenceType, ReferenceId, Notes, OccurredAtUtc
-                    ) VALUES (
-                        @Id, @PharmacyId, @DeviceId, @MedicineId, @BatchId, @MovementType,
-                        @Delta, @Cost, 'SaleVoid', @RefId, @Notes, @Now
-                    );
-                    """;
-                insMov.Parameters.AddWithValue("@Id", mov.Id);
-                insMov.Parameters.AddWithValue("@PharmacyId", mov.PharmacyId);
-                insMov.Parameters.AddWithValue("@DeviceId", mov.DeviceId);
-                insMov.Parameters.AddWithValue("@MedicineId", mov.MedicineId);
-                insMov.Parameters.AddWithValue("@BatchId", (object?)mov.BatchId ?? DBNull.Value);
-                insMov.Parameters.AddWithValue("@MovementType", mov.MovementType);
-                insMov.Parameters.AddWithValue("@Delta", mov.QuantityDelta);
-                insMov.Parameters.AddWithValue("@Cost", mov.UnitCostMinor);
-                insMov.Parameters.AddWithValue("@RefId", mov.ReferenceId);
-                insMov.Parameters.AddWithValue("@Notes", (object?)mov.Notes ?? DBNull.Value);
-                insMov.Parameters.AddWithValue("@Now", now);
-                insMov.ExecuteNonQuery();
+                StockLedger.Insert(conn, tx, mov);
             }
+
+            if (customerId is not null && remainingMinor > 0)
+                AdjustCustomerBalance(conn, tx, customerId, -remainingMinor, now);
+
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.SaleVoided,
+                $"فاتورة {invoiceNumber}: {trimmedReason}");
 
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Sale, saleId, SyncOperations.Upsert, new
             {
                 SaleId = saleId,
                 Status = SaleStatuses.Voided,
                 VoidedAtUtc = now,
-                Reason = reason,
+                VoidedByUserId = actor.Id,
+                Reason = trimmedReason,
                 StockMovements = movements
             });
         });
     }
+
+    public List<Sale> Search(SaleHistoryQuery query)
+    {
+        if (query.Status is { Length: > 0 } status
+            && status != SaleStatuses.Completed
+            && status != SaleStatuses.Voided)
+            throw new ArgumentException("حالة الفاتورة غير معروفة.");
+
+        var limit = query.Limit <= 0
+            ? SaleVoidRules.MaxHistoryResults
+            : Math.Min(query.Limit, SaleVoidRules.MaxHistoryResults);
+        var (fromIso, toIso) = ToLocalDateRange(query.LocalFrom, query.LocalTo);
+        var text = string.IsNullOrWhiteSpace(query.Text) ? null : query.Text.Trim();
+
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        var statusFilter = string.IsNullOrWhiteSpace(query.Status) ? "" : "AND s.Status = @Status";
+        var textFilter = text is null
+            ? ""
+            : "AND (s.InvoiceNumber LIKE @Text ESCAPE '\\' OR IFNULL(s.CustomerName, '') LIKE @Text ESCAPE '\\')";
+        cmd.CommandText = $"""
+            SELECT {SaleHeaderColumns}
+            {SaleHeaderFrom}
+            WHERE s.SaleDateUtc >= @From AND s.SaleDateUtc < @To
+              {statusFilter}
+              {textFilter}
+            ORDER BY s.SaleDateUtc DESC, s.InvoiceNumber DESC
+            LIMIT @Limit;
+            """;
+        cmd.Parameters.AddWithValue("@From", fromIso);
+        cmd.Parameters.AddWithValue("@To", toIso);
+        cmd.Parameters.AddWithValue("@Limit", limit);
+        if (!string.IsNullOrWhiteSpace(query.Status))
+            cmd.Parameters.AddWithValue("@Status", query.Status);
+        if (text is not null)
+            cmd.Parameters.AddWithValue("@Text", "%" + EscapeLike(text) + "%");
+
+        var list = new List<Sale>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) list.Add(MapSaleHeader(r));
+        return list;
+    }
+
+    private static string ExplainVoidRejection(SqliteConnection conn, SqliteTransaction tx, string saleId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT Status, PaidAmountMinor FROM Sales WHERE Id = @Id;";
+        cmd.Parameters.AddWithValue("@Id", saleId);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read())
+            return SaleVoidRules.NotFoundMessage;
+        if (r.GetString(0) == SaleStatuses.Voided)
+            return SaleVoidRules.AlreadyVoidedMessage;
+        if (r.GetInt64(1) > 0)
+            return SaleVoidRules.CollectedMoneyMessage;
+        return SaleVoidRules.NotVoidableMessage;
+    }
+
+    private static bool SaleHasReturn(SqliteConnection conn, SqliteTransaction tx, string saleId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT 1 FROM SaleReturns WHERE SaleId = @Id LIMIT 1;";
+        cmd.Parameters.AddWithValue("@Id", saleId);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    private static (string FromIso, string ToExclusiveIso) ToLocalDateRange(DateTime localFrom, DateTime localTo)
+    {
+        var start = localFrom.Date;
+        var end = localTo.Date;
+        if (end < start)
+            (start, end) = (end, start);
+
+        var startUtc = DateTime.SpecifyKind(start, DateTimeKind.Local).ToUniversalTime();
+        var endUtc = DateTime.SpecifyKind(end.AddDays(1), DateTimeKind.Local).ToUniversalTime();
+        return (UtcClock.ToIso(startUtc), UtcClock.ToIso(endUtc));
+    }
+
+    private static string EscapeLike(string text) =>
+        text.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal);
 
     public Sale? GetById(string saleId)
     {
@@ -469,12 +588,9 @@ public sealed class SalesRepository
     {
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT s.Id, s.PharmacyId, s.DeviceId, s.InvoiceNumber, s.SaleDateUtc, s.CustomerId, s.CustomerName,
-                   s.SubtotalMinor, s.DiscountMinor, s.DiscountReason, s.NetTotalMinor, s.PaidAmountMinor, s.ChangeAmountMinor,
-                   s.PaymentStatus, s.PaymentMethod, s.ClientRequestId, s.Status, s.CashierUserId, u.FullName, s.CreatedAtUtc
-            FROM Sales s
-            INNER JOIN Users u ON u.Id = s.CashierUserId
+        cmd.CommandText = $"""
+            SELECT {SaleHeaderColumns}
+            {SaleHeaderFrom}
             ORDER BY s.SaleDateUtc DESC
             LIMIT @Limit;
             """;
@@ -491,11 +607,8 @@ public sealed class SalesRepository
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = $"""
-            SELECT s.Id, s.PharmacyId, s.DeviceId, s.InvoiceNumber, s.SaleDateUtc, s.CustomerId, s.CustomerName,
-                   s.SubtotalMinor, s.DiscountMinor, s.DiscountReason, s.NetTotalMinor, s.PaidAmountMinor, s.ChangeAmountMinor,
-                   s.PaymentStatus, s.PaymentMethod, s.ClientRequestId, s.Status, s.CashierUserId, u.FullName, s.CreatedAtUtc
-            FROM Sales s
-            INNER JOIN Users u ON u.Id = s.CashierUserId
+            SELECT {SaleHeaderColumns}
+            {SaleHeaderFrom}
             WHERE s.CustomerId = @CustomerId
               AND s.Status = 'Completed'
               {(outstandingOnly ? "AND s.PaymentStatus IN ('Unpaid', 'Partial')" : "")}
@@ -577,6 +690,7 @@ public sealed class SalesRepository
         cr.Close();
 
         var sales = GetSalesForCustomer(customerId);
+        ApplyReturnDebt(conn, customerId, sales);
         customer.TotalSalesMinor = sales.Sum(s => s.NetTotalMinor);
         customer.TotalPaidMinor = sales.Sum(s => s.PaidAmountMinor);
         customer.SalesCount = sales.Count;
@@ -585,7 +699,7 @@ public sealed class SalesRepository
         {
             Customer = customer,
             Sales = sales,
-            OutstandingSales = sales.Where(s => s.RemainingMinor > 0).ToList(),
+            OutstandingSales = sales.Where(s => s.CollectibleRemainingMinor > 0).ToList(),
             Payments = GetPaymentsForCustomer(customerId)
         };
     }
@@ -605,8 +719,9 @@ public sealed class SalesRepository
             request.AmountMinor,
             request.Allocations.Select(a => (a.SaleId, a.AmountMinor)).ToList());
 
-        return _uow.Execute((conn, tx) =>
+        return _uow.ExecuteImmediate((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, request.RecordedByUserId, PharmacyOperation.CustomerWrite);
             var clientRequestId = string.IsNullOrWhiteSpace(request.ClientRequestId)
                 ? null
                 : request.ClientRequestId.Trim();
@@ -632,7 +747,8 @@ public sealed class SalesRepository
                 using var saleCmd = conn.CreateCommand();
                 saleCmd.Transaction = tx;
                 saleCmd.CommandText = """
-                    SELECT NetTotalMinor, PaidAmountMinor, CustomerId, Status, PaymentStatus
+                    SELECT NetTotalMinor, PaidAmountMinor, CustomerId, Status,
+                           COALESCE((SELECT SUM(DebtCancelledMinor) FROM SaleReturns WHERE SaleId = Sales.Id), 0)
                     FROM Sales WHERE Id = @Id;
                     """;
                 saleCmd.Parameters.AddWithValue("@Id", alloc.SaleId);
@@ -644,8 +760,10 @@ public sealed class SalesRepository
                 var saleCustomerId = r.IsDBNull(2) ? null : r.GetString(2);
                 if (!string.Equals(saleCustomerId, request.CustomerId, StringComparison.Ordinal))
                     throw new InvalidOperationException("الفاتورة لا تخص هذا العميل.");
-                var remaining = r.GetInt64(0) - r.GetInt64(1);
-                SalePaymentRules.ValidateSubsequentPayment(alloc.AmountMinor, remaining);
+                var collectible = r.GetInt64(0) - r.GetInt64(1) - r.GetInt64(4);
+                if (collectible < 0)
+                    collectible = 0;
+                SalePaymentRules.ValidateSubsequentPayment(alloc.AmountMinor, collectible);
             }
 
             var payment = InsertPaymentWithAllocations(
@@ -682,6 +800,8 @@ public sealed class SalesRepository
             AdjustCustomerBalance(conn, tx, request.CustomerId, -request.AmountMinor, now);
 
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.SalePayment, payment.Id, SyncOperations.Append, payment);
+            UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.CustomerPaymentRecorded,
+                payment.Id);
             return payment;
         });
     }
@@ -708,12 +828,9 @@ public sealed class SalesRepository
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = """
-            SELECT s.Id, s.PharmacyId, s.DeviceId, s.InvoiceNumber, s.SaleDateUtc, s.CustomerId, s.CustomerName,
-                   s.SubtotalMinor, s.DiscountMinor, s.DiscountReason, s.NetTotalMinor, s.PaidAmountMinor, s.ChangeAmountMinor,
-                   s.PaymentStatus, s.PaymentMethod, s.ClientRequestId, s.Status, s.CashierUserId, u.FullName, s.CreatedAtUtc
-            FROM Sales s
-            INNER JOIN Users u ON u.Id = s.CashierUserId
+        cmd.CommandText = $"""
+            SELECT {SaleHeaderColumns}
+            {SaleHeaderFrom}
             WHERE s.Id = @Id;
             """;
         cmd.Parameters.AddWithValue("@Id", saleId);
@@ -731,7 +848,8 @@ public sealed class SalesRepository
         itemCmd.Transaction = tx;
         itemCmd.CommandText = """
             SELECT si.Id, si.SaleId, si.MedicineId, m.ArabicName, si.BatchId,
-                   si.Quantity, si.UnitPriceMinor, si.UnitCostMinor, si.LineTotalMinor
+                   si.Quantity, si.UnitPriceMinor, si.UnitCostMinor, si.LineTotalMinor,
+                   si.PackagingUnitNameAr, si.PackagingQty, si.PackagingFactor
             FROM SaleItems si
             INNER JOIN Medicines m ON m.Id = si.MedicineId
             WHERE si.SaleId = @SaleId;
@@ -750,7 +868,10 @@ public sealed class SalesRepository
                 Quantity = ir.GetInt32(5),
                 UnitPriceMinor = ir.GetInt64(6),
                 UnitCostMinor = ir.GetInt64(7),
-                LineTotalMinor = ir.GetInt64(8)
+                LineTotalMinor = ir.GetInt64(8),
+                PackagingUnitNameAr = ir.IsDBNull(9) ? null : ir.GetString(9),
+                PackagingQty = ir.IsDBNull(10) ? null : ir.GetInt32(10),
+                PackagingFactor = ir.IsDBNull(11) ? 1 : Math.Max(1, ir.GetInt32(11))
             });
         }
 
@@ -969,7 +1090,11 @@ public sealed class SalesRepository
         Status = r.GetString(16),
         CashierUserId = r.GetString(17),
         CashierFullName = r.GetString(18),
-        CreatedAtUtc = r.GetString(19)
+        CreatedAtUtc = r.GetString(19),
+        VoidedAtUtc = r.IsDBNull(20) ? null : r.GetString(20),
+        VoidedByUserId = r.IsDBNull(21) ? null : r.GetString(21),
+        VoidedByFullName = r.IsDBNull(22) ? null : r.GetString(22),
+        VoidReason = r.IsDBNull(23) ? null : r.GetString(23)
     };
 }
 

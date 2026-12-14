@@ -13,7 +13,7 @@ public sealed class BatchIdentityAndCostTests
     {
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var supplier = fx.Suppliers.Save(new Supplier { Name = "مورد التكلفة" });
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد التكلفة" });
         var med = SaveMedicine(fx, "أموكسيسيلين", "622910000001");
         var expiry = DateTime.Today.AddMonths(9).ToString("yyyy-MM-dd");
 
@@ -48,7 +48,7 @@ public sealed class BatchIdentityAndCostTests
     {
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var supplier = fx.Suppliers.Save(new Supplier { Name = "مورد الإعادة" });
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد الإعادة" });
         var med = SaveMedicine(fx, "باراسيتامول", "622910000002");
         var expiry = DateTime.Today.AddMonths(4).ToString("yyyy-MM-dd");
 
@@ -70,7 +70,7 @@ public sealed class BatchIdentityAndCostTests
     {
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var supplier = fx.Suppliers.Save(new Supplier { Name = "مورد الفصل" });
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد الفصل" });
         var med = SaveMedicine(fx, "شراب", "622910000003");
         var early = DateTime.Today.AddMonths(2).ToString("yyyy-MM-dd");
         var later = DateTime.Today.AddMonths(8).ToString("yyyy-MM-dd");
@@ -89,7 +89,7 @@ public sealed class BatchIdentityAndCostTests
     {
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var supplier = fx.Suppliers.Save(new Supplier { Name = "مورد التزامن" });
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد التزامن" });
         var med = SaveMedicine(fx, "كبسولات", "622910000004");
         var expiry = DateTime.Today.AddMonths(6).ToString("yyyy-MM-dd");
 
@@ -232,7 +232,7 @@ public sealed class BatchIdentityAndCostTests
     }
 
     private static Medicine SaveMedicine(TestDatabaseFixture fx, string name, string barcode) =>
-        fx.Medicines.Save(new Medicine
+        fx.SaveMedicine(new Medicine
         {
             ArabicName = name,
             Barcode = barcode,

@@ -24,9 +24,9 @@ public sealed class SupplierAccountService
 
     public Supplier? GetById(string supplierId) => _suppliers.GetById(supplierId);
 
-    public Supplier RegisterOrUpdate(Supplier supplier) => _suppliers.Save(supplier);
+    public Supplier RegisterOrUpdate(Supplier supplier, string? actingUserId = null) => _suppliers.Save(supplier, actingUserId);
 
-    public void SoftDelete(string supplierId) => _suppliers.SoftDelete(supplierId);
+    public void SoftDelete(string supplierId, string? actingUserId = null) => _suppliers.SoftDelete(supplierId, actingUserId);
 
     public SupplierAccount GetAccount(string supplierId) => _purchases.GetSupplierAccount(supplierId);
 

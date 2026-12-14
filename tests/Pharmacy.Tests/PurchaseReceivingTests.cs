@@ -11,8 +11,8 @@ public sealed class PurchaseReceivingTests
     {
         var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var supplier = fx.Suppliers.Save(new Supplier { Name = "مورد الاختبار" });
-        var medicine = fx.Medicines.Save(new Medicine
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد الاختبار" });
+        var medicine = fx.SaveMedicine(new Medicine
         {
             ArabicName = "باراسيتامول اختبار",
             Unit = "علبة",

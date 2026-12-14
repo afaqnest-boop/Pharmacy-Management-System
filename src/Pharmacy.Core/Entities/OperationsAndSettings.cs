@@ -7,6 +7,8 @@ public static class StockMovementTypes
     public const string PurchaseIn = "PurchaseIn";
     public const string SaleOut = "SaleOut";
     public const string SaleVoidIn = "SaleVoidIn";
+    public const string SaleReturnIn = "SaleReturnIn";
+    public const string SaleReturnWriteOff = "SaleReturnWriteOff";
     public const string Adjustment = "Adjustment";
     public const string ExpiredWriteOff = "ExpiredWriteOff";
 }
@@ -25,12 +27,91 @@ public sealed class StockMovement
     public string? ReferenceId { get; set; }
     public string? Notes { get; set; }
     public string OccurredAtUtc { get; set; } = string.Empty;
+    /// <summary>Commit order of this movement. Assigned in the same transaction as the quantity change.</summary>
+    public long MovementSeq { get; set; }
 }
 
 public static class UserRoles
 {
     public const string Admin = "Admin";
     public const string Cashier = "Cashier";
+}
+
+/// <summary>Sidebar navigation keys used for per-user tab permissions.</summary>
+public static class AppNavKeys
+{
+    public const string Dashboard = "dashboard";
+    public const string Pos = "pos";
+    public const string Inventory = "inventory";
+    public const string InventoryCount = "inventory-count";
+    public const string Customers = "customers";
+    public const string Purchases = "purchases";
+    public const string Suppliers = "suppliers";
+    public const string Reports = "reports";
+    public const string Users = "users";
+    public const string Settings = "settings";
+
+    /// <summary>
+    /// Canonical sidebar / permissions order (top→bottom): daily ops → stock/supply → admin.
+    /// </summary>
+    public static readonly (string Key, string Title)[] All =
+    [
+        (Dashboard, "لوحة التحكم"),
+        (Pos, "نقطة البيع"),
+        (Customers, "العملاء"),
+        (Inventory, "المخزون"),
+        (InventoryCount, "الجرد"),
+        (Purchases, "المشتريات"),
+        (Suppliers, "الموردون"),
+        (Reports, "التقارير"),
+        (Users, "المستخدمون"),
+        (Settings, "الإعدادات")
+    ];
+
+    public static readonly string[] DailyOpsKeys = [Dashboard, Pos, Customers];
+    public static readonly string[] StockSupplyKeys = [Inventory, InventoryCount, Purchases, Suppliers];
+    public static readonly string[] AdminKeys = [Reports, Users, Settings];
+
+    public static readonly string[] AdminDefaults =
+        All.Select(x => x.Key).ToArray();
+
+    public static readonly string[] CashierDefaults =
+        [Dashboard, Pos, Customers, Inventory, InventoryCount];
+
+    public static string Serialize(IEnumerable<string> keys) =>
+        string.Join(",", keys.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct(StringComparer.OrdinalIgnoreCase));
+
+    public static HashSet<string> Parse(string? csv)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(csv))
+            return set;
+        foreach (var part in csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            set.Add(part);
+        return set;
+    }
+
+    public static HashSet<string> ResolveFor(User? user)
+    {
+        if (user is null)
+            return new HashSet<string>(CashierDefaults, StringComparer.OrdinalIgnoreCase);
+
+        var parsed = Parse(user.AllowedTabs);
+        if (parsed.Count > 0)
+        {
+            // Users used to live under Settings — keep access if Settings was granted.
+            if (parsed.Contains(Settings) && !parsed.Contains(Users))
+                parsed.Add(Users);
+            return parsed;
+        }
+
+        return user.Role == UserRoles.Admin
+            ? new HashSet<string>(AdminDefaults, StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(CashierDefaults, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static string DefaultsCsvForRole(string role) =>
+        Serialize(role == UserRoles.Admin ? AdminDefaults : CashierDefaults);
 }
 
 public sealed class User
@@ -40,6 +121,9 @@ public sealed class User
     public string PasswordHash { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public string Role { get; set; } = UserRoles.Cashier;
+    public string? JobDescription { get; set; }
+    /// <summary>Comma-separated <see cref="AppNavKeys"/> values.</summary>
+    public string? AllowedTabs { get; set; }
     public bool IsActive { get; set; } = true;
     public long RowVersion { get; set; } = 1;
     public string UpdatedAtUtc { get; set; } = string.Empty;

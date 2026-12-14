@@ -13,19 +13,19 @@ public sealed class NonNegativeBatchQuantityTests
     public void Database_RejectsInsertAndUpdateThatWouldMakeBatchQuantityNegative()
     {
         using var fx = new TestDatabaseFixture();
-        var med = fx.Medicines.Save(new Medicine
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "فيتامين سي",
             Barcode = "622900000001",
             SalePriceMinor = Money.FromDecimal(20m),
             DefaultPurchasePriceMinor = Money.FromDecimal(10m)
         });
-        var batch = fx.Medicines.AddOrAdjustBatch(
+        var batch = fx.AdjustBatch(
             med.Id, "LOT-1", DateTime.Today.AddMonths(6).ToString("yyyy-MM-dd"),
             4, Money.FromDecimal(10m), StockMovementTypes.Adjustment);
 
         var adjust = Assert.Throws<InvalidOperationException>(() =>
-            fx.Medicines.AddOrAdjustBatch(
+            fx.AdjustBatch(
                 med.Id, "LOT-1", batch.ExpiryDate, -5, Money.FromDecimal(10m), StockMovementTypes.Adjustment));
         Assert.Contains("سالبة", adjust.Message);
         Assert.Equal(4, fx.Medicines.GetBatchesForMedicine(med.Id, includeEmpty: true).Single().QuantityRemaining);
@@ -58,22 +58,22 @@ public sealed class NonNegativeBatchQuantityTests
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
         var expiry = DateTime.Today.AddMonths(3).ToString("yyyy-MM-dd");
-        var first = fx.Medicines.Save(new Medicine
+        var first = fx.SaveMedicine(new Medicine
         {
             ArabicName = "دواء أول",
             Barcode = "622900000002",
             SalePriceMinor = Money.FromDecimal(30m),
             DefaultPurchasePriceMinor = Money.FromDecimal(10m)
         });
-        var second = fx.Medicines.Save(new Medicine
+        var second = fx.SaveMedicine(new Medicine
         {
             ArabicName = "دواء ثان",
             Barcode = "622900000003",
             SalePriceMinor = Money.FromDecimal(30m),
             DefaultPurchasePriceMinor = Money.FromDecimal(10m)
         });
-        fx.Medicines.AddOrAdjustBatch(first.Id, "A", expiry, 4, Money.FromDecimal(10m), StockMovementTypes.Adjustment);
-        fx.Medicines.AddOrAdjustBatch(second.Id, "B", expiry, 1, Money.FromDecimal(10m), StockMovementTypes.Adjustment);
+        fx.AdjustBatch(first.Id, "A", expiry, 4, Money.FromDecimal(10m), StockMovementTypes.Adjustment);
+        fx.AdjustBatch(second.Id, "B", expiry, 1, Money.FromDecimal(10m), StockMovementTypes.Adjustment);
 
         var pendingBefore = fx.SyncRepo.GetOutboxCounts().PendingCount;
         var error = Assert.Throws<InvalidOperationException>(() =>
@@ -100,14 +100,14 @@ public sealed class NonNegativeBatchQuantityTests
     {
         using var fx = new TestDatabaseFixture();
         var expiry = DateTime.Today.AddMonths(2).ToString("yyyy-MM-dd");
-        var med = fx.Medicines.Save(new Medicine
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "شراب سعال",
             Barcode = "622900000004",
             SalePriceMinor = Money.FromDecimal(15m),
             DefaultPurchasePriceMinor = Money.FromDecimal(8m)
         });
-        var batch = fx.Medicines.AddOrAdjustBatch(med.Id, "C", expiry, 2, Money.FromDecimal(8m), StockMovementTypes.Adjustment);
+        var batch = fx.AdjustBatch(med.Id, "C", expiry, 2, Money.FromDecimal(8m), StockMovementTypes.Adjustment);
 
         using var conn = fx.Factory.OpenConnection();
         using var tx = conn.BeginTransaction();
@@ -135,8 +135,8 @@ public sealed class NonNegativeBatchQuantityTests
     {
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var supplier = fx.Suppliers.Save(new Supplier { Name = "مورد الحماية" });
-        var med = fx.Medicines.Save(new Medicine
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد الحماية" });
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "مسكن",
             Barcode = "622900000005",
@@ -161,7 +161,7 @@ public sealed class NonNegativeBatchQuantityTests
                 }
             ]
         });
-        fx.Medicines.AddOrAdjustBatch(med.Id, "PUR-1", expiry, 2, Money.FromDecimal(12m), StockMovementTypes.Adjustment);
+        fx.AdjustBatch(med.Id, "PUR-1", expiry, 2, Money.FromDecimal(12m), StockMovementTypes.Adjustment);
 
         var sale = fx.Sales.CompleteSale(new SaleCheckoutRequest
         {
@@ -179,14 +179,14 @@ public sealed class NonNegativeBatchQuantityTests
     {
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var med = fx.Medicines.Save(new Medicine
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "مضاد حيوي",
             Barcode = "622900000006",
             SalePriceMinor = Money.FromDecimal(40m),
             DefaultPurchasePriceMinor = Money.FromDecimal(18m)
         });
-        fx.Medicines.AddOrAdjustBatch(
+        fx.AdjustBatch(
             med.Id, "RACE", DateTime.Today.AddMonths(5).ToString("yyyy-MM-dd"),
             5, Money.FromDecimal(18m), StockMovementTypes.Adjustment);
 

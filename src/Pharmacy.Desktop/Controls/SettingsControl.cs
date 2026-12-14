@@ -43,9 +43,6 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     private bool _cloudTokenDirty;
     private bool _tokenVisible;
 
-    // Users
-    private readonly KryptonDataGridView _gridUsers = new();
-    private List<User> _users = [];
     private readonly PharmacyTabHost _tabs;
     private KryptonButton _btnSaveProfile = null!;
     private KryptonButton _btnSaveSync = null!;
@@ -68,8 +65,8 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _tabs.SetBeforeSelect(ConfirmTabChange);
         _tabs.AddPage("بيانات الصيدلية", BuildProfileTab());
         _tabs.AddPage("المزامنة", BuildCloudSyncTab());
-        _tabs.AddPage("المستخدمون", BuildUsersTab());
         _tabs.AddPage("النسخ الاحتياطي", BuildBackupTab());
+        _tabs.AlignTabsForArabic();
 
         Controls.Add(_tabs);
 
@@ -203,7 +200,8 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         var actionsH = btnH + 12;
         var configPad = 28;
         var configH = identityH + statsH + feedbackH + pairH + (fieldStack * 2) + checkH + actionsH + configPad;
-        const int queueH = 400;
+        // Title + show-more + header + ~10 data rows so the grid scrolls inside the card.
+        const int queueH = 480;
         const int stackGap = 10;
 
         var stack = new Panel
@@ -466,23 +464,85 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _gridOutbox.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
         _gridOutbox.RowTemplate.Height = 36;
         _gridOutbox.AllowUserToResizeRows = false;
+        _gridOutbox.AllowUserToOrderColumns = false;
+        _gridOutbox.DefaultCellStyle.WrapMode = DataGridViewTriState.False;
+        _gridOutbox.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+        _gridOutbox.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
         _gridOutbox.Columns.Clear();
-        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn { Name = "Seq", HeaderText = "#", Width = 56, MinimumWidth = 48, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
-        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn { Name = "Type", HeaderText = "الكيان", Width = 110, MinimumWidth = 90, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
-        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn { Name = "Op", HeaderText = "العملية", Width = 90, MinimumWidth = 80, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
-        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "الحالة", Width = 120, MinimumWidth = 100, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
-        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn { Name = "Retries", HeaderText = "المحاولات", Width = 90, MinimumWidth = 80, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
-        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn { Name = "Created", HeaderText = "وقت التسجيل", Width = 150, MinimumWidth = 130, AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
+
+        // Fixed readable RTL widths; Error fills leftover so text is not clipped.
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            Name = "Seq",
+            HeaderText = "#",
+            Width = 56,
+            MinimumWidth = 52,
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+            Resizable = DataGridViewTriState.False,
+            DefaultCellStyle =
+            {
+                Alignment = DataGridViewContentAlignment.MiddleCenter,
+                Padding = new Padding(4, 0, 4, 0)
+            }
+        });
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            Name = "Type",
+            HeaderText = "الكيان",
+            Width = 104,
+            MinimumWidth = 96,
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.None
+        });
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            Name = "Op",
+            HeaderText = "العملية",
+            Width = 92,
+            MinimumWidth = 84,
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.None
+        });
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            Name = "Status",
+            HeaderText = "الحالة",
+            Width = 124,
+            MinimumWidth = 112,
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.None
+        });
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            Name = "Retries",
+            HeaderText = "المحاولات",
+            Width = 90,
+            MinimumWidth = 84,
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+            DefaultCellStyle = { Alignment = DataGridViewContentAlignment.MiddleCenter }
+        });
+        _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            Name = "Created",
+            HeaderText = "وقت التسجيل",
+            Width = 168,
+            MinimumWidth = 160,
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+            Resizable = DataGridViewTriState.False,
+            DefaultCellStyle =
+            {
+                Alignment = DataGridViewContentAlignment.MiddleCenter,
+                Padding = new Padding(6, 0, 6, 0),
+                Font = AppTheme.FontRegular(9.5f),
+                WrapMode = DataGridViewTriState.False
+            }
+        });
         _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "Error",
             HeaderText = "آخر خطأ",
-            Width = 280,
             MinimumWidth = 160,
-            AutoSizeMode = DataGridViewAutoSizeColumnMode.None
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill
         });
+
         _gridOutbox.CellFormatting += GridOutboxOnCellFormatting;
-        // Ensure wheel/bar scroll reaches the grid even when a cell is not editing.
         _gridOutbox.Enter += (_, _) => _gridOutbox.Focus();
         _gridOutbox.MouseEnter += (_, _) =>
         {
@@ -576,125 +636,245 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
     private void GridOutboxOnCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
     {
-        if (e.RowIndex < 0 || _gridOutbox.Columns[e.ColumnIndex].Name != "Status")
+        if (e.RowIndex < 0)
             return;
 
-        var statusText = e.Value?.ToString() ?? "";
         var row = _gridOutbox.Rows[e.RowIndex];
-        if (statusText.Contains("بانتظار", StringComparison.Ordinal) || statusText.Contains("قيد", StringComparison.Ordinal))
+        var statusKey = row.Tag as string ?? "";
+        Color rowBack;
+        Color statusFore;
+        Color statusBack;
+
+        if (statusKey is SyncOutboxStatus.Synced)
         {
-            e.CellStyle.ForeColor = AppTheme.TextMuted;
-            e.CellStyle.Font = AppTheme.FontBold(9.5f);
-            row.DefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
+            rowBack = AppTheme.PrimaryLight;
+            statusFore = AppTheme.PrimaryDark;
+            statusBack = Color.FromArgb(167, 243, 208);
         }
-        else if (statusText.Contains("تمت", StringComparison.Ordinal) || statusText.Contains("نجاح", StringComparison.Ordinal))
+        else if (statusKey is SyncOutboxStatus.DeadLetter)
         {
-            e.CellStyle.ForeColor = AppTheme.PrimaryDark;
-            e.CellStyle.Font = AppTheme.FontBold(9.5f);
-            row.DefaultCellStyle.BackColor = AppTheme.PrimaryLight;
+            rowBack = Color.FromArgb(254, 242, 242);
+            statusFore = Color.FromArgb(153, 27, 27);
+            statusBack = Color.FromArgb(254, 226, 226);
         }
-        else if (statusText.Contains("مرفوضة", StringComparison.Ordinal))
+        else
         {
-            e.CellStyle.ForeColor = Color.White;
-            e.CellStyle.BackColor = AppTheme.SidebarBg;
-            e.CellStyle.Font = AppTheme.FontBold(9.5f);
-            row.DefaultCellStyle.BackColor = Color.FromArgb(241, 245, 249);
+            // Pending / InFlight / unknown → awaiting
+            rowBack = Color.FromArgb(255, 251, 235);
+            statusFore = Color.FromArgb(146, 64, 14);
+            statusBack = Color.FromArgb(254, 243, 199);
         }
-    }
 
-    private Panel BuildUsersTab()
-    {
-        var tab = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(4), RightToLeft = RightToLeft.Yes };
-        var card = AppTheme.CreateCardPanel(new Padding(14));
-        card.Dock = DockStyle.Fill;
+        row.DefaultCellStyle.BackColor = rowBack;
+        row.DefaultCellStyle.SelectionBackColor = Color.FromArgb(
+            Math.Max(0, rowBack.R - 18),
+            Math.Max(0, rowBack.G - 18),
+            Math.Max(0, rowBack.B - 18));
+        row.DefaultCellStyle.SelectionForeColor = AppTheme.TextPrimary;
 
-        var intro = new Label
+        if (_gridOutbox.Columns[e.ColumnIndex].Name == "Status")
         {
-            Text = "إدارة حسابات وصلاحيات الموظفين",
-            Font = AppTheme.FontBold(12f),
-            ForeColor = AppTheme.TextPrimary,
-            Dock = DockStyle.Top,
-            Height = AppTheme.FontBold(12f).Height + 10,
-            RightToLeft = RightToLeft.No,
-            TextAlign = ContentAlignment.MiddleRight,
-            AutoEllipsis = false
-        };
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = AppTheme.InputHeight() + 8, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.White };
-        var btnAddUser = new KryptonButton { Text = "+ إضافة مستخدم جديد", Size = new Size(165, 36), Margin = new Padding(8, 4, 0, 0) };
-        AppTheme.StylePrimaryButton(btnAddUser, 9.5f);
-        btnAddUser.Click += (_, _) => OpenAddUserDialog();
-
-        var btnToggle = new KryptonButton { Text = "تفعيل / تعطيل المحدد", Size = new Size(160, 36), Margin = new Padding(8, 4, 0, 0) };
-        AppTheme.StyleSecondaryButton(btnToggle, 9.5f);
-        btnToggle.Click += (_, _) => ToggleSelectedUser();
-
-        var btnResetPass = new KryptonButton { Text = "تغيير كلمة المرور", Size = new Size(150, 36), Margin = new Padding(8, 4, 0, 0) };
-        AppTheme.StyleSecondaryButton(btnResetPass, 9.5f);
-        btnResetPass.Click += (_, _) => ResetSelectedUserPassword();
-
-        top.Controls.Add(btnAddUser);
-        top.Controls.Add(btnToggle);
-        top.Controls.Add(btnResetPass);
-
-        _gridUsers.Dock = DockStyle.Fill;
-        AppTheme.StyleDataGrid(_gridUsers);
-        _gridUsers.Columns.Add("Id", "Id");
-        _gridUsers.Columns["Id"]!.Visible = false;
-        _gridUsers.Columns.Add("Username", "اسم المستخدم");
-        _gridUsers.Columns.Add("FullName", "الاسم الكامل");
-        _gridUsers.Columns.Add("Role", "الصلاحية");
-        _gridUsers.Columns.Add("Active", "الحالة");
-
-        card.Controls.Add(_gridUsers);
-        card.Controls.Add(top);
-        card.Controls.Add(intro);
-        tab.Controls.Add(card);
-        return tab;
+            e.CellStyle.ForeColor = statusFore;
+            e.CellStyle.BackColor = statusBack;
+            e.CellStyle.SelectionForeColor = statusFore;
+            e.CellStyle.SelectionBackColor = statusBack;
+            e.CellStyle.Font = AppTheme.FontBold(9.5f);
+            e.FormattingApplied = true;
+        }
     }
 
     private Panel BuildBackupTab()
     {
-        var tab = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(4), RightToLeft = RightToLeft.Yes };
-        var card = AppTheme.CreateCardPanel(new Padding(22));
-        card.Dock = DockStyle.Top;
-        card.Height = 280;
-
-        var lblInfo = new Label
+        var tab = new Panel
         {
-            Text = $"مسار قاعدة البيانات المحلية:\n{_services.ConnectionFactory.DatabasePath}\n\nيقوم النظام تلقائياً بأخذ نسخة احتياطية يومية صامتة والاحتفاظ بآخر 14 نسخة في مجلد النسخ الاحتياطي.",
-            Font = AppTheme.FontRegular(10f),
-            ForeColor = AppTheme.TextPrimary,
-            Dock = DockStyle.Top,
-            Height = 110,
-            TextAlign = ContentAlignment.TopRight
+            Dock = DockStyle.Fill,
+            BackColor = AppTheme.CanvasBg,
+            Padding = new Padding(4),
+            RightToLeft = RightToLeft.No,
+            AutoScroll = true
         };
 
-        var flow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 56, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.White };
+        var card = AppTheme.CreateCardPanel(new Padding(20, 18, 20, 20));
+        card.Dock = DockStyle.Top;
+        card.RightToLeft = RightToLeft.No;
 
-        var btnBackup = new KryptonButton { Text = "إنشاء نسخة احتياطية الآن", Size = new Size(200, 42), Margin = new Padding(10, 4, 0, 0) };
-        AppTheme.StylePrimaryButton(btnBackup, 10f);
-        btnBackup.Click += (_, _) => CreateManualBackup();
+        var titleFont = AppTheme.FontBold(12f);
+        var captionFont = AppTheme.FontBold(10.5f);
+        var bodyFont = AppTheme.FontRegular(10.5f);
+        var pathFont = AppTheme.FontRegular(10f);
 
-        var btnRestore = new KryptonButton { Text = "استعادة نسخة احتياطية", Size = new Size(185, 42), Margin = new Padding(10, 4, 0, 0) };
-        AppTheme.StyleDangerButton(btnRestore, 10f);
-        btnRestore.Click += (_, _) => RestoreManualBackup();
+        var title = MakeBackupLabel(
+            "\u200Fالنسخ الاحتياطي لقاعدة البيانات",
+            titleFont,
+            AppTheme.TextPrimary,
+            ContentAlignment.MiddleRight,
+            titleFont.Height + 12);
 
-        var btnOpenDir = new KryptonButton { Text = "فتح مجلد النسخ التلقائية", Size = new Size(190, 42), Margin = new Padding(10, 4, 0, 0) };
+        var pathCaption = MakeBackupLabel(
+            "\u200Fمسار قاعدة البيانات المحلية",
+            captionFont,
+            AppTheme.TextMuted,
+            ContentAlignment.MiddleRight,
+            AppTheme.CaptionHeight(10.5f));
+
+        var dbPath = _services.ConnectionFactory.DatabasePath;
+        var pathValue = MakeBackupLabel(
+            "\u200F" + dbPath,
+            pathFont,
+            AppTheme.TextPrimary,
+            ContentAlignment.TopRight,
+            MeasureBackupMultiline(dbPath, pathFont, 520) + 8);
+        pathValue.Padding = new Padding(4, 4, 4, 8);
+
+        var hint = MakeBackupLabel(
+            "\u200Fيقوم النظام تلقائياً بأخذ نسخة احتياطية يومية صامتة، ويحتفظ بآخر 14 نسخة في مجلد النسخ الاحتياطي.",
+            bodyFont,
+            AppTheme.TextPrimary,
+            ContentAlignment.TopRight,
+            MeasureBackupMultiline(
+                "يقوم النظام تلقائياً بأخذ نسخة احتياطية يومية صامتة، ويحتفظ بآخر 14 نسخة في مجلد النسخ الاحتياطي.",
+                bodyFont,
+                520) + 12);
+        hint.Padding = new Padding(4, 4, 4, 10);
+
+        var actionsCaption = MakeBackupLabel(
+            "\u200Fالإجراءات",
+            captionFont,
+            AppTheme.TextMuted,
+            ContentAlignment.MiddleRight,
+            AppTheme.CaptionHeight(10.5f));
+
+        const int actionBtnH = 44;
+        const int actionGap = 12;
+        var actionsRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = actionBtnH + 8,
+            BackColor = Color.White,
+            Padding = new Padding(0, 4, 0, 4),
+            RightToLeft = RightToLeft.No
+        };
+
+        var flow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Right,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.White,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty,
+            RightToLeft = RightToLeft.No
+        };
+
+        var btnMargin = new Padding(actionGap, 0, 0, 0);
+
+        var btnOpenDir = new KryptonButton { Text = "فتح مجلد النسخ التلقائية", Margin = btnMargin };
         AppTheme.StyleSecondaryButton(btnOpenDir, 10f);
+        FitBackupActionButton(btnOpenDir, actionBtnH);
         btnOpenDir.Click += (_, _) =>
         {
             var dir = SqliteConnectionFactory.GetDefaultBackupDirectory();
             Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
         };
 
-        flow.Controls.Add(btnBackup);
-        flow.Controls.Add(btnRestore);
-        flow.Controls.Add(btnOpenDir);
+        var btnRestore = new KryptonButton { Text = "استعادة نسخة احتياطية", Margin = btnMargin };
+        AppTheme.StyleDangerButton(btnRestore, 10f);
+        FitBackupActionButton(btnRestore, actionBtnH);
+        btnRestore.Click += (_, _) => RestoreManualBackup();
 
-        card.Controls.Add(flow);
-        card.Controls.Add(lblInfo);
+        var btnBackup = new KryptonButton { Text = "إنشاء نسخة احتياطية الآن", Margin = btnMargin };
+        AppTheme.StylePrimaryButton(btnBackup, 10f);
+        FitBackupActionButton(btnBackup, actionBtnH);
+        btnBackup.Click += (_, _) => CreateManualBackup();
+
+        // LTR + Dock.Right: last added sits under the Arabic title (rightmost).
+        flow.Controls.Add(btnOpenDir);
+        flow.Controls.Add(btnRestore);
+        flow.Controls.Add(btnBackup);
+        actionsRow.Controls.Add(flow);
+
+        // Dock.Top stack: last added = top → title, path caption, path, hint, actions caption, buttons.
+        card.Controls.Add(actionsRow);
+        card.Controls.Add(actionsCaption);
+        card.Controls.Add(hint);
+        card.Controls.Add(pathValue);
+        card.Controls.Add(pathCaption);
+        card.Controls.Add(title);
+
+        card.Height = title.Height
+            + pathCaption.Height
+            + pathValue.Height
+            + hint.Height
+            + actionsCaption.Height
+            + actionsRow.Height
+            + card.Padding.Vertical
+            + 8;
+
         tab.Controls.Add(card);
         return tab;
+    }
+
+    private static Label MakeBackupLabel(
+        string text,
+        Font font,
+        Color color,
+        ContentAlignment align,
+        int height) => new()
+    {
+        Text = text,
+        Font = font,
+        ForeColor = color,
+        Dock = DockStyle.Top,
+        Height = Math.Max(height, font.Height + 8),
+        AutoSize = false,
+        AutoEllipsis = false,
+        RightToLeft = RightToLeft.No,
+        TextAlign = align,
+        Padding = new Padding(4, 0, 4, 0),
+        BackColor = Color.White
+    };
+
+    private static int MeasureBackupMultiline(string text, Font font, int maxWidth)
+    {
+        var size = TextRenderer.MeasureText(
+            text,
+            font,
+            new Size(maxWidth, int.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding);
+        return Math.Max(font.Height + 8, size.Height);
+    }
+
+    private static void FitBackupActionButton(KryptonButton btn, int height)
+    {
+        var font = btn.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10.5f);
+        var textW = TextRenderer.MeasureText(
+            btn.Text,
+            font,
+            new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+        var pad = new Padding(18, 6, 18, 6);
+        var width = Math.Max(140, textW + pad.Horizontal + 16);
+        btn.MinimumSize = new Size(width, height);
+        btn.Size = new Size(width, height);
+
+        foreach (var content in new[]
+                 {
+                     btn.StateCommon.Content,
+                     btn.StateNormal.Content,
+                     btn.StateTracking.Content,
+                     btn.StatePressed.Content,
+                     btn.StateDisabled.Content,
+                     btn.OverrideDefault.Content,
+                     btn.OverrideFocus.Content
+                 })
+        {
+            content.Padding = pad;
+            content.ShortText.Trim = PaletteTextTrim.Character;
+            content.ShortText.TextH = PaletteRelativeAlign.Center;
+            content.ShortText.TextV = PaletteRelativeAlign.Center;
+        }
     }
 
     private static void AddTableField(TableLayoutPanel table, string label, Control ctrl, int col, int row)
@@ -760,7 +940,6 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _lblSaveState.Text = "";
 
         RefreshSyncOutbox();
-        RefreshUsers();
     }
 
     private void SetCloudTokenDisplay(string token)
@@ -816,18 +995,23 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         if (total > 0 && _outboxVisibleLimit > total)
             _outboxVisibleLimit = Math.Max(OutboxPageSize, total);
 
+        // Newest first (repo ORDER BY SeqNo DESC). Page index # is display-only — not SeqNo.
+        // Note: duplicate-looking rows are separate Outbox events; do not auto-delete from DB.
         var items = _services.SyncRepo.GetRecentOutboxItems(_outboxVisibleLimit);
         _gridOutbox.Rows.Clear();
+        var displayNo = 0;
         foreach (var item in items)
         {
-            _gridOutbox.Rows.Add(
-                item.SeqNo,
+            displayNo++;
+            var rowIndex = _gridOutbox.Rows.Add(
+                displayNo,
                 ArabicAggregate(item.AggregateType),
                 ArabicOperation(item.Operation),
                 ArabicOutboxStatus(item.Status),
                 item.RetryCount,
                 UtcClock.FormatLocalDateTime(item.CreatedAtUtc),
                 string.IsNullOrWhiteSpace(item.LastError) ? "-" : item.LastError);
+            _gridOutbox.Rows[rowIndex].Tag = item.Status;
         }
 
         UpdateOutboxShowMoreButton(total, items.Count);
@@ -851,21 +1035,6 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     {
         _lblSyncFeedback.Text = message;
         _lblSyncFeedback.ForeColor = color;
-    }
-
-    private void RefreshUsers()
-    {
-        _users = _services.Users.GetAll(includeInactive: true);
-        _gridUsers.Rows.Clear();
-        foreach (var u in _users)
-        {
-            _gridUsers.Rows.Add(
-                u.Id,
-                u.Username,
-                u.FullName,
-                u.Role == UserRoles.Admin ? "مدير (صلاحية كاملة)" : "كاشير / صيدلي",
-                u.IsActive ? "نشط" : "معطل");
-        }
     }
 
     private void SaveProfileAndCloudSettings(KryptonButton source)
@@ -907,7 +1076,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             s.CloudApiToken = ResolveCloudTokenForSave();
             s.SyncEnabled = _chkSyncEnabled.Checked;
 
-            _services.Settings.SaveSettings(s);
+            _services.Settings.SaveSettings(s, actingUserId: _services.RequireUserId());
             _services.RefreshSettings();
             _services.SyncCoordinator.NotifyLocalChange();
             _onSettingsSaved();
@@ -1031,7 +1200,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             s.CloudBaseUrl = url;
             s.CloudApiToken = token;
             s.SyncEnabled = enabled;
-            _services.Settings.SaveSettings(s);
+            _services.Settings.SaveSettings(s, actingUserId: _services.RequireUserId());
             _services.RefreshSettings();
             _services.SyncCoordinator.NotifyLocalChange();
             _onSettingsSaved();
@@ -1139,141 +1308,6 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         finally
         {
             RefreshSyncOutbox();
-        }
-    }
-
-    private void OpenAddUserDialog()
-    {
-        using var dlg = new KryptonForm
-        {
-            Text = "إضافة مستخدم جديد",
-            Size = new Size(420, 390),
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false,
-            MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterParent
-        };
-        AppTheme.ConfigureRtlForm(dlg);
-
-        var body = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(22, 14, 22, 10) };
-        var txtUser = new KryptonTextBox { Dock = DockStyle.Top }; AppTheme.StyleTextBox(txtUser);
-        var txtFull = new KryptonTextBox { Dock = DockStyle.Top }; AppTheme.StyleTextBox(txtFull);
-        var txtPass = new KryptonTextBox { Dock = DockStyle.Top, UseSystemPasswordChar = true }; AppTheme.StyleTextBox(txtPass);
-        var cmbRole = new KryptonComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
-        AppTheme.StyleCombo(cmbRole);
-        cmbRole.Items.AddRange(["كاشير / صيدلي (نقطة البيع والمخزون)", "مدير النظام (كامل الصلاحيات)"]);
-        cmbRole.SelectedIndex = 0;
-
-        void AddRow(string lbl, Control c)
-        {
-            var p = new Panel { Dock = DockStyle.Top, Height = 58 };
-            p.Controls.Add(c);
-            p.Controls.Add(new Label { Text = lbl, Font = AppTheme.FontBold(9f), Dock = DockStyle.Top, Height = 22, TextAlign = ContentAlignment.MiddleRight });
-            body.Controls.Add(p);
-            p.BringToFront();
-        }
-
-        AddRow("اسم المستخدم (للدخول) *", txtUser);
-        AddRow("الاسم الكامل *", txtFull);
-        AddRow("كلمة المرور *", txtPass);
-        AddRow("الصلاحية", cmbRole);
-
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 56, BackColor = Color.White, Padding = new Padding(22, 8, 22, 10) };
-        var btnSave = new KryptonButton { Text = "حفظ المستخدم", Dock = DockStyle.Right, Width = 140 };
-        AppTheme.StylePrimaryButton(btnSave, 9.5f);
-        btnSave.Click += (_, _) =>
-        {
-            try
-            {
-                var role = cmbRole.SelectedIndex == 1 ? UserRoles.Admin : UserRoles.Cashier;
-                _services.Users.Create(txtUser.Text, txtPass.Text, txtFull.Text, role);
-                _services.SyncCoordinator.NotifyLocalChange();
-                dlg.DialogResult = DialogResult.OK;
-                dlg.Close();
-            }
-            catch (Exception ex)
-            {
-                KryptonMessageBox.Show(dlg, ex.Message, "خطأ", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Error);
-            }
-        };
-
-        var btnCancel = new KryptonButton { Text = "إلغاء", Dock = DockStyle.Left, Width = 90 };
-        AppTheme.StyleSecondaryButton(btnCancel, 9.5f);
-        btnCancel.Click += (_, _) => { dlg.DialogResult = DialogResult.Cancel; dlg.Close(); };
-
-        footer.Controls.Add(btnCancel);
-        footer.Controls.Add(btnSave);
-        var host = AppTheme.ClientHost(dlg);
-        host.Controls.Add(body);
-        host.Controls.Add(footer);
-        dlg.AcceptButton = btnSave;
-
-        AppTheme.PolishText(dlg);
-        if (dlg.ShowDialog(FindForm()) == DialogResult.OK) RefreshUsers();
-    }
-
-    private void ToggleSelectedUser()
-    {
-        if (_gridUsers.SelectedRows.Count == 0) return;
-        var id = _gridUsers.SelectedRows[0].Cells["Id"].Value?.ToString();
-        var user = _users.FirstOrDefault(u => u.Id == id);
-        if (user is null) return;
-        if (user.Id == _services.CurrentUser?.Id)
-        {
-            KryptonMessageBox.Show(this, "لا يمكنك تعطيل حسابك الحالي أثناء تسجيل الدخول.", "تنبيه",
-                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
-            return;
-        }
-
-        _services.Users.Update(user.Id, user.FullName, user.Role, !user.IsActive);
-        _services.SyncCoordinator.NotifyLocalChange();
-        RefreshUsers();
-    }
-
-    private void ResetSelectedUserPassword()
-    {
-        if (_gridUsers.SelectedRows.Count == 0) return;
-        var id = _gridUsers.SelectedRows[0].Cells["Id"].Value?.ToString();
-        var user = _users.FirstOrDefault(u => u.Id == id);
-        if (user is null) return;
-
-        using var dlg = new KryptonForm
-        {
-            Text = $"تغيير كلمة مرور: {user.FullName}",
-            Size = new Size(380, 210),
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false,
-            MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterParent
-        };
-        AppTheme.ConfigureRtlForm(dlg);
-
-        var body = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(22, 16, 22, 10) };
-        var txtPass = new KryptonTextBox { Dock = DockStyle.Top, UseSystemPasswordChar = true };
-        AppTheme.StyleTextBox(txtPass);
-        body.Controls.Add(txtPass);
-        body.Controls.Add(new Label { Text = "كلمة المرور الجديدة", Font = AppTheme.FontBold(9.5f), Dock = DockStyle.Top, Height = 26, TextAlign = ContentAlignment.MiddleRight });
-
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 54, BackColor = Color.White, Padding = new Padding(22, 8, 22, 10) };
-        var btnOk = new KryptonButton { Text = "تحديث", Dock = DockStyle.Right, Width = 110 };
-        AppTheme.StylePrimaryButton(btnOk, 9.5f);
-        btnOk.Click += (_, _) =>
-        {
-            if (string.IsNullOrWhiteSpace(txtPass.Text)) return;
-            _services.Users.Update(user.Id, user.FullName, user.Role, user.IsActive, txtPass.Text);
-            dlg.DialogResult = DialogResult.OK;
-            dlg.Close();
-        };
-        footer.Controls.Add(btnOk);
-        var host = AppTheme.ClientHost(dlg);
-        host.Controls.Add(body);
-        host.Controls.Add(footer);
-        dlg.AcceptButton = btnOk;
-
-        AppTheme.PolishText(dlg);
-        if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
-        {
-            KryptonMessageBox.Show(this, "تم تغيير كلمة المرور بنجاح.", "تم", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
         }
     }
 

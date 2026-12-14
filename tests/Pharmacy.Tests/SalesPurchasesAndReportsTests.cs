@@ -13,8 +13,8 @@ public sealed class SalesPurchasesAndReportsTests
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
 
-        var supplier = fx.Suppliers.Save(new Supplier { Name = "شركة الدواء المتحدة", Phone = "0100000000" });
-        var med = fx.Medicines.Save(new Medicine
+        var supplier = fx.SaveSupplier(new Supplier { Name = "شركة الدواء المتحدة", Phone = "0100000000" });
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "أوجمنتين 1 جم",
             ScientificName = "Amoxicillin / Clavulanic Acid",
@@ -91,9 +91,9 @@ public sealed class SalesPurchasesAndReportsTests
         Assert.Equal("EXP-LATE", batches[0].BatchNumber);
         Assert.Equal(3, batches[0].QuantityRemaining);
 
-        // Verify Outbox captured Supplier + Medicine + Purchase + Sale
+        // Supplier + Medicine + MedicinePackaging + Purchase + Sale
         var (pending, dead, _) = fx.SyncRepo.GetOutboxCounts();
-        Assert.Equal(4, pending);
+        Assert.Equal(5, pending);
         Assert.Equal(0, dead);
 
         // Insufficient stock must reject and rollback cleanly
@@ -104,7 +104,7 @@ public sealed class SalesPurchasesAndReportsTests
                 Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 10, UnitPriceMinor = 12000 }]
             }));
 
-        Assert.Equal(4, fx.SyncRepo.GetOutboxCounts().PendingCount);
+        Assert.Equal(5, fx.SyncRepo.GetOutboxCounts().PendingCount);
     }
 
     [Fact]
@@ -113,7 +113,7 @@ public sealed class SalesPurchasesAndReportsTests
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
 
-        var med = fx.Medicines.Save(new Medicine
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "بانادول إكسترا",
             Barcode = "622111222333",
@@ -187,22 +187,31 @@ public sealed class SalesPurchasesAndReportsTests
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
 
-        var med = fx.Medicines.Save(new Medicine { ArabicName = "فيتامين سي", SalePriceMinor = 4000 });
-        fx.Medicines.AddOrAdjustBatch(med.Id, "V1", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"), 10, 2000, StockMovementTypes.Adjustment);
+        var med = fx.SaveMedicine(new Medicine { ArabicName = "فيتامين سي", SalePriceMinor = 4000 });
+        fx.AdjustBatch(med.Id, "V1", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"), 10, 2000, StockMovementTypes.Adjustment);
 
+        var customer = fx.SaveCustomer(new Customer { Name = "عميل إلغاء" });
         var sale = fx.Sales.CompleteSale(new SaleCheckoutRequest
         {
             CashierUserId = admin.Id,
+            CustomerId = customer.Id,
+            PaidAmountMinor = 0,
             Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 3, UnitPriceMinor = 4000 }]
         });
 
+        Assert.Equal(0, sale.PaidAmountMinor);
         Assert.Equal(7, fx.Medicines.GetById(med.Id)!.TotalQuantity);
+        Assert.Equal(12000, fx.Customers.GetById(customer.Id)!.BalanceMinor);
 
-        fx.Sales.VoidSale(sale.Id, "إلغاء بطلب العميل");
+        fx.Sales.VoidSale(sale.Id, "إلغاء بطلب العميل", admin.Id);
 
         Assert.Equal(10, fx.Medicines.GetById(med.Id)!.TotalQuantity);
+        Assert.Equal(0, fx.Customers.GetById(customer.Id)!.BalanceMinor);
         var report = fx.Reports.GetSalesReport(DateTime.Today, DateTime.Today, includeVoided: false);
         Assert.Equal(0, report.InvoiceCount);
         Assert.Equal(0, report.TotalSalesMinor);
+        var financial = fx.Reports.GetFinancialSummary(DateTime.Today, DateTime.Today);
+        Assert.Equal(0, financial.TotalSalesMinor);
+        Assert.Empty(financial.TopMedicines);
     }
 }

@@ -19,7 +19,7 @@ public sealed class PosCheckoutRegressionTests
         var admin = fx.Users.Authenticate("admin", "1234")!;
         var checkout = new SalesCheckoutService(fx.Sales);
 
-        var med = fx.Medicines.Save(new Medicine
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "Panadol",
             Strength = "500mg",
@@ -27,7 +27,7 @@ public sealed class PosCheckoutRegressionTests
             SalePriceMinor = Money.FromDecimal(3.00m),
             IsActive = true
         });
-        fx.Medicines.AddOrAdjustBatch(
+        fx.AdjustBatch(
             med.Id, "PAN-UI", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"),
             50, Money.FromDecimal(2.00m), StockMovementTypes.PurchaseIn, null);
 
@@ -60,14 +60,14 @@ public sealed class PosCheckoutRegressionTests
         var admin = fx.Users.Authenticate("admin", "1234")!;
         var checkout = new SalesCheckoutService(fx.Sales);
 
-        var med = fx.Medicines.Save(new Medicine
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "Panadol",
             SalePriceMinor = Money.FromDecimal(3.00m),
             IsActive = true,
             Unit = "Tablets"
         });
-        fx.Medicines.AddOrAdjustBatch(
+        fx.AdjustBatch(
             med.Id, "PAN-FAIL", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"),
             50, Money.FromDecimal(2.00m), StockMovementTypes.PurchaseIn, null);
 

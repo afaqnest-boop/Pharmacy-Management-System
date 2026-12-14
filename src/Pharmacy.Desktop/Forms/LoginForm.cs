@@ -27,16 +27,15 @@ public sealed class LoginForm : KryptonForm
             : services.CurrentSettings.PharmacyName;
 
         Text = "تسجيل الدخول - نظام إدارة الصيدلية";
-        Size = new Size(720, 860);
-        MinimumSize = new Size(680, 800);
+        Size = new Size(760, 960);
+        MinimumSize = new Size(720, 900);
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
         AppTheme.ConfigureRtlForm(this);
-        // Keep Arabic text RTL, but avoid WinForms docking mirroring so brand/card
-        // chrome can use predictable physical Left/Right docks.
         RightToLeftLayout = false;
+        AppTheme.ApplyFormHeader(this);
         BackColor = AppTheme.SidebarBg;
         if (StateCommon is not null)
         {
@@ -53,20 +52,20 @@ public sealed class LoginForm : KryptonForm
             ColumnCount = 3,
             RowCount = 3,
             BackColor = AppTheme.SidebarBg,
-            RightToLeft = RightToLeft.Yes
+            RightToLeft = RightToLeft.No
         };
         stage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        stage.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 500));
+        stage.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 520));
         stage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         stage.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
-        stage.RowStyles.Add(new RowStyle(SizeType.Absolute, 680));
+        stage.RowStyles.Add(new RowStyle(SizeType.Absolute, 780));
         stage.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
         backdrop.Controls.Add(stage);
 
         var card = new LoginCardSurface { Dock = DockStyle.Fill, Margin = new Padding(0) };
         stage.Controls.Add(card, 1, 1);
 
-        _cardInner = new Panel { BackColor = Color.White, RightToLeft = RightToLeft.Yes };
+        _cardInner = new Panel { BackColor = Color.White, RightToLeft = RightToLeft.No };
         card.Controls.Add(_cardInner);
         card.Resize += (_, _) => LayoutCardInner();
         LayoutCardInner();
@@ -75,77 +74,91 @@ public sealed class LoginForm : KryptonForm
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 15,
+            RowCount = 16,
             BackColor = Color.White,
-            RightToLeft = RightToLeft.Yes,
-            Padding = new Padding(2, 2, 2, 2)
+            RightToLeft = RightToLeft.No,
+            Padding = new Padding(12, 10, 12, 16),
+            AutoScroll = true
         };
         _stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-        // Compact vertical rhythm — no large empty stretch between button and hint.
-        // brand, gap, welcome, subtitle, gap, userLbl, user, gap, passLbl, pass, gap, error, gap, button, gap, hint
-        float[] heights = [76, 8, 48, 64, 6, 32, 52, 6, 32, 52, 6, 0, 6, 52, 8, 76];
-        _stack.RowCount = 16;
+        var nameFont = AppTheme.FontHeading(14f);
+        var subFont = AppTheme.FontRegular(10.5f);
+        var welcomeFont = AppTheme.FontHeading(16f);
+        var bodyFont = AppTheme.FontRegular(11f);
+        var captionFont = AppTheme.FontBold(10.5f);
+
+        var nameH = MeasureLine(nameFont) + 6;
+        var subH = MeasureLine(subFont) + 4;
+        var welcomeH = MeasureLine(welcomeFont) + 10;
+        var subtitleH = MeasureMultiline("سجّل الدخول للمتابعة إلى نظام إدارة الصيدلية.", bodyFont, 420) + 8;
+        var captionH = Math.Max(AppTheme.CaptionHeight(10.5f), MeasureLine(captionFont) + 8);
+        var fieldH = Math.Max(56, AppTheme.InputHeight(11f) + 4) + 8; // control + Margin
+        const int btnH = 52;
+        const int gap = 12;
+        const int hintH = 96;
+
+        float[] heights =
+        [
+            nameH + subH + 10, // brand
+            gap,
+            welcomeH,
+            subtitleH,
+            gap,
+            captionH,
+            fieldH,
+            gap,
+            captionH,
+            fieldH,
+            gap,
+            0, // error (shown on demand)
+            gap,
+            btnH,
+            gap,
+            hintH
+        ];
         for (var i = 0; i < heights.Length; i++)
             _stack.RowStyles.Add(new RowStyle(SizeType.Absolute, heights[i]));
 
-        // Compact brand cluster on the physical right: [name + subtitle][mark]
-        var brandRow = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
+        // Brand: [name + subtitle][mark] flush to the physical right.
+        var brandRow = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, RightToLeft = RightToLeft.No };
         var brandCluster = new Panel
         {
             Dock = DockStyle.Right,
-            Width = 280,
-            BackColor = Color.White
+            Width = 300,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No
         };
-        var markHost = new Panel { Dock = DockStyle.Right, Width = 50, BackColor = Color.White };
-        markHost.Controls.Add(new PharmacyMark { Size = new Size(42, 42), Location = new Point(4, 7) });
-        var brandText = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(4, 2, 10, 2) };
-        var lblPharmacy = new Label
+        var markHost = new Panel { Dock = DockStyle.Right, Width = 52, BackColor = Color.White };
+        markHost.Controls.Add(new PharmacyMark { Size = new Size(42, 42), Location = new Point(5, Math.Max(0, (nameH + subH - 42) / 2)) });
+        var brandText = new Panel
         {
-            Text = pharmacyName,
-            Font = AppTheme.FontHeading(14f),
-            ForeColor = AppTheme.TextPrimary,
-            Dock = DockStyle.Top,
-            TextAlign = ContentAlignment.BottomRight
+            Dock = DockStyle.Fill,
+            BackColor = Color.White,
+            Padding = new Padding(4, 2, 10, 2),
+            RightToLeft = RightToLeft.No
         };
-        lblPharmacy.Height = lblPharmacy.Font.Height + 6;
-        var lblApp = new Label
-        {
-            Text = "نظام إدارة الصيدلية",
-            Font = AppTheme.FontRegular(10.5f),
-            ForeColor = AppTheme.TextMuted,
-            Dock = DockStyle.Top,
-            TextAlign = ContentAlignment.TopRight
-        };
-        lblApp.Height = lblApp.Font.Height + 4;
-        // Top-docked: add app line first, then pharmacy name last so name sits above.
+        var lblPharmacy = MakeLabel("\u200F" + pharmacyName, nameFont, AppTheme.TextPrimary, ContentAlignment.MiddleRight, nameH);
+        var lblApp = MakeLabel("\u200Fنظام إدارة الصيدلية", subFont, AppTheme.TextMuted, ContentAlignment.MiddleRight, subH);
         brandText.Controls.Add(lblApp);
         brandText.Controls.Add(lblPharmacy);
         brandCluster.Controls.Add(brandText);
         brandCluster.Controls.Add(markHost);
         brandRow.Controls.Add(brandCluster);
-        _stack.RowStyles[0].Height = lblPharmacy.Height + lblApp.Height + 8;
         _stack.Controls.Add(brandRow, 0, 0);
         _stack.Controls.Add(Spacer(), 0, 1);
 
-        _stack.Controls.Add(new Label
-        {
-            Text = "مرحباً بعودتك",
-            Font = AppTheme.FontHeading(16f),
-            ForeColor = AppTheme.TextPrimary,
-            Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleRight,
-            AutoEllipsis = true
-        }, 0, 2);
-
-        _stack.Controls.Add(new Label
-        {
-            Text = "سجّل الدخول للمتابعة إلى نظام إدارة الصيدلية.",
-            Font = AppTheme.FontRegular(11f),
-            ForeColor = AppTheme.TextMuted,
-            Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.TopRight
-        }, 0, 3);
+        _stack.Controls.Add(
+            MakeLabel("\u200Fمرحباً بعودتك", welcomeFont, AppTheme.TextPrimary, ContentAlignment.MiddleRight, welcomeH),
+            0, 2);
+        _stack.Controls.Add(
+            MakeLabel(
+                "\u200Fسجّل الدخول للمتابعة إلى نظام إدارة الصيدلية.",
+                bodyFont,
+                AppTheme.TextMuted,
+                ContentAlignment.TopRight,
+                subtitleH),
+            0, 3);
 
         _stack.Controls.Add(Spacer(), 0, 4);
         _stack.Controls.Add(FieldLabel("اسم المستخدم"), 0, 5);
@@ -158,15 +171,16 @@ public sealed class LoginForm : KryptonForm
         _passwordField = new LoginFieldShell("\uE72E", password: true, actionGlyph: "\uE7B3") { Dock = DockStyle.Fill };
         _passwordField.ActionClick += (_, _) => TogglePassword();
         _stack.Controls.Add(_passwordField, 0, 9);
-        _stack.RowStyles[6].Height = _usernameField.Height + 4;
-        _stack.RowStyles[9].Height = _passwordField.Height + 4;
+        _stack.RowStyles[6].Height = _usernameField.Height + _usernameField.Margin.Vertical + 4;
+        _stack.RowStyles[9].Height = _passwordField.Height + _passwordField.Margin.Vertical + 4;
         _stack.Controls.Add(Spacer(), 0, 10);
 
         _errorHost = new Panel
         {
             Dock = DockStyle.Fill,
             BackColor = Color.White,
-            Visible = false
+            Visible = false,
+            RightToLeft = RightToLeft.No
         };
         _errorHost.Paint += (_, e) =>
         {
@@ -179,15 +193,10 @@ public sealed class LoginForm : KryptonForm
             e.Graphics.FillPath(fill, path);
             e.Graphics.DrawPath(border, path);
         };
-        _lblError = new Label
-        {
-            Dock = DockStyle.Fill,
-            Font = AppTheme.FontRegular(10.5f),
-            ForeColor = AppTheme.SidebarBg,
-            TextAlign = ContentAlignment.MiddleRight,
-            BackColor = AppTheme.PrimaryLight,
-            Padding = new Padding(10, 0, 10, 0)
-        };
+        _lblError = MakeLabel("", AppTheme.FontRegular(10.5f), AppTheme.SidebarBg, ContentAlignment.MiddleRight, 40);
+        _lblError.Dock = DockStyle.Fill;
+        _lblError.BackColor = AppTheme.PrimaryLight;
+        _lblError.Padding = new Padding(12, 4, 12, 4);
         _errorHost.Controls.Add(_lblError);
         _stack.Controls.Add(_errorHost, 0, 11);
         _stack.Controls.Add(Spacer(), 0, 12);
@@ -199,60 +208,138 @@ public sealed class LoginForm : KryptonForm
             Margin = new Padding(0)
         };
         AppTheme.StylePrimaryButton(_btnLogin, 11f);
-        _btnLogin.StateCommon.Border.Rounding = 10;
+        PolishLoginButton(_btnLogin, btnH);
         _btnLogin.Click += (_, _) => AttemptLogin();
         _stack.Controls.Add(_btnLogin, 0, 13);
         _stack.Controls.Add(Spacer(), 0, 14);
 
+        var hintMessage = _services.CurrentSettings.FirstRunCompleted
+            ? "البيانات محفوظة محلياً على هذا الجهاز\nيعمل دون إنترنت"
+            : "الدخول الأول: admin / 1234\nالبيانات تُحفظ محلياً على هذا الجهاز";
         var hint = new LoginHintStrip
         {
             Dock = DockStyle.Fill,
-            Message = _services.CurrentSettings.FirstRunCompleted
-                ? "البيانات محفوظة محلياً على هذا الجهاز\nيعمل دون إنترنت"
-                : "الدخول الأول: admin / 1234\nالبيانات تُحفظ محلياً على هذا الجهاز"
+            Message = hintMessage
         };
+        _stack.RowStyles[15].Height = Math.Max(hintH, MeasureMultiline(hintMessage, AppTheme.FontRegular(10.5f), 400) + 44);
         _stack.Controls.Add(hint, 0, 15);
 
         _cardInner.Controls.Add(_stack);
         AppTheme.PolishText(this);
         AcceptButton = _btnLogin;
-        Shown += (_, _) => _usernameField.Input.Focus();
+        Shown += (_, _) =>
+        {
+            AppTheme.ApplyFormHeader(this);
+            PolishLoginButton(_btnLogin, btnH);
+            _usernameField.Input.Focus();
+        };
     }
 
     private void LayoutCardInner()
     {
         if (_cardInner.Parent is not Control parent) return;
         _cardInner.Bounds = new Rectangle(
-            30,
-            28,
-            Math.Max(0, parent.Width - 58),
-            Math.Max(0, parent.Height - 52));
+            36,
+            34,
+            Math.Max(0, parent.Width - 70),
+            Math.Max(0, parent.Height - 68));
     }
 
     private static Panel Spacer() => new() { Dock = DockStyle.Fill, BackColor = Color.White };
 
-    private static Label FieldLabel(string text) => new()
+    private static Label FieldLabel(string text)
     {
-        Text = text,
-        Font = AppTheme.FontBold(10.5f),
-        ForeColor = AppTheme.TextPrimary,
-        Dock = DockStyle.Fill,
-        TextAlign = ContentAlignment.BottomRight
-    };
+        var lbl = MakeLabel(
+            "\u200F" + text,
+            AppTheme.FontBold(10.5f),
+            AppTheme.TextPrimary,
+            ContentAlignment.BottomRight,
+            0);
+        lbl.Dock = DockStyle.Fill;
+        return lbl;
+    }
+
+    private static Label MakeLabel(string text, Font font, Color color, ContentAlignment align, int height)
+    {
+        var lbl = new Label
+        {
+            Text = text,
+            Font = font,
+            ForeColor = color,
+            AutoSize = false,
+            AutoEllipsis = false,
+            RightToLeft = RightToLeft.No,
+            TextAlign = align,
+            BackColor = Color.White,
+            Padding = new Padding(2, 0, 2, 0),
+            Dock = DockStyle.Fill
+        };
+        if (height > 0)
+            lbl.Height = height;
+        return lbl;
+    }
+
+    private static int MeasureLine(Font font) =>
+        TextRenderer.MeasureText(
+            "أبجد 2026",
+            font,
+            new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Height;
+
+    private static int MeasureMultiline(string text, Font font, int maxWidth)
+    {
+        var size = TextRenderer.MeasureText(
+            text,
+            font,
+            new Size(maxWidth, int.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding);
+        return Math.Max(font.Height + 8, size.Height);
+    }
+
+    private static void PolishLoginButton(KryptonButton btn, int height)
+    {
+        var font = btn.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(11f);
+        var textW = TextRenderer.MeasureText(
+            btn.Text,
+            font,
+            new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+        var pad = new Padding(20, 8, 20, 8);
+        foreach (var content in new[]
+                 {
+                     btn.StateCommon.Content,
+                     btn.StateNormal.Content,
+                     btn.StateTracking.Content,
+                     btn.StatePressed.Content,
+                     btn.OverrideDefault.Content,
+                     btn.OverrideFocus.Content
+                 })
+        {
+            content.Padding = pad;
+            content.ShortText.Trim = PaletteTextTrim.Character;
+            content.ShortText.TextH = PaletteRelativeAlign.Center;
+            content.ShortText.TextV = PaletteRelativeAlign.Center;
+        }
+
+        btn.StateCommon.Border.Rounding = 10;
+        btn.MinimumSize = new Size(Math.Max(160, textW + pad.Horizontal + 12), height);
+        btn.Height = height;
+    }
 
     private void TogglePassword()
     {
         _passwordVisible = !_passwordVisible;
-        _passwordField.Input.UseSystemPasswordChar = !_passwordVisible;
+        _passwordField.Input.UseSystemPasswordChar = false;
+        _passwordField.Input.PasswordChar = _passwordVisible ? '\0' : '\u2022';
         _passwordField.SetActionGlyph(_passwordVisible ? "\uE7B5" : "\uE7B3");
         _passwordField.Input.Focus();
     }
 
     private void ShowError(string message)
     {
-        _lblError.Text = message;
+        _lblError.Text = "\u200F" + message;
         _errorHost.Visible = true;
-        _stack.RowStyles[11].Height = 42;
+        _stack.RowStyles[11].Height = Math.Max(44, MeasureLine(AppTheme.FontRegular(10.5f)) + 18);
         _errorHost.Invalidate();
     }
 
@@ -286,6 +373,7 @@ public sealed class LoginForm : KryptonForm
         }
 
         AuthenticatedUser = user;
+        _services.UserActivity.Log(user.Id, UserActivityActions.Login, $"دخول ناجح للمستخدم «{user.Username}»");
         DialogResult = DialogResult.OK;
         Close();
     }

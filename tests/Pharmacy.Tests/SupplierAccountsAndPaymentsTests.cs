@@ -12,8 +12,8 @@ public sealed class SupplierAccountsAndPaymentsTests
     {
         var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var supplier = fx.Suppliers.Save(new Supplier { Name = "مورد الحسابات" });
-        var medicine = fx.Medicines.Save(new Medicine
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد الحسابات" });
+        var medicine = fx.SaveMedicine(new Medicine
         {
             ArabicName = "دواء مورد",
             Unit = "علبة",
@@ -202,7 +202,8 @@ public sealed class SupplierAccountsAndPaymentsTests
         using (fx)
         {
             receiving.Receive(ReceiveReq(admin, supplier, medicine, 5, 1000, 0, Guid.NewGuid().ToString("D")));
-            Assert.Throws<InvalidOperationException>(() => accounts.SoftDelete(supplier.Id));
+            var blocked = Assert.Throws<InvalidOperationException>(() => accounts.SoftDelete(supplier.Id, admin.Id));
+            Assert.Contains("رصيد", blocked.Message);
         }
     }
 
@@ -219,9 +220,9 @@ public sealed class SupplierAccountsAndPaymentsTests
             using (var fx = new TestDatabaseFixture(dbPath, deleteOnDispose: false))
             {
                 var admin = fx.Users.Authenticate("admin", "1234")!;
-                var supplier = fx.Suppliers.Save(new Supplier { Name = "مورد ترحيل" });
+                var supplier = fx.SaveSupplier(new Supplier { Name = "مورد ترحيل" });
                 supplierId = supplier.Id;
-                var medicine = fx.Medicines.Save(new Medicine { ArabicName = "Med", Unit = "علبة", SalePriceMinor = 100, IsActive = true });
+                var medicine = fx.SaveMedicine(new Medicine { ArabicName = "Med", Unit = "علبة", SalePriceMinor = 100, IsActive = true });
                 var receiving = new PurchaseReceivingService(fx.Purchases);
                 var purchase = receiving.Receive(ReceiveReq(admin, supplier, medicine, 10, 1000, 4000, Guid.NewGuid().ToString("D")));
                 purchaseId = purchase.Id;

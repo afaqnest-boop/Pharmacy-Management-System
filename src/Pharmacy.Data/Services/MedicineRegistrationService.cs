@@ -21,7 +21,7 @@ public sealed class MedicineRegistrationService
     /// Registers or updates a medicine catalog row. Initial stock remains zero
     /// unless stock is later received via Purchase Receiving or manual adjustment.
     /// </summary>
-    public Medicine RegisterOrUpdate(Medicine medicine)
+    public Medicine RegisterOrUpdate(Medicine medicine, string? actingUserId = null)
     {
         MedicineRegistrationRules.ValidateForRegistration(
             medicine.ArabicName,
@@ -34,7 +34,7 @@ public sealed class MedicineRegistrationService
             medicine.Unit = "أقراص";
 
         medicine.IsActive = true;
-        return _medicines.Save(medicine);
+        return _medicines.Save(medicine, actingUserId);
     }
 
     public IReadOnlyList<Medicine> GetActiveCatalog(string? search = null) =>

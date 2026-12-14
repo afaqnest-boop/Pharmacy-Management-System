@@ -1,8 +1,10 @@
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
+using Pharmacy.Data.Security;
 
 namespace Pharmacy.Data.Repositories;
 
@@ -79,13 +81,14 @@ public sealed class SupplierRepository
         return r.Read() ? Map(r) : null;
     }
 
-    public Supplier Save(Supplier supplier)
+    public Supplier Save(Supplier supplier, string? actingUserId = null)
     {
         if (string.IsNullOrWhiteSpace(supplier.Name))
             throw new ArgumentException("اسم المورد مطلوب.");
 
         return _uow.Execute((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.SupplierWrite);
             var now = UtcClock.NowIso();
             if (string.IsNullOrWhiteSpace(supplier.Id))
                 supplier.Id = Guid.NewGuid().ToString("D");
@@ -152,10 +155,11 @@ public sealed class SupplierRepository
         });
     }
 
-    public void SoftDelete(string supplierId)
+    public void SoftDelete(string supplierId, string? actingUserId = null)
     {
         _uow.Execute((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.SupplierWrite);
             using var check = conn.CreateCommand();
             check.Transaction = tx;
             check.CommandText = "SELECT BalanceMinor FROM Suppliers WHERE Id = @Id AND DeletedAtUtc IS NULL;";

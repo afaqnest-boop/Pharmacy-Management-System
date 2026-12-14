@@ -14,10 +14,13 @@ public sealed class AppServices : IDisposable
     public DatabaseBackupService BackupService { get; }
 
     public UserRepository Users { get; }
+    public UserActivityRepository UserActivity { get; }
     public SettingsRepository Settings { get; }
     public SupplierRepository Suppliers { get; }
     public MedicineRepository Medicines { get; }
+    public MedicineUnitRepository MedicineUnits { get; }
     public MedicineRegistrationService MedicineRegistration { get; }
+    public InventoryCountRepository InventoryCounts { get; }
     public PurchaseRepository Purchases { get; }
     public PurchaseReceivingService PurchaseReceiving { get; }
     public SupplierAccountService SupplierAccounts { get; }
@@ -33,6 +36,14 @@ public sealed class AppServices : IDisposable
     public SyncCoordinator SyncCoordinator { get; }
 
     public User? CurrentUser { get; set; }
+
+    public string RequireUserId()
+    {
+        var id = CurrentUser?.Id;
+        if (string.IsNullOrWhiteSpace(id))
+            throw new InvalidOperationException("يجب تسجيل الدخول قبل تنفيذ العملية.");
+        return id;
+    }
     public PharmacySettings CurrentSettings { get; private set; }
 
     public AppServices(string? databasePath = null)
@@ -48,10 +59,13 @@ public sealed class AppServices : IDisposable
         Initializer.Initialize(bundledCloudConfig);
 
         Users = new UserRepository(ConnectionFactory, UnitOfWork);
+        UserActivity = new UserActivityRepository(ConnectionFactory);
         Settings = new SettingsRepository(ConnectionFactory, UnitOfWork);
         Suppliers = new SupplierRepository(ConnectionFactory, UnitOfWork);
         Medicines = new MedicineRepository(ConnectionFactory, UnitOfWork);
+        MedicineUnits = new MedicineUnitRepository(ConnectionFactory, UnitOfWork);
         MedicineRegistration = new MedicineRegistrationService(Medicines);
+        InventoryCounts = new InventoryCountRepository(ConnectionFactory, UnitOfWork);
         Purchases = new PurchaseRepository(ConnectionFactory, UnitOfWork);
         PurchaseReceiving = new PurchaseReceivingService(Purchases);
         SupplierAccounts = new SupplierAccountService(Suppliers, Purchases);

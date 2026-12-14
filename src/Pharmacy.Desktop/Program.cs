@@ -1,4 +1,6 @@
 using Krypton.Toolkit;
+using Pharmacy.Data.Database;
+using Pharmacy.Data.Demo;
 using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
@@ -19,12 +21,66 @@ internal static class Program
 
         try
         {
+            if (args.Contains("--seed-demo", StringComparer.OrdinalIgnoreCase))
+            {
+                var seedDb = ResolveDbPath(args) ?? SqliteConnectionFactory.GetDemoDatabasePath();
+                var report = DemoSeedService.Run(seedDb);
+                Console.WriteLine("Demo seed DB: " + report.DatabasePath);
+                Console.WriteLine(
+                    $"Inserted: users={report.UsersInserted} meds={report.MedicinesInserted} batches={report.BatchesInserted} " +
+                    $"customers={report.CustomersInserted} suppliers={report.SuppliersInserted} purchases={report.PurchasesInserted} " +
+                    $"sales={report.SalesInserted} adj={report.AdjustmentsInserted} outbox={report.OutboxInserted} activity={report.ActivityInserted}");
+                foreach (var (k, v) in report.TotalsAfter.OrderBy(kv => kv.Key))
+                    Console.WriteLine($"  {k}={v}");
+                Console.WriteLine("Login: admin / 1234");
+                Console.WriteLine("Open: " + SqliteConnectionFactory.GetDemoDesktopLaunchCommand());
+                return 0;
+            }
+
             ApplicationConfiguration.Initialize();
 
             using var kryptonManager = new KryptonManager();
             AppTheme.ApplyGlobalKryptonPalette(kryptonManager);
 
-            using var services = new AppServices();
+            // Prefer --demo (path resolved in-process) over --db to avoid launcher path-splitting.
+            var dbPath = args.Contains("--demo", StringComparer.OrdinalIgnoreCase)
+                ? SqliteConnectionFactory.GetDemoDatabasePath()
+                : ResolveDbPath(args);
+            using var services = new AppServices(dbPath);
+
+            // Demo DB: skip first-run wizard and quiet sync status (local trial only).
+            if (args.Contains("--demo", StringComparer.OrdinalIgnoreCase))
+            {
+                var s = services.Settings.GetSettings();
+                var dirty = false;
+                if (!s.FirstRunCompleted)
+                {
+                    s.FirstRunCompleted = true;
+                    dirty = true;
+                }
+                if (string.IsNullOrWhiteSpace(s.CurrencySymbol))
+                {
+                    s.CurrencySymbol = "ر.ي";
+                    dirty = true;
+                }
+                if (string.IsNullOrWhiteSpace(s.PharmacyName))
+                {
+                    s.PharmacyName = "صيدلية الشفاء";
+                    dirty = true;
+                }
+                if (s.SyncEnabled)
+                {
+                    s.SyncEnabled = false;
+                    dirty = true;
+                }
+                if (dirty)
+                {
+                    var demoAdmin = services.Users.Authenticate("admin", "1234")
+                        ?? throw new InvalidOperationException("المستخدم غير محدد.");
+                    services.Settings.SaveSettings(s, enqueueSync: false, actingUserId: demoAdmin.Id);
+                    services.RefreshSettings();
+                }
+            }
 
             if (args.Contains("--smoke-test", StringComparer.OrdinalIgnoreCase))
             {
@@ -70,6 +126,32 @@ internal static class Program
             LogAndShowFatal(ex);
             return 1;
         }
+    }
+
+    private static string? ResolveDbPath(string[] args)
+    {
+        for (var i = 0; i < args.Length - 1; i++)
+        {
+            if (!string.Equals(args[i], "--db", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            // Join following tokens until the next flag so paths with spaces
+            // still resolve when a launcher splits them (e.g. "C:\Users\Ameer Aldeen\...").
+            var parts = new List<string>();
+            for (var j = i + 1; j < args.Length; j++)
+            {
+                if (args[j].StartsWith("--", StringComparison.Ordinal))
+                    break;
+                parts.Add(args[j]);
+            }
+
+            if (parts.Count == 0)
+                return null;
+
+            return string.Join(" ", parts);
+        }
+
+        return null;
     }
 
     private static void LogAndShowFatal(Exception ex)

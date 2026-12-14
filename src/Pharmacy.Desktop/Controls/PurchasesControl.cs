@@ -17,9 +17,13 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         public string MedicineName { get; set; } = string.Empty;
         public string BatchNumber { get; set; } = string.Empty;
         public string ExpiryDate { get; set; } = string.Empty;
+        /// <summary>Entered qty in packaging unit.</summary>
         public int Quantity { get; set; }
+        /// <summary>Cost / sale per packaging unit (normalized at receive).</summary>
         public long UnitCostMinor { get; set; }
         public long UnitSalePriceMinor { get; set; }
+        public string PackagingUnitNameAr { get; set; } = "حبة";
+        public int PackagingFactor { get; set; } = 1;
         public long LineTotalMinor => Quantity * UnitCostMinor;
     }
 
@@ -34,6 +38,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private readonly KryptonTextBox _txtSupplierRef;
     private readonly KryptonTextBox _txtNotes;
     private readonly KryptonComboBox _cmbMedicine;
+    private readonly KryptonComboBox _cmbPackUnit = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
+    private List<MedicineUnit> _packUnits = [];
     private readonly KryptonTextBox _txtBatchNumber;
     private readonly KryptonDateTimePicker _dtExpiry;
     private readonly KryptonNumericUpDown _numQty;
@@ -46,6 +52,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private readonly KryptonDataGridView _gridDraft;
     private readonly Label _lblDraftTotal;
     private readonly KryptonButton _btnSavePurchase;
+    private readonly KryptonButton _btnRemoveDraft;
+    private readonly KryptonButton _btnDelSup;
 
     private readonly KryptonDataGridView _gridRecentPurchases;
     private readonly KryptonDataGridView _gridSuppliers;
@@ -56,151 +64,202 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
         Dock = DockStyle.Fill;
         BackColor = AppTheme.CanvasBg;
-        RightToLeft = RightToLeft.Yes;
+        RightToLeft = RightToLeft.No;
         Padding = new Padding(16);
 
+        const int actionBtnH = 40;
         var tabs = new PharmacyTabHost { Dock = DockStyle.Fill };
 
         // === TAB 1: New Purchase Invoice ===
-        var tabNew = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(4), RightToLeft = RightToLeft.Yes };
+        // Row0 = form cards (auto height). Row1 = draft grid (takes all remaining space).
+        var tabNew = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = AppTheme.CanvasBg,
+            Padding = new Padding(4),
+            RightToLeft = RightToLeft.No
+        };
+        // Include horizontal scrollbar height: AutoScroll shrinks client area and was spilling captions.
+        var fieldCardH = AppTheme.FieldStackHeight() + 28 + SystemInformation.HorizontalScrollBarHeight;
+        const int formGap = 8;
+        var formStackH = (fieldCardH * 3) + (formGap * 2);
 
-        var headerCard = AppTheme.CreateCardPanel(new Padding(14));
-        headerCard.Dock = DockStyle.Top;
-        headerCard.Height = AppTheme.FieldStackHeight() + 28;
+        tabNew.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        tabNew.RowStyles.Add(new RowStyle(SizeType.Absolute, formStackH));
+        tabNew.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        var headerFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.White };
+        var formStack = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = AppTheme.CanvasBg,
+            RightToLeft = RightToLeft.No
+        };
 
+        var headerCard = CreateFieldCard(fieldCardH);
+        var headerFlow = CreateFieldFlow();
         _cmbSupplier = new KryptonComboBox { Width = 220, DropDownStyle = ComboBoxStyle.DropDownList };
         AppTheme.StyleCombo(_cmbSupplier);
-        var btnQuickSupplier = new KryptonButton { Text = "+ مورد جديد", Size = new Size(105, 36), Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
+        StyleArabicCombo(_cmbSupplier);
+        var btnQuickSupplier = new KryptonButton { Text = "+ مورد جديد", Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
         AppTheme.StyleSecondaryButton(btnQuickSupplier, 9f);
+        FitActionButton(btnQuickSupplier, actionBtnH, 110);
         btnQuickSupplier.Click += (_, _) => AddSupplierDialog();
-
-        _txtSupplierRef = new KryptonTextBox { Width = 160 };
+        _txtSupplierRef = new KryptonTextBox { Width = 180 };
         AppTheme.StyleTextBox(_txtSupplierRef);
-
+        _txtSupplierRef.RightToLeft = RightToLeft.Yes;
         _txtNotes = new KryptonTextBox { Width = 220 };
         AppTheme.StyleTextBox(_txtNotes);
-
+        _txtNotes.RightToLeft = RightToLeft.Yes;
         headerFlow.Controls.Add(WrapField("المورد", _cmbSupplier, 220));
         headerFlow.Controls.Add(btnQuickSupplier);
-        headerFlow.Controls.Add(WrapField("رقم فاتورة المورد", _txtSupplierRef, 165));
+        headerFlow.Controls.Add(WrapField("رقم فاتورة المورد", _txtSupplierRef, 190));
         headerFlow.Controls.Add(WrapField("ملاحظات", _txtNotes, 225));
         headerCard.Controls.Add(headerFlow);
 
-        var itemEntryCard = AppTheme.CreateCardPanel(new Padding(14));
-        itemEntryCard.Dock = DockStyle.Top;
-        itemEntryCard.Height = AppTheme.FieldStackHeight() + 28;
-        itemEntryCard.Margin = new Padding(0, 10, 0, 10);
-
-        var itemFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.White };
-
-        _numQty = new KryptonNumericUpDown { Width = 80, Minimum = 1, Maximum = 100_000, Value = 10 };
+        var itemEntryCard = CreateFieldCard(fieldCardH);
+        var itemFlow = CreateFieldFlow();
+        _numQty = new KryptonNumericUpDown { Width = 90, Minimum = 1, Maximum = 100_000, Value = 10 };
         AppTheme.StyleNumeric(_numQty);
-        _numUnitCost = new KryptonNumericUpDown { Width = 105, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
+        _numUnitCost = new KryptonNumericUpDown { Width = 120, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
         AppTheme.StyleNumeric(_numUnitCost);
-        _numSalePrice = new KryptonNumericUpDown { Width = 105, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
+        _numSalePrice = new KryptonNumericUpDown { Width = 110, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
         AppTheme.StyleNumeric(_numSalePrice);
-
         _cmbMedicine = new KryptonComboBox { Width = 200, DropDownStyle = ComboBoxStyle.DropDownList };
         AppTheme.StyleCombo(_cmbMedicine);
-        _cmbMedicine.SelectedIndexChanged += (_, _) =>
-        {
-            if (_cmbMedicine.SelectedIndex >= 0 && _cmbMedicine.SelectedIndex < _medicines.Count)
-            {
-                var med = _medicines[_cmbMedicine.SelectedIndex];
-                _numUnitCost.Value = Money.ToDecimal(med.DefaultPurchasePriceMinor);
-                _numSalePrice.Value = Money.ToDecimal(med.SalePriceMinor);
-            }
-        };
-
-        var btnQuickMedicine = new KryptonButton { Text = "+ دواء", Size = new Size(88, 36), Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
+        StyleArabicCombo(_cmbMedicine);
+        AppTheme.StyleCombo(_cmbPackUnit);
+        StyleArabicCombo(_cmbPackUnit);
+        _cmbMedicine.SelectedIndexChanged += (_, _) => OnMedicineOrPackChanged(reloadUnits: true);
+        _cmbPackUnit.SelectedIndexChanged += (_, _) => OnMedicineOrPackChanged(reloadUnits: false);
+        var btnQuickMedicine = new KryptonButton { Text = "+ دواء", Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
         AppTheme.StyleSecondaryButton(btnQuickMedicine, 9f);
+        FitActionButton(btnQuickMedicine, actionBtnH, 90);
         btnQuickMedicine.Click += (_, _) => AddMedicineDialog();
-
-        _txtBatchNumber = new KryptonTextBox { Width = 115, Text = $"B-{DateTime.Today:yyyyMM}" };
+        _txtBatchNumber = new KryptonTextBox { Width = 130, Text = $"B-{DateTime.Today:yyyyMM}" };
         AppTheme.StyleTextBox(_txtBatchNumber);
-
+        _txtBatchNumber.RightToLeft = RightToLeft.Yes;
         _dtExpiry = new KryptonDateTimePicker { Width = 176, Format = DateTimePickerFormat.Short, Value = DateTime.Today.AddYears(1) };
         AppTheme.StyleDate(_dtExpiry);
-
-        var btnAddLine = new KryptonButton { Text = "+ إضافة للفاتورة", Size = new Size(150, 36), Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
+        var btnAddLine = new KryptonButton { Text = "+ إضافة للفاتورة", Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
         AppTheme.StylePrimaryButton(btnAddLine, 9.5f);
+        FitActionButton(btnAddLine, actionBtnH, 150);
         btnAddLine.Click += (_, _) => AddDraftItem();
-
         itemFlow.Controls.Add(WrapField("الدواء", _cmbMedicine, 204));
         itemFlow.Controls.Add(btnQuickMedicine);
-        itemFlow.Controls.Add(WrapField("رقم التشغيلة", _txtBatchNumber, 118));
+        itemFlow.Controls.Add(WrapField("رقم التشغيلة", _txtBatchNumber, 140));
         itemFlow.Controls.Add(WrapField("تاريخ الصلاحية", _dtExpiry, 188));
-        itemFlow.Controls.Add(WrapField("الكمية", _numQty, 84));
-        itemFlow.Controls.Add(WrapField("تكلفة الوحدة", _numUnitCost, 108));
-        itemFlow.Controls.Add(WrapField("سعر البيع", _numSalePrice, 108));
+        itemFlow.Controls.Add(WrapField("العبوة", _cmbPackUnit, 140));
+        itemFlow.Controls.Add(WrapField("الكمية", _numQty, 100));
+        itemFlow.Controls.Add(WrapField("تكلفة الوحدة", _numUnitCost, 140));
+        itemFlow.Controls.Add(WrapField("سعر البيع", _numSalePrice, 120));
         itemFlow.Controls.Add(btnAddLine);
         itemEntryCard.Controls.Add(itemFlow);
 
-        var paymentCard = AppTheme.CreateCardPanel(new Padding(14));
-        paymentCard.Dock = DockStyle.Top;
-        paymentCard.Height = AppTheme.FieldStackHeight() + 28;
-        var paymentFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.White };
-        _numDiscount = new KryptonNumericUpDown { Width = 110, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
+        var paymentCard = CreateFieldCard(fieldCardH);
+        var paymentFlow = CreateFieldFlow();
+        _numDiscount = new KryptonNumericUpDown { Width = 120, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
         AppTheme.StyleNumeric(_numDiscount);
         _numDiscount.ValueChanged += (_, _) => UpdatePaymentSummary();
-        _numPaid = new KryptonNumericUpDown { Width = 110, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
+        _numPaid = new KryptonNumericUpDown { Width = 120, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
         AppTheme.StyleNumeric(_numPaid);
         _numPaid.ValueChanged += (_, _) => UpdatePaymentSummary();
-        _cmbPaymentMethod = new KryptonComboBox { Width = 130, DropDownStyle = ComboBoxStyle.DropDownList };
+        _cmbPaymentMethod = new KryptonComboBox { Width = 140, DropDownStyle = ComboBoxStyle.DropDownList };
         _cmbPaymentMethod.Items.AddRange(["نقدي", "بطاقة", "تحويل بنكي", "أخرى"]);
         AppTheme.StyleCombo(_cmbPaymentMethod);
+        StyleArabicCombo(_cmbPaymentMethod);
         _cmbPaymentMethod.SelectedIndex = 0;
         _lblRemaining = new Label
         {
-            Text = "المتبقي للمورد: 0.00",
+            Text = "\u200Fالمتبقي للمورد: 0.00",
             Font = AppTheme.FontBold(10.5f),
             ForeColor = AppTheme.PrimaryDark,
             AutoSize = false,
-            Width = 220,
+            AutoEllipsis = false,
+            BackColor = Color.White,
+            Width = 340,
             Height = AppTheme.FieldStackHeight(),
             TextAlign = ContentAlignment.MiddleRight,
-            Margin = new Padding(8, 2, 0, 0)
+            RightToLeft = RightToLeft.No,
+            Margin = new Padding(8, 0, 0, 0)
         };
-        paymentFlow.Controls.Add(WrapField("خصم الفاتورة", _numDiscount, 120));
-        paymentFlow.Controls.Add(WrapField("المبلغ المدفوع", _numPaid, 120));
-        paymentFlow.Controls.Add(WrapField("طريقة الدفع", _cmbPaymentMethod, 140));
+        paymentFlow.Controls.Add(WrapField("خصم الفاتورة", _numDiscount, 150));
+        paymentFlow.Controls.Add(WrapField("المبلغ المدفوع", _numPaid, 150));
+        paymentFlow.Controls.Add(WrapField("طريقة الدفع", _cmbPaymentMethod, 160));
         paymentFlow.Controls.Add(_lblRemaining);
         paymentCard.Controls.Add(paymentFlow);
 
-        var draftCard = AppTheme.CreateCardPanel(new Padding(14));
+        // Stack form cards top-to-bottom via Dock.Top (last added = topmost).
+        formStack.Controls.Add(paymentCard);
+        formStack.Controls.Add(MakeVGap(formGap));
+        formStack.Controls.Add(itemEntryCard);
+        formStack.Controls.Add(MakeVGap(formGap));
+        formStack.Controls.Add(headerCard);
+
+        var draftCard = AppTheme.CreateCardPanel(new Padding(12));
         draftCard.Dock = DockStyle.Fill;
+        draftCard.RightToLeft = RightToLeft.No;
+        draftCard.Margin = new Padding(0, 8, 0, 0);
+
+        var draftTitle = new Label
+        {
+            Text = "\u200Fأصناف فاتورة المشتريات",
+            Font = AppTheme.FontBold(11f),
+            ForeColor = AppTheme.TextPrimary,
+            Dock = DockStyle.Top,
+            Height = 28,
+            AutoEllipsis = false,
+            BackColor = Color.White,
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.No
+        };
 
         _gridDraft = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_gridDraft);
+        _gridDraft.ColumnHeadersVisible = true;
+        _gridDraft.EnableHeadersVisualStyles = false;
         _gridDraft.Columns.Add("Medicine", "الدواء");
         _gridDraft.Columns.Add("Batch", "التشغيلة");
         _gridDraft.Columns.Add("Expiry", "الصلاحية");
         _gridDraft.Columns.Add("Qty", "الكمية");
+        _gridDraft.Columns.Add("Unit", "العبوة");
         _gridDraft.Columns.Add("UnitCost", "تكلفة الوحدة");
         _gridDraft.Columns.Add("SalePrice", "سعر البيع");
         _gridDraft.Columns.Add("LineTotal", "الإجمالي");
+        ApplyGridRtlAlignment(_gridDraft);
 
-        var draftFooter = new Panel { Dock = DockStyle.Bottom, Height = 58, BackColor = Color.White, Padding = new Padding(0, 10, 0, 0) };
+        var draftFooter = new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 56,
+            BackColor = Color.White,
+            Padding = new Padding(4, 8, 4, 4),
+            RightToLeft = RightToLeft.No
+        };
 
         _lblDraftTotal = new Label
         {
-            Text = "إجمالي فاتورة المشتريات: 0.00",
-            Font = AppTheme.FontHeading(13f),
+            Text = "\u200Fإجمالي فاتورة المشتريات: 0.00",
+            Font = AppTheme.FontBold(12f),
             ForeColor = AppTheme.PrimaryDark,
-            Dock = DockStyle.Right,
-            Width = 360,
-            TextAlign = ContentAlignment.MiddleRight
+            AutoSize = false,
+            AutoEllipsis = false,
+            BackColor = Color.White,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.No
         };
 
-        _btnSavePurchase = new KryptonButton { Text = "حفظ فاتورة المشتريات وتحديث المخزون", Dock = DockStyle.Left, Width = 260 };
+        _btnSavePurchase = new KryptonButton { Text = "حفظ وتحديث المخزون", Margin = new Padding(8, 0, 0, 0) };
         AppTheme.StyleSuccessButton(_btnSavePurchase, 10f);
+        FitActionButton(_btnSavePurchase, actionBtnH, 200);
         _btnSavePurchase.Click += (_, _) => SavePurchaseInvoice();
 
-        var btnRemoveDraft = new KryptonButton { Text = "حذف السطر المحدد", Dock = DockStyle.Left, Width = 135 };
-        AppTheme.StyleDangerButton(btnRemoveDraft, 9f);
-        btnRemoveDraft.Click += (_, _) =>
+        _btnRemoveDraft = new KryptonButton { Text = "حذف السطر", Enabled = false, Margin = new Padding(8, 0, 0, 0) };
+        AppTheme.StyleDangerButton(_btnRemoveDraft, 9f);
+        FitActionButton(_btnRemoveDraft, actionBtnH, 110);
+        _btnRemoveDraft.Click += (_, _) =>
         {
             if (_gridDraft.SelectedRows.Count == 0) return;
             var idx = _gridDraft.SelectedRows[0].Index;
@@ -210,47 +269,63 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 RenderDraft();
             }
         };
+        _gridDraft.SelectionChanged += (_, _) => UpdateDraftActionButtons();
 
-        draftFooter.Controls.Add(btnRemoveDraft);
-        draftFooter.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 10 });
-        draftFooter.Controls.Add(_btnSavePurchase);
+        var footerActions = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Left,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.White,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            Padding = new Padding(0),
+            Margin = new Padding(0),
+            RightToLeft = RightToLeft.No
+        };
+        // RightToLeft flow: first added sits on the right (next to the total).
+        footerActions.Controls.Add(_btnSavePurchase);
+        footerActions.Controls.Add(_btnRemoveDraft);
         draftFooter.Controls.Add(_lblDraftTotal);
+        draftFooter.Controls.Add(footerActions);
 
         draftCard.Controls.Add(_gridDraft);
         draftCard.Controls.Add(draftFooter);
+        draftCard.Controls.Add(draftTitle);
 
-        tabNew.Controls.Add(draftCard);
-        tabNew.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 10 });
-        tabNew.Controls.Add(paymentCard);
-        tabNew.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 10 });
-        tabNew.Controls.Add(itemEntryCard);
-        tabNew.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 10 });
-        tabNew.Controls.Add(headerCard);
+        tabNew.Controls.Add(formStack, 0, 0);
+        tabNew.Controls.Add(draftCard, 0, 1);
 
         // === TAB 2: Recent Purchases & Suppliers ===
-        var tabHistory = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(4), RightToLeft = RightToLeft.Yes };
+        var tabHistory = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(4), RightToLeft = RightToLeft.No };
 
         var historySplit = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 1,
-            BackColor = AppTheme.CanvasBg
+            BackColor = AppTheme.CanvasBg,
+            RightToLeft = RightToLeft.Yes
         };
-        historySplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
-        historySplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+        historySplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
+        historySplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
 
         var purchasesCard = AppTheme.CreateCardPanel(new Padding(12));
         purchasesCard.Dock = DockStyle.Fill;
         purchasesCard.Margin = new Padding(6, 0, 0, 0);
+        purchasesCard.RightToLeft = RightToLeft.No;
         purchasesCard.Controls.Add(new Label
         {
-            Text = "أحدث فواتير المشتريات",
+            Text = "\u200Fأحدث فواتير المشتريات",
             Font = AppTheme.FontBold(11f),
             ForeColor = AppTheme.TextPrimary,
             Dock = DockStyle.Top,
-            Height = 32,
-            TextAlign = ContentAlignment.MiddleRight
+            Height = Math.Max(36, AppTheme.CaptionHeight(11f) + 8),
+            AutoEllipsis = false,
+            TextAlign = ContentAlignment.TopRight,
+            RightToLeft = RightToLeft.No,
+            UseCompatibleTextRendering = true,
+            Padding = new Padding(0, 4, 0, 4)
         });
 
         _gridRecentPurchases = new KryptonDataGridView { Dock = DockStyle.Fill };
@@ -263,26 +338,65 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridRecentPurchases.Columns.Add("Paid", "المدفوع");
         _gridRecentPurchases.Columns.Add("Remaining", "المتبقي");
         _gridRecentPurchases.Columns.Add("Status", "حالة الدفع");
+        ApplyGridRtlAlignment(_gridRecentPurchases);
         purchasesCard.Controls.Add(_gridRecentPurchases);
         _gridRecentPurchases.BringToFront();
 
         var suppliersCard = AppTheme.CreateCardPanel(new Padding(12));
         suppliersCard.Dock = DockStyle.Fill;
         suppliersCard.Margin = new Padding(0, 0, 6, 0);
+        suppliersCard.RightToLeft = RightToLeft.No;
 
-        var supHeader = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Color.White };
-        var lblSup = new Label { Text = "الموردون", Font = AppTheme.FontBold(11f), ForeColor = AppTheme.TextPrimary, Dock = DockStyle.Right, Width = 120, TextAlign = ContentAlignment.MiddleRight };
-        var btnAddSup = new KryptonButton { Text = "+ مورد جديد", Dock = DockStyle.Left, Width = 110 };
-        AppTheme.StylePrimaryButton(btnAddSup, 9f);
+        var supTitle = new Label
+        {
+            Text = "\u200Fالموردون",
+            Font = AppTheme.FontBold(11f),
+            ForeColor = AppTheme.TextPrimary,
+            Dock = DockStyle.Top,
+            Height = Math.Max(36, AppTheme.CaptionHeight(11f) + 8),
+            AutoEllipsis = false,
+            TextAlign = ContentAlignment.TopRight,
+            RightToLeft = RightToLeft.No,
+            UseCompatibleTextRendering = true,
+            BackColor = Color.White,
+            Padding = new Padding(0, 4, 0, 4)
+        };
+
+        var btnMargin = new Padding(8, 0, 0, 0);
+        var btnAddSup = new KryptonButton { Text = "إضافة مورد", Margin = btnMargin };
+        AppTheme.StylePrimaryButton(btnAddSup, 10f);
+        FitActionButton(btnAddSup, actionBtnH, 120);
         btnAddSup.Click += (_, _) => AddSupplierDialog();
-        var btnDelSup = new KryptonButton { Text = "حذف", Dock = DockStyle.Left, Width = 68 };
-        AppTheme.StyleDangerButton(btnDelSup, 9f);
-        btnDelSup.Click += (_, _) => DeleteSelectedSupplier();
+        _btnDelSup = new KryptonButton { Text = "حذف", Enabled = false, Margin = btnMargin };
+        AppTheme.StyleDangerButton(_btnDelSup, 10f);
+        FitActionButton(_btnDelSup, actionBtnH, 90);
+        _btnDelSup.Click += (_, _) => DeleteSelectedSupplier();
 
-        supHeader.Controls.Add(btnDelSup);
-        supHeader.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 6 });
-        supHeader.Controls.Add(btnAddSup);
-        supHeader.Controls.Add(lblSup);
+        var supActions = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Right,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.White,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty,
+            RightToLeft = RightToLeft.No
+        };
+        // LTR + Dock.Right: last added = rightmost (إضافة مورد)
+        supActions.Controls.Add(_btnDelSup);
+        supActions.Controls.Add(btnAddSup);
+
+        var supButtonsRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = actionBtnH + 8,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No,
+            Padding = new Padding(0, 0, 0, 4)
+        };
+        supButtonsRow.Controls.Add(supActions);
 
         _gridSuppliers = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_gridSuppliers);
@@ -292,9 +406,12 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridSuppliers.Columns.Add("Phone", "الهاتف");
         _gridSuppliers.Columns.Add("Address", "العنوان");
         _gridSuppliers.Columns.Add("Balance", "الرصيد المستحق");
+        ApplyGridRtlAlignment(_gridSuppliers);
+        _gridSuppliers.SelectionChanged += (_, _) => UpdateSupplierActionButtons();
 
         suppliersCard.Controls.Add(_gridSuppliers);
-        suppliersCard.Controls.Add(supHeader);
+        suppliersCard.Controls.Add(supButtonsRow);
+        suppliersCard.Controls.Add(supTitle);
 
         historySplit.Controls.Add(purchasesCard, 0, 0);
         historySplit.Controls.Add(suppliersCard, 1, 0);
@@ -305,29 +422,154 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         Controls.Add(tabs);
     }
 
+    private static Panel CreateFieldCard(int height)
+    {
+        var card = AppTheme.CreateCardPanel(new Padding(12, 10, 12, 10));
+        card.Dock = DockStyle.Top;
+        card.Height = height;
+        card.RightToLeft = RightToLeft.No;
+        return card;
+    }
+
+    private static FlowLayoutPanel CreateFieldFlow()
+    {
+        return new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No,
+            AutoScroll = true,
+            // Prefer horizontal scrollbar only; vertical overflow was painting captions into grey gaps.
+            Padding = new Padding(0, 0, 0, 0)
+        };
+    }
+
+    private static Panel MakeVGap(int height) =>
+        new() { Dock = DockStyle.Top, Height = height, BackColor = AppTheme.CanvasBg };
+
     private static Panel WrapField(string label, Control ctrl, int width)
     {
-        ctrl.Height = Math.Max(ctrl.Height, AppTheme.InputHeight());
-        ctrl.Dock = DockStyle.Top;
+        var inputH = AppTheme.InputHeight();
+        // Date picker is intentionally taller; size the stack to the real control height.
+        var ctrlH = Math.Max(ctrl.Height, inputH);
+        ctrl.Height = ctrlH;
+        ctrl.Width = Math.Max(ctrl.Width, Math.Max(80, width - 8));
+
+        var captionText = label.StartsWith('\u200F') ? label : "\u200F" + label;
+        using var captionFont = AppTheme.FontBold(10.5f);
+        var captionH = AppTheme.CaptionHeight();
+        var captionW = TextRenderer.MeasureText(
+            captionText,
+            captionFont,
+            new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + 16;
+
+        var panelW = Math.Max(Math.Max(width, ctrl.Width + 8), captionW);
+        var panelH = captionH + ctrlH + 6;
         var p = new Panel
         {
-            Width = Math.Max(width, ctrl.Width + 8),
-            Height = AppTheme.FieldStackHeight(),
-            Margin = new Padding(8, 2, 0, 0),
-            BackColor = Color.White
+            Width = panelW,
+            Height = panelH,
+            Margin = new Padding(8, 0, 0, 0),
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No
         };
-        p.Controls.Add(ctrl);
-        p.Controls.Add(new Label
+
+        var caption = new Label
         {
-            Text = label,
+            Text = captionText,
             Font = AppTheme.FontBold(10.5f),
             ForeColor = AppTheme.TextMuted,
-            Dock = DockStyle.Top,
-            Height = AppTheme.CaptionHeight(),
+            AutoSize = false,
+            AutoEllipsis = false,
+            BackColor = Color.White,
             RightToLeft = RightToLeft.No,
-            TextAlign = ContentAlignment.MiddleRight
-        });
+            TextAlign = ContentAlignment.MiddleRight,
+            Location = new Point(0, 0),
+            Size = new Size(panelW, captionH)
+        };
+
+        ctrl.Dock = DockStyle.None;
+        ctrl.Location = new Point(0, captionH + 2);
+        ctrl.Width = panelW - 4;
+
+        p.Controls.Add(ctrl);
+        p.Controls.Add(caption);
         return p;
+    }
+
+    private void UpdateDraftActionButtons()
+    {
+        _btnRemoveDraft.Enabled = _gridDraft.SelectedRows.Count > 0 && _draftItems.Count > 0;
+    }
+
+    private void UpdateSupplierActionButtons()
+    {
+        _btnDelSup.Enabled = _gridSuppliers.SelectedRows.Count > 0
+            && !string.IsNullOrWhiteSpace(_gridSuppliers.SelectedRows[0].Cells["Id"].Value?.ToString());
+    }
+
+    private static void StyleArabicCombo(KryptonComboBox combo)
+    {
+        combo.RightToLeft = RightToLeft.Yes;
+        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Near;
+        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
+    }
+
+    private static void ApplyGridRtlAlignment(KryptonDataGridView grid)
+    {
+        grid.RightToLeft = RightToLeft.Yes;
+        grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.RowsDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.AlternatingRowsDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.StateCommon.DataCell.Content.TextH = PaletteRelativeAlign.Near;
+        grid.StateCommon.HeaderColumn.Content.TextH = PaletteRelativeAlign.Near;
+        grid.CellFormatting += (_, e) =>
+        {
+            if (e.RowIndex >= 0)
+                e.CellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        };
+    }
+
+    private static void FitActionButton(KryptonButton btn, int height, int minWidth = 120)
+    {
+        void Apply()
+        {
+            var font = btn.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10.5f);
+            var textW = TextRenderer.MeasureText(
+                btn.Text,
+                font,
+                new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            var pad = new Padding(18, 6, 18, 6);
+            // Extra slack: Arabic MeasureText often underestimates Krypton glyph advance.
+            var width = Math.Max(minWidth, textW + pad.Horizontal + 28);
+            btn.MinimumSize = new Size(width, height);
+            btn.Size = new Size(width, height);
+
+            foreach (var content in new[]
+                     {
+                         btn.StateCommon.Content,
+                         btn.StateNormal.Content,
+                         btn.StateTracking.Content,
+                         btn.StatePressed.Content,
+                         btn.StateDisabled.Content,
+                         btn.OverrideDefault.Content,
+                         btn.OverrideFocus.Content
+                     })
+            {
+                content.Padding = pad;
+                content.ShortText.Trim = PaletteTextTrim.Hide;
+                content.ShortText.TextH = PaletteRelativeAlign.Center;
+                content.ShortText.TextV = PaletteRelativeAlign.Center;
+            }
+        }
+
+        Apply();
+        btn.TextChanged += (_, _) => Apply();
     }
 
     public void RefreshData()
@@ -362,7 +604,11 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             _gridSuppliers.Rows.Add(s.Id, s.Name, s.Phone ?? "-", s.Address ?? "-", Money.Format(s.BalanceMinor, cur));
         }
 
+        AppTheme.FitArabicGridColumns(_gridRecentPurchases, maxColWidth: 280);
+        AppTheme.FitArabicGridColumns(_gridSuppliers, maxColWidth: 320);
+
         RenderDraft();
+        UpdateSupplierActionButtons();
     }
 
     private void ReloadMedicineSelector(string? preserveSelectedId)
@@ -390,6 +636,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             if (found >= 0) idx = found;
         }
         _cmbMedicine.SelectedIndex = idx;
+        OnMedicineOrPackChanged(reloadUnits: true);
     }
 
     private void AddMedicineDialog()
@@ -409,14 +656,15 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     {
         if (_cmbMedicine.SelectedIndex < 0 || _cmbMedicine.SelectedIndex >= _medicines.Count)
         {
-            KryptonMessageBox.Show(this,
+            AppTheme.ShowRtlMessage(this,
                 "لا توجد أدوية في الكتالوج. اضغط «+ دواء» لتسجيل دواء جديد، أو أضفه من شاشة الأدوية والمخزون.",
                 "تنبيه",
-                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
         var med = _medicines[_cmbMedicine.SelectedIndex];
+        var (unitName, factor) = SelectedPackUnit();
         _draftItems.Add(new DraftPurchaseItem
         {
             MedicineId = med.Id,
@@ -425,10 +673,55 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             ExpiryDate = _dtExpiry.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             Quantity = (int)_numQty.Value,
             UnitCostMinor = Money.FromDecimal(_numUnitCost.Value),
-            UnitSalePriceMinor = Money.FromDecimal(_numSalePrice.Value)
+            UnitSalePriceMinor = Money.FromDecimal(_numSalePrice.Value),
+            PackagingUnitNameAr = unitName,
+            PackagingFactor = factor
         });
 
         RenderDraft();
+    }
+
+    private void OnMedicineOrPackChanged(bool reloadUnits)
+    {
+        if (_cmbMedicine.SelectedIndex < 0 || _cmbMedicine.SelectedIndex >= _medicines.Count)
+            return;
+
+        var med = _medicines[_cmbMedicine.SelectedIndex];
+        if (reloadUnits)
+            ReloadPackUnits(med.Id);
+
+        var (_, factor) = SelectedPackUnit();
+        // Prices in UI are per chosen packaging unit; catalog stores per-base.
+        _numUnitCost.Value = Money.ToDecimal(med.DefaultPurchasePriceMinor * (long)factor);
+        _numSalePrice.Value = Money.ToDecimal(med.SalePriceMinor * (long)factor);
+    }
+
+    private void ReloadPackUnits(string medicineId)
+    {
+        _packUnits = _services.MedicineUnits.ListForMedicine(medicineId).ToList();
+        if (_packUnits.Count == 0)
+        {
+            _services.MedicineUnits.EnsureBaseUnit(medicineId, _services.RequireUserId());
+            _packUnits = _services.MedicineUnits.ListForMedicine(medicineId).ToList();
+        }
+
+        _cmbPackUnit.Items.Clear();
+        foreach (var u in _packUnits)
+            _cmbPackUnit.Items.Add($"{u.UnitNameAr} = {u.FactorToBase}");
+        if (_cmbPackUnit.Items.Count == 0)
+            _cmbPackUnit.Items.Add("حبة = 1");
+        _cmbPackUnit.SelectedIndex = 0;
+    }
+
+    private (string Name, int Factor) SelectedPackUnit()
+    {
+        if (_cmbPackUnit.SelectedIndex >= 0 && _cmbPackUnit.SelectedIndex < _packUnits.Count)
+        {
+            var u = _packUnits[_cmbPackUnit.SelectedIndex];
+            return (u.UnitNameAr, Math.Max(1, u.FactorToBase));
+        }
+
+        return ("حبة", 1);
     }
 
     private void RenderDraft()
@@ -442,12 +735,15 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 item.BatchNumber,
                 item.ExpiryDate,
                 item.Quantity,
+                item.PackagingUnitNameAr,
                 Money.Format(item.UnitCostMinor, cur),
                 Money.Format(item.UnitSalePriceMinor, cur),
                 Money.Format(item.LineTotalMinor, cur));
         }
-        _lblDraftTotal.Text = $"إجمالي فاتورة المشتريات: {Money.Format(_draftItems.Sum(i => i.LineTotalMinor), cur)}";
+        _lblDraftTotal.Text = $"\u200Fإجمالي فاتورة المشتريات: {Money.Format(_draftItems.Sum(i => i.LineTotalMinor), cur)}";
+        AppTheme.FitArabicGridColumns(_gridDraft, maxColWidth: 300);
         UpdatePaymentSummary();
+        UpdateDraftActionButtons();
     }
 
     private void UpdatePaymentSummary()
@@ -460,12 +756,15 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 subtotal,
                 Money.FromDecimal(_numDiscount.Value),
                 Money.FromDecimal(_numPaid.Value));
-            _lblRemaining.Text = $"المتبقي للمورد: {Money.Format(totals.RemainingMinor, cur)} · {PurchaseReceivingRules.DescribePaymentStatus(totals.PaymentStatus)}";
+            // Keep amount then status (LTR mark avoids Arabic reshaping reversing the clause order).
+            _lblRemaining.Text =
+                $"\u200Fالمتبقي للمورد: {Money.Format(totals.RemainingMinor, cur)}" +
+                $"  —  {PurchaseReceivingRules.DescribePaymentStatus(totals.PaymentStatus)}";
             _lblRemaining.ForeColor = AppTheme.PrimaryDark;
         }
         catch (ArgumentException ex)
         {
-            _lblRemaining.Text = ex.Message;
+            _lblRemaining.Text = "\u200F" + ex.Message;
             _lblRemaining.ForeColor = AppTheme.Danger;
         }
     }
@@ -476,8 +775,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
         if (_draftItems.Count == 0)
         {
-            KryptonMessageBox.Show(this, "أضف صنفاً واحداً على الأقل قبل الحفظ.", "تنبيه",
-                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+            AppTheme.ShowRtlMessage(this, "أضف صنفاً واحداً على الأقل قبل الحفظ.", "تنبيه",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -503,7 +802,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 SupplierId = supplierId,
                 SupplierInvoiceRef = _txtSupplierRef.Text.Trim(),
                 Notes = _txtNotes.Text.Trim(),
-                RecordedByUserId = _services.CurrentUser!.Id,
+                RecordedByUserId = _services.RequireUserId(),
                 DiscountMinor = Money.FromDecimal(_numDiscount.Value),
                 PaidAmountMinor = Money.FromDecimal(_numPaid.Value),
                 PaymentMethod = paymentMethod,
@@ -515,20 +814,22 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                     ExpiryDate = d.ExpiryDate,
                     Quantity = d.Quantity,
                     UnitCostMinor = d.UnitCostMinor,
-                    UnitSalePriceMinor = d.UnitSalePriceMinor
+                    UnitSalePriceMinor = d.UnitSalePriceMinor,
+                    PackagingUnitNameAr = d.PackagingUnitNameAr,
+                    PackagingFactor = d.PackagingFactor
                 }).ToList()
             });
 
             _services.SyncCoordinator.NotifyLocalChange();
 
             var cur = _services.CurrentSettings.CurrencySymbol;
-            KryptonMessageBox.Show(this,
+            AppTheme.ShowRtlMessage(this,
                 $"تم حفظ فاتورة المشتريات رقم {purchase.InvoiceNumber}.\n" +
                 $"الصافي: {Money.Format(purchase.TotalCostMinor, cur)}\n" +
                 $"المدفوع: {Money.Format(purchase.PaidAmountMinor, cur)}\n" +
                 $"المتبقي: {Money.Format(purchase.RemainingMinor, cur)} ({PurchaseReceivingRules.DescribePaymentStatus(purchase.PaymentStatus)})\n" +
                 "تم تحديث أرصدة المخزون بنجاح.",
-                "تم الحفظ", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
+                "تم الحفظ", MessageBoxButtons.OK, MessageBoxIcon.Information);
 
             _draftItems.Clear();
             _txtSupplierRef.Clear();
@@ -540,7 +841,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         }
         catch (Exception ex)
         {
-            KryptonMessageBox.Show(this, ex.Message, "خطأ", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Error);
+            AppTheme.ShowRtlMessage(this, ex.Message, "خطأ", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
@@ -551,65 +852,17 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
     private void AddSupplierDialog()
     {
-        using var dlg = new KryptonForm
-        {
-            Text = "إضافة مورد جديد",
-            Size = new Size(420, 340),
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false,
-            MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterParent
-        };
-        AppTheme.ConfigureRtlForm(dlg);
-
-        var body = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(22, 14, 22, 10) };
-        var txtName = new KryptonTextBox { Dock = DockStyle.Top }; AppTheme.StyleTextBox(txtName);
-        var txtPhone = new KryptonTextBox { Dock = DockStyle.Top }; AppTheme.StyleTextBox(txtPhone);
-        var txtAddress = new KryptonTextBox { Dock = DockStyle.Top }; AppTheme.StyleTextBox(txtAddress);
-
-        void Row(string lbl, Control c)
-        {
-            var p = new Panel { Dock = DockStyle.Top, Height = 58 };
-            p.Controls.Add(c);
-            p.Controls.Add(new Label { Text = lbl, Font = AppTheme.FontBold(9f), Dock = DockStyle.Top, Height = 22, TextAlign = ContentAlignment.MiddleRight });
-            body.Controls.Add(p);
-            p.BringToFront();
-        }
-
-        Row("اسم المورد / الشركة *", txtName);
-        Row("رقم الهاتف", txtPhone);
-        Row("العنوان", txtAddress);
-
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 56, BackColor = Color.White, Padding = new Padding(22, 8, 22, 10) };
-        var btnSave = new KryptonButton { Text = "حفظ المورد", Dock = DockStyle.Right, Width = 130 };
-        AppTheme.StylePrimaryButton(btnSave, 9.5f);
-        btnSave.Click += (_, _) =>
-        {
-            if (string.IsNullOrWhiteSpace(txtName.Text))
-            {
-                KryptonMessageBox.Show(dlg, "اسم المورد مطلوب.", "تنبيه", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
-                return;
-            }
-            _services.Suppliers.Save(new Supplier { Name = txtName.Text.Trim(), Phone = txtPhone.Text.Trim(), Address = txtAddress.Text.Trim() });
-            _services.SyncCoordinator.NotifyLocalChange();
-            dlg.DialogResult = DialogResult.OK;
-            dlg.Close();
-        };
-
-        var btnCancel = new KryptonButton { Text = "إلغاء", Dock = DockStyle.Left, Width = 90 };
-        AppTheme.StyleSecondaryButton(btnCancel, 9.5f);
-        btnCancel.Click += (_, _) => { dlg.DialogResult = DialogResult.Cancel; dlg.Close(); };
-
-        footer.Controls.Add(btnCancel);
-        footer.Controls.Add(btnSave);
-        var host = AppTheme.ClientHost(dlg);
-        host.Controls.Add(body);
-        host.Controls.Add(footer);
-        dlg.AcceptButton = btnSave;
-
+        using var dlg = new SupplierEditorForm(_services);
         AppTheme.PolishText(dlg);
-        if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
-            RefreshData();
+        if (dlg.ShowDialog(FindForm()) != DialogResult.OK || dlg.SavedSupplier is null)
+            return;
+
+        _services.SyncCoordinator.NotifyLocalChange();
+        RefreshData();
+
+        var idx = _suppliers.FindIndex(s => s.Id == dlg.SavedSupplier.Id);
+        if (idx >= 0)
+            _cmbSupplier.SelectedIndex = idx + 1;
     }
 
     private void DeleteSelectedSupplier()
@@ -618,11 +871,11 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         var id = _gridSuppliers.SelectedRows[0].Cells["Id"].Value?.ToString();
         if (string.IsNullOrWhiteSpace(id)) return;
 
-        if (KryptonMessageBox.Show(this, "هل تريد حذف المورد المحدد؟", "تأكيد",
-            KryptonMessageBoxButtons.YesNo, KryptonMessageBoxIcon.Question) != DialogResult.Yes)
+        if (AppTheme.ShowRtlMessage(this, "هل تريد حذف المورد المحدد؟", "تأكيد",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
 
-        _services.Suppliers.SoftDelete(id);
+        _services.Suppliers.SoftDelete(id, _services.RequireUserId());
         _services.SyncCoordinator.NotifyLocalChange();
         RefreshData();
     }

@@ -1,9 +1,12 @@
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
 using Pharmacy.Core.Purchases;
+using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
+using Pharmacy.Data.Security;
 
 namespace Pharmacy.Data.Repositories;
 
@@ -23,14 +26,32 @@ public sealed class PurchaseRepository
         if (string.IsNullOrWhiteSpace(request.RecordedByUserId))
             throw new ArgumentException("المستخدم المسجل للفاتورة غير محدد.");
 
-        PurchaseReceivingRules.ValidateItems(request.Items.Select(i =>
-            (i.MedicineId, i.Quantity, i.UnitCostMinor, i.UnitSalePriceMinor, i.ExpiryDate)).ToList());
+        // Normalize packaging → base before validation / stock math.
+        var normalized = request.Items.Select(i =>
+        {
+            var factor = i.PackagingFactor < 1 ? 1 : i.PackagingFactor;
+            var packName = string.IsNullOrWhiteSpace(i.PackagingUnitNameAr)
+                ? PackagingUnitNames.Base
+                : i.PackagingUnitNameAr.Trim();
+            var packQty = i.Quantity;
+            var baseQty = PackagingUnitRules.ToBaseQuantity(i.Quantity, factor);
+            var baseCost = PackagingUnitRules.ToBaseUnitPrice(i.UnitCostMinor, factor);
+            var baseSale = i.UnitSalePriceMinor <= 0
+                ? 0
+                : PackagingUnitRules.ToBaseUnitPrice(i.UnitSalePriceMinor, factor);
+            return (Item: i, Factor: factor, PackName: packName, PackQty: packQty,
+                BaseQty: baseQty, BaseCost: baseCost, BaseSale: baseSale);
+        }).ToList();
 
-        var subtotal = request.Items.Sum(i => i.UnitCostMinor * (long)i.Quantity);
+        PurchaseReceivingRules.ValidateItems(normalized.Select(n =>
+            (n.Item.MedicineId, n.BaseQty, n.BaseCost, n.BaseSale, n.Item.ExpiryDate)).ToList());
+
+        var subtotal = normalized.Sum(n => n.BaseCost * (long)n.BaseQty);
         var totals = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, request.PaidAmountMinor);
 
-        return _uow.Execute((conn, tx) =>
+        return _uow.ExecuteImmediate((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, request.RecordedByUserId, PharmacyOperation.PurchaseReceive);
             // Idempotent replay: same ClientRequestId returns the original purchase without restocking.
             if (!string.IsNullOrWhiteSpace(request.ClientRequestId))
             {
@@ -104,16 +125,17 @@ public sealed class PurchaseRepository
             var movements = new List<StockMovement>();
             var touchedBatches = new List<MedicineBatch>();
 
-            foreach (var reqItem in request.Items)
+            foreach (var norm in normalized)
             {
+                var reqItem = norm.Item;
                 var batchNumber = string.IsNullOrWhiteSpace(reqItem.BatchNumber)
                     ? $"B-{DateTime.UtcNow:yyyyMMdd}"
                     : reqItem.BatchNumber.Trim();
 
-                var batch = UpsertBatch(conn, tx, reqItem.MedicineId, batchNumber, reqItem.ExpiryDate.Trim(), reqItem.Quantity, reqItem.UnitCostMinor, now);
+                var batch = UpsertBatch(conn, tx, reqItem.MedicineId, batchNumber, reqItem.ExpiryDate.Trim(), norm.BaseQty, norm.BaseCost, now);
                 touchedBatches.Add(batch);
 
-                var lineTotal = reqItem.UnitCostMinor * reqItem.Quantity;
+                var lineTotal = norm.BaseCost * norm.BaseQty;
                 var purchaseItem = new PurchaseItem
                 {
                     Id = Guid.NewGuid().ToString("D"),
@@ -122,10 +144,13 @@ public sealed class PurchaseRepository
                     BatchId = batch.Id,
                     BatchNumber = batch.BatchNumber,
                     ExpiryDate = batch.ExpiryDate,
-                    Quantity = reqItem.Quantity,
-                    UnitCostMinor = reqItem.UnitCostMinor,
-                    UnitSalePriceMinor = reqItem.UnitSalePriceMinor,
-                    LineTotalMinor = lineTotal
+                    Quantity = norm.BaseQty,
+                    UnitCostMinor = norm.BaseCost,
+                    UnitSalePriceMinor = norm.BaseSale,
+                    LineTotalMinor = lineTotal,
+                    PackagingUnitNameAr = norm.PackName,
+                    PackagingQty = norm.PackQty,
+                    PackagingFactor = norm.Factor
                 };
                 purchase.Items.Add(purchaseItem);
 
@@ -135,10 +160,12 @@ public sealed class PurchaseRepository
                     insItem.CommandText = """
                         INSERT INTO PurchaseItems (
                             Id, PurchaseId, MedicineId, BatchId, BatchNumber,
-                            ExpiryDate, Quantity, UnitCostMinor, UnitSalePriceMinor, LineTotalMinor
+                            ExpiryDate, Quantity, UnitCostMinor, UnitSalePriceMinor, LineTotalMinor,
+                            PackagingUnitNameAr, PackagingQty, PackagingFactor
                         ) VALUES (
                             @Id, @PurchaseId, @MedicineId, @BatchId, @BatchNumber,
-                            @ExpiryDate, @Quantity, @UnitCostMinor, @UnitSalePriceMinor, @LineTotalMinor
+                            @ExpiryDate, @Quantity, @UnitCostMinor, @UnitSalePriceMinor, @LineTotalMinor,
+                            @PackagingUnitNameAr, @PackagingQty, @PackagingFactor
                         );
                         """;
                     insItem.Parameters.AddWithValue("@Id", purchaseItem.Id);
@@ -151,13 +178,16 @@ public sealed class PurchaseRepository
                     insItem.Parameters.AddWithValue("@UnitCostMinor", purchaseItem.UnitCostMinor);
                     insItem.Parameters.AddWithValue("@UnitSalePriceMinor", purchaseItem.UnitSalePriceMinor);
                     insItem.Parameters.AddWithValue("@LineTotalMinor", purchaseItem.LineTotalMinor);
+                    insItem.Parameters.AddWithValue("@PackagingUnitNameAr", (object?)purchaseItem.PackagingUnitNameAr ?? DBNull.Value);
+                    insItem.Parameters.AddWithValue("@PackagingQty", (object?)purchaseItem.PackagingQty ?? DBNull.Value);
+                    insItem.Parameters.AddWithValue("@PackagingFactor", purchaseItem.PackagingFactor);
                     insItem.ExecuteNonQuery();
                 }
 
                 using (var updMed = conn.CreateCommand())
                 {
                     updMed.Transaction = tx;
-                    if (reqItem.UnitSalePriceMinor > 0)
+                    if (norm.BaseSale > 0)
                     {
                         updMed.CommandText = """
                             UPDATE Medicines
@@ -167,7 +197,7 @@ public sealed class PurchaseRepository
                                 RowVersion = RowVersion + 1
                             WHERE Id = @MedicineId;
                             """;
-                        updMed.Parameters.AddWithValue("@SalePrice", reqItem.UnitSalePriceMinor);
+                        updMed.Parameters.AddWithValue("@SalePrice", norm.BaseSale);
                     }
                     else
                     {
@@ -177,7 +207,7 @@ public sealed class PurchaseRepository
                             WHERE Id = @MedicineId;
                             """;
                     }
-                    updMed.Parameters.AddWithValue("@Cost", reqItem.UnitCostMinor);
+                    updMed.Parameters.AddWithValue("@Cost", norm.BaseCost);
                     updMed.Parameters.AddWithValue("@Now", now);
                     updMed.Parameters.AddWithValue("@MedicineId", reqItem.MedicineId);
                     var updated = updMed.ExecuteNonQuery();
@@ -193,8 +223,8 @@ public sealed class PurchaseRepository
                     MedicineId = reqItem.MedicineId,
                     BatchId = batch.Id,
                     MovementType = StockMovementTypes.PurchaseIn,
-                    QuantityDelta = reqItem.Quantity,
-                    UnitCostMinor = reqItem.UnitCostMinor,
+                    QuantityDelta = norm.BaseQty,
+                    UnitCostMinor = norm.BaseCost,
                     ReferenceType = "Purchase",
                     ReferenceId = purchase.Id,
                     Notes = $"فاتورة مشتريات {invoiceNumber}",
@@ -202,29 +232,7 @@ public sealed class PurchaseRepository
                 };
                 movements.Add(movement);
 
-                using var insMov = conn.CreateCommand();
-                insMov.Transaction = tx;
-                insMov.CommandText = """
-                    INSERT INTO StockMovements (
-                        Id, PharmacyId, DeviceId, MedicineId, BatchId, MovementType,
-                        QuantityDelta, UnitCostMinor, ReferenceType, ReferenceId, Notes, OccurredAtUtc
-                    ) VALUES (
-                        @Id, @PharmacyId, @DeviceId, @MedicineId, @BatchId, @MovementType,
-                        @Delta, @Cost, 'Purchase', @RefId, @Notes, @OccurredAtUtc
-                    );
-                    """;
-                insMov.Parameters.AddWithValue("@Id", movement.Id);
-                insMov.Parameters.AddWithValue("@PharmacyId", movement.PharmacyId);
-                insMov.Parameters.AddWithValue("@DeviceId", movement.DeviceId);
-                insMov.Parameters.AddWithValue("@MedicineId", movement.MedicineId);
-                insMov.Parameters.AddWithValue("@BatchId", movement.BatchId);
-                insMov.Parameters.AddWithValue("@MovementType", movement.MovementType);
-                insMov.Parameters.AddWithValue("@Delta", movement.QuantityDelta);
-                insMov.Parameters.AddWithValue("@Cost", movement.UnitCostMinor);
-                insMov.Parameters.AddWithValue("@RefId", movement.ReferenceId);
-                insMov.Parameters.AddWithValue("@Notes", movement.Notes);
-                insMov.Parameters.AddWithValue("@OccurredAtUtc", movement.OccurredAtUtc);
-                insMov.ExecuteNonQuery();
+                StockLedger.Insert(conn, tx, movement);
             }
 
             if (purchase.SupplierId is not null && totals.RemainingMinor > 0)
@@ -265,6 +273,8 @@ public sealed class PurchaseRepository
                     SyncOperations.Append, initialPayment);
             }
 
+            UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.PurchaseReceived,
+                purchase.InvoiceNumber);
             return purchase;
         });
     }
@@ -463,6 +473,7 @@ public sealed class PurchaseRepository
 
         return _uow.Execute((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, request.RecordedByUserId, PharmacyOperation.SupplierWrite);
             var clientRequestId = string.IsNullOrWhiteSpace(request.ClientRequestId)
                 ? null
                 : request.ClientRequestId.Trim();
@@ -537,6 +548,8 @@ public sealed class PurchaseRepository
 
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.PurchasePayment, payment.Id,
                 SyncOperations.Append, payment);
+            UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.SupplierPaymentRecorded,
+                payment.Id);
             return payment;
         });
     }
