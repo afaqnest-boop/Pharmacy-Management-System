@@ -18,6 +18,12 @@ public sealed class UserRepository
         _uow = uow;
     }
 
+    private const string UserSelect = """
+        SELECT Id, Username, PasswordHash, FullName, Role, IsActive, RowVersion, UpdatedAtUtc, DeletedAtUtc,
+               JobDescription, AllowedTabs
+        FROM Users
+        """;
+
     public User? Authenticate(string username, string password)
     {
         if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
@@ -25,9 +31,8 @@ public sealed class UserRepository
 
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT Id, Username, PasswordHash, FullName, Role, IsActive, RowVersion, UpdatedAtUtc, DeletedAtUtc
-            FROM Users
+        cmd.CommandText = $"""
+            {UserSelect}
             WHERE LOWER(Username) = LOWER(@Username) AND IsActive = 1 AND DeletedAtUtc IS NULL
             LIMIT 1;
             """;
@@ -44,8 +49,7 @@ public sealed class UserRepository
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = $"""
-            SELECT Id, Username, PasswordHash, FullName, Role, IsActive, RowVersion, UpdatedAtUtc, DeletedAtUtc
-            FROM Users
+            {UserSelect}
             WHERE DeletedAtUtc IS NULL {(includeInactive ? "" : "AND IsActive = 1")}
             ORDER BY Role ASC, FullName ASC;
             """;
@@ -55,14 +59,24 @@ public sealed class UserRepository
         return list;
     }
 
-    public User Create(string username, string password, string fullName, string role)
+    public const int MinPasswordLength = 4;
+
+    public User Create(
+        string username,
+        string password,
+        string fullName,
+        string role,
+        string? jobDescription = null,
+        string? allowedTabs = null)
     {
-        if (string.IsNullOrWhiteSpace(username)) throw new ArgumentException("اسم المستخدم مطلوب.");
-        if (string.IsNullOrWhiteSpace(password)) throw new ArgumentException("كلمة المرور مطلوبة.");
-        if (string.IsNullOrWhiteSpace(fullName)) throw new ArgumentException("الاسم الكامل مطلوب.");
+        ValidateUserFields(username, fullName, password, requirePassword: true);
+        var normalizedRole = role == UserRoles.Admin ? UserRoles.Admin : UserRoles.Cashier;
+        var tabs = NormalizeAllowedTabs(normalizedRole, allowedTabs);
 
         return _uow.Execute((conn, tx) =>
         {
+            EnsureUsernameAvailable(conn, tx, username.Trim());
+
             var now = UtcClock.NowIso();
             var user = new User
             {
@@ -70,7 +84,9 @@ public sealed class UserRepository
                 Username = username.Trim(),
                 PasswordHash = PasswordHasher.HashPassword(password),
                 FullName = fullName.Trim(),
-                Role = role == UserRoles.Admin ? UserRoles.Admin : UserRoles.Cashier,
+                Role = normalizedRole,
+                JobDescription = NormalizeJob(jobDescription),
+                AllowedTabs = tabs,
                 IsActive = true,
                 RowVersion = 1,
                 UpdatedAtUtc = now
@@ -79,14 +95,16 @@ public sealed class UserRepository
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
-                INSERT INTO Users (Id, Username, PasswordHash, FullName, Role, IsActive, RowVersion, UpdatedAtUtc)
-                VALUES (@Id, @Username, @Hash, @FullName, @Role, 1, 1, @Now);
+                INSERT INTO Users (Id, Username, PasswordHash, FullName, Role, JobDescription, AllowedTabs, IsActive, RowVersion, UpdatedAtUtc)
+                VALUES (@Id, @Username, @Hash, @FullName, @Role, @Job, @Tabs, 1, 1, @Now);
                 """;
             cmd.Parameters.AddWithValue("@Id", user.Id);
             cmd.Parameters.AddWithValue("@Username", user.Username);
             cmd.Parameters.AddWithValue("@Hash", user.PasswordHash);
             cmd.Parameters.AddWithValue("@FullName", user.FullName);
             cmd.Parameters.AddWithValue("@Role", user.Role);
+            cmd.Parameters.AddWithValue("@Job", (object?)user.JobDescription ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@Tabs", user.AllowedTabs ?? AppNavKeys.DefaultsCsvForRole(normalizedRole));
             cmd.Parameters.AddWithValue("@Now", now);
             cmd.ExecuteNonQuery();
 
@@ -96,6 +114,8 @@ public sealed class UserRepository
                 user.Username,
                 user.FullName,
                 user.Role,
+                user.JobDescription,
+                user.AllowedTabs,
                 user.IsActive,
                 user.RowVersion,
                 user.UpdatedAtUtc
@@ -105,10 +125,28 @@ public sealed class UserRepository
         });
     }
 
-    public void Update(string id, string fullName, string role, bool isActive, string? newPassword = null)
+    public void Update(
+        string id,
+        string fullName,
+        string role,
+        bool isActive,
+        string? newPassword = null,
+        string? jobDescription = null,
+        string? allowedTabs = null)
     {
+        if (string.IsNullOrWhiteSpace(fullName))
+            throw new ArgumentException("الاسم الكامل مطلوب.");
+        if (!string.IsNullOrWhiteSpace(newPassword) && newPassword.Length < MinPasswordLength)
+            throw new ArgumentException($"كلمة المرور يجب أن تكون {MinPasswordLength} أحرف على الأقل.");
+
+        var normalizedRole = role == UserRoles.Admin ? UserRoles.Admin : UserRoles.Cashier;
+        var tabs = NormalizeAllowedTabs(normalizedRole, allowedTabs);
+
         _uow.Execute((conn, tx) =>
         {
+            if (!isActive)
+                EnsureNotLastActiveAdmin(conn, tx, id);
+
             var now = UtcClock.NowIso();
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -118,6 +156,7 @@ public sealed class UserRepository
                 cmd.CommandText = """
                     UPDATE Users
                     SET FullName = @FullName, Role = @Role, IsActive = @IsActive,
+                        JobDescription = @Job, AllowedTabs = @Tabs,
                         PasswordHash = @Hash, RowVersion = RowVersion + 1, UpdatedAtUtc = @Now
                     WHERE Id = @Id;
                     """;
@@ -128,6 +167,7 @@ public sealed class UserRepository
                 cmd.CommandText = """
                     UPDATE Users
                     SET FullName = @FullName, Role = @Role, IsActive = @IsActive,
+                        JobDescription = @Job, AllowedTabs = @Tabs,
                         RowVersion = RowVersion + 1, UpdatedAtUtc = @Now
                     WHERE Id = @Id;
                     """;
@@ -135,8 +175,10 @@ public sealed class UserRepository
 
             cmd.Parameters.AddWithValue("@Id", id);
             cmd.Parameters.AddWithValue("@FullName", fullName.Trim());
-            cmd.Parameters.AddWithValue("@Role", role == UserRoles.Admin ? UserRoles.Admin : UserRoles.Cashier);
+            cmd.Parameters.AddWithValue("@Role", normalizedRole);
             cmd.Parameters.AddWithValue("@IsActive", isActive ? 1 : 0);
+            cmd.Parameters.AddWithValue("@Job", (object?)NormalizeJob(jobDescription) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@Tabs", tabs);
             cmd.Parameters.AddWithValue("@Now", now);
             cmd.ExecuteNonQuery();
 
@@ -144,11 +186,106 @@ public sealed class UserRepository
             {
                 Id = id,
                 FullName = fullName.Trim(),
-                Role = role,
+                Role = normalizedRole,
+                JobDescription = NormalizeJob(jobDescription),
+                AllowedTabs = tabs,
                 IsActive = isActive,
                 UpdatedAtUtc = now
             });
         });
+    }
+
+    public int CountActiveAdmins()
+    {
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT COUNT(*) FROM Users
+            WHERE Role = @Role AND IsActive = 1 AND DeletedAtUtc IS NULL;
+            """;
+        cmd.Parameters.AddWithValue("@Role", UserRoles.Admin);
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    public static void ValidateUserFields(string username, string fullName, string? password, bool requirePassword)
+    {
+        if (string.IsNullOrWhiteSpace(username))
+            throw new ArgumentException("اسم المستخدم مطلوب.");
+        if (string.IsNullOrWhiteSpace(fullName))
+            throw new ArgumentException("الاسم الكامل مطلوب.");
+        if (requirePassword)
+        {
+            if (string.IsNullOrWhiteSpace(password))
+                throw new ArgumentException("كلمة المرور مطلوبة.");
+            if (password.Length < MinPasswordLength)
+                throw new ArgumentException($"كلمة المرور يجب أن تكون {MinPasswordLength} أحرف على الأقل.");
+        }
+    }
+
+    public static string NormalizeAllowedTabs(string role, string? allowedTabs)
+    {
+        var parsed = AppNavKeys.Parse(allowedTabs);
+        if (parsed.Count == 0)
+            return AppNavKeys.DefaultsCsvForRole(role);
+
+        // Keep only known keys.
+        var known = AppNavKeys.All.Select(x => x.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        parsed.RemoveWhere(k => !known.Contains(k));
+        if (parsed.Count == 0)
+            return AppNavKeys.DefaultsCsvForRole(role);
+        return AppNavKeys.Serialize(AppNavKeys.All.Select(x => x.Key).Where(parsed.Contains));
+    }
+
+    private static string? NormalizeJob(string? jobDescription)
+    {
+        if (string.IsNullOrWhiteSpace(jobDescription))
+            return null;
+        return jobDescription.Trim();
+    }
+
+    private static void EnsureUsernameAvailable(SqliteConnection conn, SqliteTransaction tx, string username)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT COUNT(*) FROM Users
+            WHERE LOWER(Username) = LOWER(@Username) AND DeletedAtUtc IS NULL;
+            """;
+        cmd.Parameters.AddWithValue("@Username", username);
+        if (Convert.ToInt32(cmd.ExecuteScalar()) > 0)
+            throw new ArgumentException("اسم المستخدم مسجّل مسبقاً. اختر اسماً آخر.");
+    }
+
+    private static void EnsureNotLastActiveAdmin(SqliteConnection conn, SqliteTransaction tx, string userId)
+    {
+        using var roleCmd = conn.CreateCommand();
+        roleCmd.Transaction = tx;
+        roleCmd.CommandText = """
+            SELECT Role, IsActive FROM Users
+            WHERE Id = @Id AND DeletedAtUtc IS NULL
+            LIMIT 1;
+            """;
+        roleCmd.Parameters.AddWithValue("@Id", userId);
+        using var r = roleCmd.ExecuteReader();
+        if (!r.Read())
+            return;
+        var role = r.GetString(0);
+        var currentlyActive = r.GetInt32(1) == 1;
+        r.Close();
+
+        if (role != UserRoles.Admin || !currentlyActive)
+            return;
+
+        using var countCmd = conn.CreateCommand();
+        countCmd.Transaction = tx;
+        countCmd.CommandText = """
+            SELECT COUNT(*) FROM Users
+            WHERE Role = @Role AND IsActive = 1 AND DeletedAtUtc IS NULL AND Id <> @Id;
+            """;
+        countCmd.Parameters.AddWithValue("@Role", UserRoles.Admin);
+        countCmd.Parameters.AddWithValue("@Id", userId);
+        if (Convert.ToInt32(countCmd.ExecuteScalar()) <= 0)
+            throw new InvalidOperationException("لا يمكن تعطيل آخر مدير نشط في النظام.");
     }
 
     private static User Map(SqliteDataReader r) => new()
@@ -161,6 +298,8 @@ public sealed class UserRepository
         IsActive = r.GetInt32(5) == 1,
         RowVersion = r.GetInt64(6),
         UpdatedAtUtc = r.GetString(7),
-        DeletedAtUtc = r.IsDBNull(8) ? null : r.GetString(8)
+        DeletedAtUtc = r.IsDBNull(8) ? null : r.GetString(8),
+        JobDescription = r.FieldCount > 9 && !r.IsDBNull(9) ? r.GetString(9) : null,
+        AllowedTabs = r.FieldCount > 10 && !r.IsDBNull(10) ? r.GetString(10) : null
     };
 }

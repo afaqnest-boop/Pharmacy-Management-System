@@ -33,6 +33,24 @@ public sealed class SqliteConnectionFactory
         return Path.Combine(baseDir, "pharmacy.db");
     }
 
+    /// <summary>
+    /// Separate demo/trial database — never overwrites the live pharmacy.db file.
+    /// Canonical open flag: <c>--demo</c> (resolves this path in-process; prefer over <c>--db</c>
+    /// when the path contains spaces).
+    /// </summary>
+    public static string GetDemoDatabasePath()
+    {
+        var baseDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "PharmacyManagement");
+        Directory.CreateDirectory(baseDir);
+        return Path.Combine(baseDir, "pharmacy-demo.db");
+    }
+
+    /// <summary>Single documented command to open the demo database in Desktop.</summary>
+    public static string GetDemoDesktopLaunchCommand() =>
+        "dotnet run --project src/Pharmacy.Desktop -- --demo";
+
     public static string GetDefaultBackupDirectory()
     {
         var backupDir = Path.Combine(

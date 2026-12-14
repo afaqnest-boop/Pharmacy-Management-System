@@ -69,7 +69,7 @@ public sealed class SyncRepository
             SELECT SeqNo, EventId, AggregateType, AggregateId, Operation, SchemaVersion,
                    PayloadJson, CreatedAtUtc, Status, RetryCount, NextAttemptAtUtc, LastError, SyncedAtUtc
             FROM SyncOutbox
-            ORDER BY SeqNo DESC
+            ORDER BY CreatedAtUtc DESC, SeqNo DESC
             LIMIT @Limit;
             """;
         cmd.Parameters.AddWithValue("@Limit", limit);

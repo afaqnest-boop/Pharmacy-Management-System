@@ -15,6 +15,10 @@ public sealed class CustomerAccountForm : KryptonForm
     private readonly KryptonDataGridView _gridSales;
     private readonly KryptonDataGridView _gridOutstanding;
     private readonly KryptonDataGridView _gridPayments;
+    private readonly KryptonButton _btnPay = new() { Text = "تسجيل دفعة على الفاتورة المحددة" };
+    private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
+    private readonly Panel _payBar = new();
+    private readonly Panel _footer = new();
     private CustomerAccount _account = new();
 
     public CustomerAccountForm(AppServices services, string customerId)
@@ -27,16 +31,20 @@ public sealed class CustomerAccountForm : KryptonForm
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
         AppTheme.ConfigureRtlForm(this);
+        RightToLeftLayout = false;
+        AppTheme.ApplyFormHeader(this, lightChrome: true);
 
         _lblSummary = new Label
         {
             Dock = DockStyle.Top,
-            Height = 72,
+            Height = 84,
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextPrimary,
             Padding = new Padding(16, 10, 16, 10),
             TextAlign = ContentAlignment.MiddleRight,
-            BackColor = Color.White
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No,
+            AutoEllipsis = false
         };
 
         var tabs = new PharmacyTabHost { Dock = DockStyle.Fill };
@@ -60,14 +68,23 @@ public sealed class CustomerAccountForm : KryptonForm
         _gridOutstanding.Columns.Add("Remain", "المتبقي");
         _gridOutstanding.Columns.Add("Status", "حالة الدفع");
 
-        var outstandingHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
-        var payBar = new Panel { Dock = DockStyle.Bottom, Height = 58, BackColor = Color.White, Padding = new Padding(12) };
-        var btnPay = new KryptonButton { Text = "تسجيل دفعة على الفاتورة المحددة", Dock = DockStyle.Right, Width = 260 };
-        AppTheme.StyleSuccessButton(btnPay, 10f);
-        btnPay.Click += (_, _) => CollectPayment();
-        payBar.Controls.Add(btnPay);
+        var outstandingHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, RightToLeft = RightToLeft.No };
+        _payBar.Dock = DockStyle.Bottom;
+        _payBar.Height = 58;
+        _payBar.BackColor = Color.White;
+        _payBar.Padding = new Padding(12);
+        _payBar.RightToLeft = RightToLeft.No;
+        AppTheme.StyleSuccessButton(_btnPay, 10f);
+        FitActionButton(_btnPay, 40, minWidth: 260);
+        _btnPay.Click += (_, _) => CollectPayment();
+        _payBar.Controls.Add(_btnPay);
+        _payBar.Resize += (_, _) =>
+        {
+            _btnPay.Top = (_payBar.ClientSize.Height - _btnPay.Height) / 2;
+            _btnPay.Left = _payBar.ClientSize.Width - _payBar.Padding.Right - _btnPay.Width;
+        };
         outstandingHost.Controls.Add(_gridOutstanding);
-        outstandingHost.Controls.Add(payBar);
+        outstandingHost.Controls.Add(_payBar);
 
         _gridPayments = CreateGrid();
         _gridPayments.Columns.Add("Date", "التاريخ");
@@ -80,16 +97,33 @@ public sealed class CustomerAccountForm : KryptonForm
         tabs.AddPage("الفواتير المستحقة", outstandingHost);
         tabs.AddPage("سجل الدفعات", WrapGrid(_gridPayments));
 
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 56, BackColor = Color.White, Padding = new Padding(16, 10, 16, 10) };
-        var btnClose = new KryptonButton { Text = "إغلاق", Dock = DockStyle.Left, Width = 110 };
-        AppTheme.StyleSecondaryButton(btnClose, 10f);
-        btnClose.Click += (_, _) => Close();
-        footer.Controls.Add(btnClose);
+        const int btnH = 40;
+        _footer.Dock = DockStyle.Bottom;
+        _footer.Height = btnH + 28;
+        _footer.BackColor = Color.White;
+        _footer.Padding = new Padding(16, 10, 16, 10);
+        _footer.RightToLeft = RightToLeft.No;
+        AppTheme.StyleSecondaryButton(_btnClose, 10f);
+        FitActionButton(_btnClose, btnH, minWidth: 110);
+        _btnClose.Click += (_, _) => Close();
+        _footer.Controls.Add(_btnClose);
+        _footer.Resize += (_, _) =>
+        {
+            _btnClose.Top = _footer.Padding.Top;
+            _btnClose.Left = _footer.Padding.Left;
+        };
 
         var host = AppTheme.ClientHost(this);
         host.Controls.Add(tabs);
-        host.Controls.Add(footer);
+        host.Controls.Add(_footer);
         host.Controls.Add(_lblSummary);
+
+        Shown += (_, _) =>
+        {
+            AppTheme.ApplyFormHeader(this, lightChrome: true);
+            FitActionButton(_btnPay, 40, minWidth: 260);
+            FitActionButton(_btnClose, btnH, minWidth: 110);
+        };
 
         LoadAccount();
     }
@@ -98,7 +132,23 @@ public sealed class CustomerAccountForm : KryptonForm
     {
         var g = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(g);
+        ApplyGridRtlAlignment(g);
         return g;
+    }
+
+    private static void ApplyGridRtlAlignment(KryptonDataGridView grid)
+    {
+        grid.RightToLeft = RightToLeft.Yes;
+        grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.RowsDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.StateCommon.DataCell.Content.TextH = PaletteRelativeAlign.Near;
+        grid.StateCommon.HeaderColumn.Content.TextH = PaletteRelativeAlign.Near;
+        grid.CellFormatting += (_, e) =>
+        {
+            if (e.RowIndex >= 0)
+                e.CellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        };
     }
 
     private static Panel WrapGrid(Control grid)
@@ -108,14 +158,40 @@ public sealed class CustomerAccountForm : KryptonForm
         return p;
     }
 
+    private static void FitActionButton(KryptonButton btn, int height, int minWidth = 120)
+    {
+        var font = btn.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10f);
+        var textW = TextRenderer.MeasureText(btn.Text, font).Width;
+        var pad = new Padding(16, 6, 16, 6);
+        var width = Math.Max(minWidth, textW + pad.Horizontal + 28);
+        btn.MinimumSize = new Size(width, height);
+        btn.Size = new Size(width, height);
+        foreach (var content in new[]
+                 {
+                     btn.StateCommon.Content,
+                     btn.StateNormal.Content,
+                     btn.StateTracking.Content,
+                     btn.StatePressed.Content,
+                     btn.StateDisabled.Content,
+                     btn.OverrideDefault.Content,
+                     btn.OverrideFocus.Content
+                 })
+        {
+            content.Padding = pad;
+            content.ShortText.Trim = PaletteTextTrim.Hide;
+            content.ShortText.TextH = PaletteRelativeAlign.Center;
+            content.ShortText.TextV = PaletteRelativeAlign.Center;
+        }
+    }
+
     private void LoadAccount()
     {
         _account = _services.CustomerAccounts.GetAccount(_customerId);
         var c = _account.Customer;
         var cur = _services.CurrentSettings.CurrencySymbol;
-        Text = $"حساب العميل: {c.Name}";
+        Text = "حساب العميل";
         _lblSummary.Text =
-            $"{c.Name}" +
+            $"\u200F{c.Name}" +
             (string.IsNullOrWhiteSpace(c.Phone) ? "" : $"  |  هاتف: {c.Phone}") +
             $"\nإجمالي المبيعات: {Money.Format(c.TotalSalesMinor, cur)}" +
             $"  ·  المدفوع: {Money.Format(c.TotalPaidMinor, cur)}" +
@@ -159,6 +235,15 @@ public sealed class CustomerAccountForm : KryptonForm
                 string.IsNullOrWhiteSpace(alloc) ? "-" : alloc,
                 p.Notes ?? "-");
         }
+
+        foreach (var grid in new[] { _gridSales, _gridOutstanding, _gridPayments })
+        {
+            foreach (DataGridViewColumn col in grid.Columns)
+            {
+                col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+                col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            }
+        }
     }
 
     private void OpenSelectedSale(KryptonDataGridView grid)
@@ -172,23 +257,23 @@ public sealed class CustomerAccountForm : KryptonForm
         var cur = _services.CurrentSettings.CurrencySymbol;
         var lines = string.Join("\n", sale.Items.Select(i =>
             $"• {i.MedicineArabicName} × {i.Quantity} = {Money.Format(i.LineTotalMinor, cur)}"));
-        KryptonMessageBox.Show(this,
+        AppTheme.ShowRtlMessage(
+            this,
             $"فاتورة {sale.InvoiceNumber}\n{UtcClock.FormatLocalDateTime(sale.SaleDateUtc)}\n\n{lines}\n\n" +
             $"الصافي: {Money.Format(sale.NetTotalMinor, cur)}\n" +
             $"المدفوع: {Money.Format(sale.PaidAmountMinor, cur)}\n" +
             $"المتبقي: {Money.Format(sale.RemainingMinor, cur)}\n" +
             SalePaymentRules.DescribePaymentStatus(sale.PaymentStatus),
             "تفاصيل الفاتورة",
-            KryptonMessageBoxButtons.OK,
-            KryptonMessageBoxIcon.Information);
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
     }
 
     private void CollectPayment()
     {
         if (_gridOutstanding.SelectedRows.Count == 0)
         {
-            KryptonMessageBox.Show(this, "اختر فاتورة مستحقة أولاً.", "تنبيه",
-                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
+            AppTheme.ShowRtlMessage(this, "اختر فاتورة مستحقة أولاً.", "تنبيه", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 

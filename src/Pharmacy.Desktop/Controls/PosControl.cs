@@ -12,37 +12,54 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 {
     private sealed class CartLine
     {
+        public string LineId { get; set; } = Guid.NewGuid().ToString("N");
         public string MedicineId { get; set; } = string.Empty;
         public string ArabicName { get; set; } = string.Empty;
         public string? Barcode { get; set; }
-        public long UnitPriceMinor { get; set; }
-        public int Quantity { get; set; }
-        public int AvailableStock { get; set; }
-        public long LineTotalMinor => UnitPriceMinor * Quantity;
+        /// <summary>Sale price per base unit (حبة).</summary>
+        public long BaseUnitPriceMinor { get; set; }
+        /// <summary>Entered qty in the chosen packaging unit.</summary>
+        public int PackagingQty { get; set; }
+        public string PackagingUnitNameAr { get; set; } = PackagingUnitNames.Base;
+        public int PackagingFactor { get; set; } = 1;
+        public int AvailableStockBase { get; set; }
+        public int BaseQty => PackagingQty * Math.Max(1, PackagingFactor);
+        public long PricePerChosenUnitMinor => BaseUnitPriceMinor * Math.Max(1, PackagingFactor);
+        public long LineTotalMinor => BaseUnitPriceMinor * BaseQty;
     }
 
     private readonly AppServices _services;
     private readonly List<CartLine> _cart = [];
     private List<Medicine> _catalogCache = [];
+    private readonly Dictionary<string, List<MedicineUnit>> _unitsCache = new(StringComparer.Ordinal);
     private readonly ToolTip _tips = new() { ShowAlways = true };
+    private bool _suppressCartEvents;
 
     private readonly KryptonTextBox _txtQuick;
     private readonly KryptonDataGridView _gridCatalog;
     private readonly KryptonDataGridView _gridCart;
     private readonly KryptonNumericUpDown _numDiscount;
     private readonly KryptonTextBox _txtDiscountReason;
+    private readonly Label _lblDiscountReasonCaption;
     private readonly Label _lblSubtotal;
     private readonly Label _lblNetTotal;
     private readonly Label _lblScanFeedback;
     private readonly Label _lblCartCount;
     private readonly Label _lblCatalogEmpty;
     private readonly Label _lblCartEmpty;
-    private readonly KryptonButton _btnAddCatalog;
     private readonly KryptonButton _btnPlus;
     private readonly KryptonButton _btnMinus;
     private readonly KryptonButton _btnRemove;
     private readonly KryptonButton _btnClear;
     private readonly KryptonButton _btnCheckout;
+    private readonly KryptonComboBox _cmbLineUnit = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly Label _lblLineUnit = new();
+    private bool _suppressLineUnitEvents;
+    private readonly TableLayoutPanel _totalsGrid;
+    private readonly int _totalsRowCaption;
+    private readonly int _totalsRowDiscount;
+    private readonly int _totalsRowReason;
+    private readonly int _totalsRowNet;
 
     public PosControl(AppServices services)
     {
@@ -50,9 +67,10 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
         Dock = DockStyle.Fill;
         BackColor = AppTheme.CanvasBg;
-        RightToLeft = RightToLeft.Yes;
+        RightToLeft = RightToLeft.No;
         Padding = new Padding(16);
 
+        const int actionBtnH = 36;
         var split = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -61,13 +79,13 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             BackColor = AppTheme.CanvasBg,
             RightToLeft = RightToLeft.Yes
         };
-        // Column 0 is the physical right column because the table is right-to-left.
         split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48f));
         split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52f));
 
         var catalogCard = AppTheme.CreateCardPanel(new Padding(14));
         catalogCard.Dock = DockStyle.Fill;
         catalogCard.Margin = new Padding(8, 0, 0, 0);
+        catalogCard.RightToLeft = RightToLeft.No;
 
         var feedbackFont = AppTheme.FontRegular(10.5f);
         var catalogHeader = CreateSectionHeader("إدخال سريع");
@@ -87,9 +105,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             RightToLeft = RightToLeft.No
         };
         AppTheme.StyleTextBox(_txtQuick, 11f);
-        // Inset + centered line so the rounded theme border stays visible on all four sides.
         AppTheme.CenterContainedText(_txtQuick);
-        _txtQuick.CueHint.CueHintText = "باركود ثم Enter، أو اسم الدواء";
+        _txtQuick.CueHint.CueHintText = "باركود ثم Enter للإضافة فوراً، أو ابحث بالاسم واضغط على النتيجة";
         _txtQuick.TextChanged += (_, _) => FilterCatalogGrid();
         _txtQuick.KeyDown += (_, e) =>
         {
@@ -100,14 +117,15 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         };
         _lblScanFeedback = new Label
         {
-            Text = "جاهز لمسح الباركود أو البحث بالاسم",
+            Text = "\u200Fجاهز لمسح الباركود أو البحث بالاسم — ضغطة واحدة تضيف للسلة",
             Font = feedbackFont,
             ForeColor = AppTheme.TextMuted,
             Dock = DockStyle.Bottom,
-            Height = feedbackFont.Height + 8,
+            Height = feedbackFont.Height + 10,
             RightToLeft = RightToLeft.No,
             AutoEllipsis = false,
-            TextAlign = ContentAlignment.MiddleRight
+            TextAlign = ContentAlignment.MiddleRight,
+            Padding = new Padding(2, 2, 2, 2)
         };
         _tips.SetToolTip(_lblScanFeedback, _lblScanFeedback.Text);
         inputPanel.Controls.Add(_lblScanFeedback);
@@ -115,53 +133,51 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
         _gridCatalog = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_gridCatalog);
+        ApplyGridRtlAlignment(_gridCatalog);
+        _gridCatalog.MultiSelect = false;
+        _gridCatalog.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         _gridCatalog.Columns.Add("Id", "Id");
         _gridCatalog.Columns["Id"]!.Visible = false;
         _gridCatalog.Columns.Add("Name", "اسم الدواء");
-        _gridCatalog.Columns.Add("Price", "السعر");
-        _gridCatalog.Columns.Add("Stock", "المتاح");
+        _gridCatalog.Columns.Add("Price", "سعر الحبة");
+        _gridCatalog.Columns.Add("Stock", "المتاح (حبة)");
         _gridCatalog.Columns.Add("Expiry", "أقرب صلاحية");
-        _gridCatalog.Columns["Name"]!.FillWeight = 40;
-        _gridCatalog.Columns["Price"]!.FillWeight = 20;
-        _gridCatalog.Columns["Stock"]!.FillWeight = 16;
-        _gridCatalog.Columns["Expiry"]!.FillWeight = 24;
-        _gridCatalog.CellDoubleClick += (_, _) => AddSelectedCatalogMedicine();
+        _gridCatalog.Columns["Name"]!.FillWeight = 42;
+        _gridCatalog.Columns["Price"]!.FillWeight = 18;
+        _gridCatalog.Columns["Stock"]!.FillWeight = 18;
+        _gridCatalog.Columns["Expiry"]!.FillWeight = 22;
+        // Single click / Enter = instant add (no confirm button).
+        _gridCatalog.CellClick += (_, e) =>
+        {
+            if (e.RowIndex < 0) return;
+            AddCatalogRowToCart(e.RowIndex);
+        };
         _gridCatalog.KeyDown += (_, e) =>
         {
-            if (e.KeyCode != Keys.Enter)
-                return;
+            if (e.KeyCode != Keys.Enter) return;
             e.Handled = true;
-            AddSelectedCatalogMedicine();
+            e.SuppressKeyPress = true;
+            if (_gridCatalog.CurrentRow?.Index is int idx and >= 0)
+                AddCatalogRowToCart(idx);
         };
-        _gridCatalog.SelectionChanged += (_, _) => UpdateActionState();
 
         _lblCatalogEmpty = EmptyHint("لا توجد نتائج — امسح باركود أو ابحث بالاسم");
         var catalogBody = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
         catalogBody.Controls.Add(_lblCatalogEmpty);
         catalogBody.Controls.Add(_gridCatalog);
 
-        _btnAddCatalog = new KryptonButton
-        {
-            Text = "+ إضافة الدواء المحدد إلى السلة",
-            Dock = DockStyle.Bottom,
-            Enabled = false
-        };
-        AppTheme.StylePrimaryButton(_btnAddCatalog, 10.5f);
-        MuteWhenDisabled(_btnAddCatalog);
-        _btnAddCatalog.Click += (_, _) => AddSelectedCatalogMedicine();
-
         catalogCard.Controls.Add(catalogBody);
-        catalogCard.Controls.Add(_btnAddCatalog);
         catalogCard.Controls.Add(inputPanel);
         catalogCard.Controls.Add(catalogHeader);
 
         var cartCard = AppTheme.CreateCardPanel(new Padding(14));
         cartCard.Dock = DockStyle.Fill;
         cartCard.Margin = new Padding(0, 0, 8, 0);
+        cartCard.RightToLeft = RightToLeft.No;
 
         _lblCartCount = new Label
         {
-            Text = "0 أصناف",
+            Text = "\u200F0 أصناف",
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextMuted,
             AutoSize = true,
@@ -172,23 +188,39 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         };
         var cartHeader = CreateSectionHeader("سلة البيع", _lblCartCount);
 
-        _btnPlus = new KryptonButton { Text = "+1" };
-        _btnMinus = new KryptonButton { Text = "-1" };
-        _btnRemove = new KryptonButton { Text = "حذف الصنف" };
-        _btnClear = new KryptonButton { Text = "إفراغ" };
+        _btnPlus = new KryptonButton { Text = "+1", Margin = new Padding(4, 0, 0, 0) };
+        _btnMinus = new KryptonButton { Text = "-1", Margin = new Padding(4, 0, 0, 0) };
+        _btnRemove = new KryptonButton { Text = "حذف", Margin = new Padding(4, 0, 0, 0) };
+        _btnClear = new KryptonButton { Text = "إفراغ", Margin = new Padding(4, 0, 0, 0) };
         AppTheme.StyleToolbarButton(_btnPlus);
         AppTheme.StyleToolbarButton(_btnMinus);
         AppTheme.StyleToolbarButton(_btnRemove, emphasize: true);
         AppTheme.StyleToolbarButton(_btnClear, emphasize: true);
-        var qtyWidth = Math.Max(_btnPlus.Width, _btnMinus.Width);
-        _btnPlus.Width = _btnMinus.Width = qtyWidth;
-        _btnPlus.MinimumSize = new Size(qtyWidth, _btnPlus.Height);
-        _btnMinus.MinimumSize = new Size(qtyWidth, _btnMinus.Height);
+        FitActionButton(_btnPlus, actionBtnH, 48);
+        FitActionButton(_btnMinus, actionBtnH, 48);
+        FitActionButton(_btnRemove, actionBtnH, 72);
+        FitActionButton(_btnClear, actionBtnH, 72);
         _btnPlus.Click += (_, _) => AdjustSelectedCartQty(+1);
         _btnMinus.Click += (_, _) => AdjustSelectedCartQty(-1);
         _btnRemove.Click += (_, _) => RemoveSelectedCartLine();
         _btnClear.Click += (_, _) => ClearCart();
 
+        AppTheme.StyleCombo(_cmbLineUnit, 10.5f);
+        _cmbLineUnit.RightToLeft = RightToLeft.Yes;
+        _cmbLineUnit.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Near;
+        _cmbLineUnit.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
+        _cmbLineUnit.Width = 150;
+        _cmbLineUnit.DropDownWidth = 180;
+        _cmbLineUnit.Enabled = false;
+        _cmbLineUnit.SelectedIndexChanged += (_, _) => ApplyUnitFromToolbar();
+        _lblLineUnit.Text = "\u200Fعبوة السطر:";
+        _lblLineUnit.Font = AppTheme.FontBold(10f);
+        _lblLineUnit.ForeColor = AppTheme.TextMuted;
+        _lblLineUnit.AutoSize = true;
+        _lblLineUnit.Margin = new Padding(10, 8, 4, 0);
+        _lblLineUnit.RightToLeft = RightToLeft.No;
+
+        var unitFieldH = Math.Max(actionBtnH, _cmbLineUnit.Height);
         var toolRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -196,13 +228,17 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             WrapContents = false,
             RightToLeft = RightToLeft.No,
             BackColor = Color.White,
-            Height = _btnClear.Height + 12,
-            Padding = new Padding(0, 4, 0, 4)
+            Height = unitFieldH + 12,
+            Padding = new Padding(0, 4, 0, 4),
+            AutoScroll = true
         };
-        toolRow.Controls.Add(_btnClear);
-        toolRow.Controls.Add(_btnRemove);
-        toolRow.Controls.Add(_btnMinus);
+        // Selected-line unit first (rightmost in RTL flow), then qty tools.
+        toolRow.Controls.Add(_cmbLineUnit);
+        toolRow.Controls.Add(_lblLineUnit);
         toolRow.Controls.Add(_btnPlus);
+        toolRow.Controls.Add(_btnMinus);
+        toolRow.Controls.Add(_btnRemove);
+        toolRow.Controls.Add(_btnClear);
 
         var cartHead = new Panel
         {
@@ -215,19 +251,62 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
         _gridCart = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_gridCart);
-        _gridCart.Columns.Add("MedicineId", "Id");
-        _gridCart.Columns["MedicineId"]!.Visible = false;
+        // StyleDataGrid forces ReadOnly=true — must clear so عبوة combo is editable.
+        _gridCart.ReadOnly = false;
+        ApplyGridRtlAlignment(_gridCart);
+        _gridCart.MultiSelect = false;
+        _gridCart.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+        _gridCart.EditMode = DataGridViewEditMode.EditOnEnter;
+        _gridCart.Columns.Add("LineId", "LineId");
+        _gridCart.Columns["LineId"]!.Visible = false;
         _gridCart.Columns.Add("Name", "الصنف");
-        _gridCart.Columns.Add("UnitPrice", "سعر الوحدة");
-        _gridCart.Columns.Add("Qty", "الكمية");
+        var unitCol = new DataGridViewComboBoxColumn
+        {
+            Name = "Unit",
+            HeaderText = "العبوة",
+            DisplayStyle = DataGridViewComboBoxDisplayStyle.DropDownButton,
+            FlatStyle = FlatStyle.Flat,
+            DisplayStyleForCurrentCellOnly = true
+        };
+        _gridCart.Columns.Add(unitCol);
+        _gridCart.Columns.Add("Qty", "كمية");
+        _gridCart.Columns.Add("BaseEq", "≈ حبة");
+        _gridCart.Columns.Add("UnitPrice", "سعر العبوة");
         _gridCart.Columns.Add("Total", "الإجمالي");
-        _gridCart.Columns["Name"]!.FillWeight = 42;
-        _gridCart.Columns["UnitPrice"]!.FillWeight = 20;
-        _gridCart.Columns["Qty"]!.FillWeight = 16;
-        _gridCart.Columns["Total"]!.FillWeight = 22;
-        _gridCart.SelectionChanged += (_, _) => UpdateActionState();
+        _gridCart.Columns["Name"]!.FillWeight = 30;
+        _gridCart.Columns["Unit"]!.FillWeight = 16;
+        _gridCart.Columns["Qty"]!.FillWeight = 10;
+        _gridCart.Columns["BaseEq"]!.FillWeight = 12;
+        _gridCart.Columns["UnitPrice"]!.FillWeight = 16;
+        _gridCart.Columns["Total"]!.FillWeight = 16;
+        _gridCart.Columns["Name"]!.ReadOnly = true;
+        _gridCart.Columns["Unit"]!.ReadOnly = false;
+        _gridCart.Columns["Qty"]!.ReadOnly = true;
+        _gridCart.Columns["BaseEq"]!.ReadOnly = true;
+        _gridCart.Columns["UnitPrice"]!.ReadOnly = true;
+        _gridCart.Columns["Total"]!.ReadOnly = true;
+        _gridCart.SelectionChanged += (_, _) =>
+        {
+            SyncToolbarUnitFromSelection();
+            UpdateActionState();
+        };
+        _gridCart.CellValueChanged += GridCart_CellValueChanged;
+        _gridCart.CellClick += (_, e) =>
+        {
+            // FullRowSelect often needs an explicit begin-edit on the unit cell.
+            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
+            if (_gridCart.Columns[e.ColumnIndex].Name != "Unit") return;
+            _gridCart.CurrentCell = _gridCart.Rows[e.RowIndex].Cells["Unit"];
+            _gridCart.BeginEdit(true);
+        };
+        _gridCart.CurrentCellDirtyStateChanged += (_, _) =>
+        {
+            if (_gridCart.IsCurrentCellDirty)
+                _gridCart.CommitEdit(DataGridViewDataErrorContexts.Commit);
+        };
+        _gridCart.DataError += (_, e) => e.ThrowException = false;
 
-        _lblCartEmpty = EmptyHint("السلة فارغة — أضف أدوية لبدء البيع");
+        _lblCartEmpty = EmptyHint("السلة فارغة — امسح باركود أو اضغط نتيجة البحث");
         var cartBody = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
         cartBody.Controls.Add(_lblCartEmpty);
         cartBody.Controls.Add(_gridCart);
@@ -242,7 +321,11 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             RightToLeft = RightToLeft.No
         };
 
-        var totalsGrid = new TableLayoutPanel
+        _totalsRowCaption = 0;
+        _totalsRowDiscount = 1;
+        _totalsRowReason = 2;
+        _totalsRowNet = 3;
+        _totalsGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             Height = captionLine + amountLine + amountLine + captionLine + 8,
@@ -251,35 +334,35 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             BackColor = Color.FromArgb(248, 250, 252),
             RightToLeft = RightToLeft.Yes
         };
-        totalsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
-        totalsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
-        totalsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, captionLine));
-        totalsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, amountLine));
-        totalsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, amountLine));
-        totalsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, captionLine));
+        _totalsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
+        _totalsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
+        _totalsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, captionLine));
+        _totalsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, amountLine));
+        _totalsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, amountLine));
+        _totalsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, captionLine));
 
         _lblSubtotal = ValueLabel(AppTheme.FontBold(10.5f), AppTheme.TextPrimary);
         _numDiscount = new KryptonNumericUpDown { DecimalPlaces = 2, Maximum = 1_000_000m, Minimum = 0m, Dock = DockStyle.Fill };
         AppTheme.StyleNumeric(_numDiscount);
         _numDiscount.RightToLeft = RightToLeft.Yes;
-        // Paint reads the active state's TextH, not the public TextAlign setter alone.
-        // Far keeps the digits on the visual right, beside the Arabic label.
         AlignDiscount(_numDiscount);
         _numDiscount.ValueChanged += (_, _) => UpdateTotalsDisplay();
-        _txtDiscountReason = new KryptonTextBox { Dock = DockStyle.Fill, Enabled = false };
+        _txtDiscountReason = new KryptonTextBox { Dock = DockStyle.Fill, Enabled = false, Visible = false };
         AppTheme.StyleTextBox(_txtDiscountReason, 10.5f);
         _txtDiscountReason.CueHint.CueHintText = "اكتب سبب الخصم…";
         _txtDiscountReason.RightToLeft = RightToLeft.Yes;
         _lblNetTotal = ValueLabel(AppTheme.FontBold(13f), AppTheme.PrimaryDark);
+        _lblDiscountReasonCaption = CaptionLabel("سبب الخصم:");
+        _lblDiscountReasonCaption.Visible = false;
 
-        totalsGrid.Controls.Add(CaptionLabel("المجموع الفرعي:"), 0, 0);
-        totalsGrid.Controls.Add(_lblSubtotal, 1, 0);
-        totalsGrid.Controls.Add(CaptionLabel("الخصم:"), 0, 1);
-        totalsGrid.Controls.Add(_numDiscount, 1, 1);
-        totalsGrid.Controls.Add(CaptionLabel("سبب الخصم:"), 0, 2);
-        totalsGrid.Controls.Add(_txtDiscountReason, 1, 2);
-        totalsGrid.Controls.Add(CaptionLabel("الإجمالي الصافي:", bold: true), 0, 3);
-        totalsGrid.Controls.Add(_lblNetTotal, 1, 3);
+        _totalsGrid.Controls.Add(CaptionLabel("المجموع الفرعي:"), 0, _totalsRowCaption);
+        _totalsGrid.Controls.Add(_lblSubtotal, 1, _totalsRowCaption);
+        _totalsGrid.Controls.Add(CaptionLabel("الخصم:"), 0, _totalsRowDiscount);
+        _totalsGrid.Controls.Add(_numDiscount, 1, _totalsRowDiscount);
+        _totalsGrid.Controls.Add(_lblDiscountReasonCaption, 0, _totalsRowReason);
+        _totalsGrid.Controls.Add(_txtDiscountReason, 1, _totalsRowReason);
+        _totalsGrid.Controls.Add(CaptionLabel("الإجمالي الصافي:", bold: true), 0, _totalsRowNet);
+        _totalsGrid.Controls.Add(_lblNetTotal, 1, _totalsRowNet);
 
         _btnCheckout = new KryptonButton
         {
@@ -289,12 +372,13 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         };
         AppTheme.StyleSuccessButton(_btnCheckout, 11f);
         _btnCheckout.Height = AppTheme.InputHeight(11f) + 8;
+        FitActionButton(_btnCheckout, _btnCheckout.Height, 180);
         MuteWhenDisabled(_btnCheckout);
         _btnCheckout.Click += (_, _) => ProcessCheckout();
 
         checkoutBox.Controls.Add(_btnCheckout);
-        checkoutBox.Controls.Add(totalsGrid);
-        checkoutBox.Height = totalsGrid.Height + _btnCheckout.Height + checkoutBox.Padding.Vertical + 12;
+        checkoutBox.Controls.Add(_totalsGrid);
+        checkoutBox.Height = _totalsGrid.Height + _btnCheckout.Height + checkoutBox.Padding.Vertical + 12;
 
         cartCard.Controls.Add(cartBody);
         cartCard.Controls.Add(checkoutBox);
@@ -348,6 +432,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
     public void RefreshData()
     {
         _catalogCache = _services.Medicines.Search(activeOnly: true);
+        _unitsCache.Clear();
         FilterCatalogGrid();
         UpdateTotalsDisplay();
         FocusBarcodeInput();
@@ -398,12 +483,13 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             return;
         }
 
+        // Exact barcode → instant add as حبة ×1, clear search, refocus.
         var med = _services.Medicines.FindByBarcode(text);
         if (med is not null)
         {
-            if (AddMedicineToCart(med))
+            if (AddMedicineToCart(med, PackagingUnitNames.Base, 1))
             {
-                SetFeedback($"تمت إضافة: {med.ArabicName} ({Money.Format(med.SalePriceMinor, _services.CurrentSettings.CurrencySymbol)})", AppTheme.Success);
+                SetFeedback($"تمت إضافة: {med.ArabicName} — حبة ×1", AppTheme.Success);
                 _txtQuick.Clear();
             }
 
@@ -411,111 +497,166 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             return;
         }
 
-        if (SelectedCatalogMedicine() is Medicine picked && picked.TotalQuantity > 0 && AddMedicineToCart(picked))
+        // Enter with a highlighted search row also adds immediately.
+        if (_gridCatalog.CurrentRow?.Index is int idx and >= 0)
         {
-            SetFeedback($"تمت إضافة: {picked.ArabicName}", AppTheme.Success);
-            FocusBarcodeInput();
+            AddCatalogRowToCart(idx);
             return;
         }
 
-        SetFeedback($"لا يوجد باركود مطابق لـ {text}. اختر صنفاً من النتائج.", AppTheme.Danger);
+        if (_gridCatalog.Rows.Count == 1)
+        {
+            AddCatalogRowToCart(0);
+            return;
+        }
+
+        SetFeedback($"لا يوجد باركود مطابق لـ {text}. اضغط على صنف من النتائج.", AppTheme.Danger);
         System.Media.SystemSounds.Beep.Play();
         FocusBarcodeInput();
     }
 
-    private void AddSelectedCatalogMedicine()
+    private void AddCatalogRowToCart(int rowIndex)
     {
-        var med = SelectedCatalogMedicine();
-        if (med is null || med.TotalQuantity <= 0)
+        if (rowIndex < 0 || rowIndex >= _gridCatalog.Rows.Count)
+            return;
+        var id = _gridCatalog.Rows[rowIndex].Cells["Id"].Value?.ToString();
+        var med = _catalogCache.FirstOrDefault(m => m.Id == id);
+        if (med is null)
             return;
 
-        if (AddMedicineToCart(med))
-            SetFeedback($"تمت إضافة: {med.ArabicName}", AppTheme.Success);
-
-        FocusBarcodeInput();
+        if (AddMedicineToCart(med, PackagingUnitNames.Base, 1))
+        {
+            SetFeedback($"تمت إضافة: {med.ArabicName} — حبة ×1 (غيّر العبوة من السلة إن لزم)", AppTheme.Success);
+            // Keep search text for multi-add; clear only after barcode path.
+            FocusBarcodeInput();
+        }
     }
 
-    private Medicine? SelectedCatalogMedicine()
-    {
-        if (_gridCatalog.SelectedRows.Count == 0)
-            return null;
-        var id = _gridCatalog.SelectedRows[0].Cells["Id"].Value?.ToString();
-        return _catalogCache.FirstOrDefault(m => m.Id == id);
-    }
-
-    private bool AddMedicineToCart(Medicine med)
+    private bool AddMedicineToCart(Medicine med, string unitNameAr, int factor)
     {
         if (med.TotalQuantity <= 0)
         {
-            KryptonMessageBox.Show(this, $"لا توجد كمية قابلة للبيع من '{med.ArabicName}'. الكمية المتاحة غير منتهية الصلاحية: 0.",
-                "غير قابل للبيع", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+            AppTheme.ShowRtlMessage(this, $"لا توجد كمية قابلة للبيع من «{med.ArabicName}». الكمية المتاحة غير منتهية الصلاحية: 0.",
+                "غير قابل للبيع", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
 
-        var existing = _cart.FirstOrDefault(c => c.MedicineId == med.Id);
+        unitNameAr = string.IsNullOrWhiteSpace(unitNameAr) ? PackagingUnitNames.Base : unitNameAr.Trim();
+        factor = Math.Max(1, factor);
+
+        var existing = _cart.FirstOrDefault(c =>
+            c.MedicineId == med.Id &&
+            c.PackagingFactor == factor &&
+            string.Equals(c.PackagingUnitNameAr, unitNameAr, StringComparison.Ordinal));
         if (existing is not null)
         {
-            if (existing.Quantity + 1 > med.TotalQuantity)
+            var nextBase = (existing.PackagingQty + 1) * existing.PackagingFactor;
+            if (nextBase > med.TotalQuantity)
             {
-                KryptonMessageBox.Show(this, $"الكمية المطلوبة أكبر من المخزون القابل للبيع من '{med.ArabicName}'. المتاح (غير منتهي الصلاحية): {med.TotalQuantity}.",
-                    "كمية غير كافية", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+                AppTheme.ShowRtlMessage(this, $"الكمية المطلوبة أكبر من المخزون القابل للبيع من «{med.ArabicName}». المتاح غير منتهي الصلاحية: {med.TotalQuantity} حبة.",
+                    "كمية غير كافية", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
-            existing.Quantity++;
-            existing.AvailableStock = med.TotalQuantity;
-        }
-        else
-        {
-            _cart.Add(new CartLine
-            {
-                MedicineId = med.Id,
-                ArabicName = med.ArabicName,
-                Barcode = med.Barcode,
-                UnitPriceMinor = med.SalePriceMinor,
-                Quantity = 1,
-                AvailableStock = med.TotalQuantity
-            });
+
+            existing.PackagingQty++;
+            existing.AvailableStockBase = med.TotalQuantity;
+            RenderCart(existing.LineId);
+            return true;
         }
 
-        RenderCart(med.Id);
+        if (factor > med.TotalQuantity)
+        {
+            AppTheme.ShowRtlMessage(this, $"لا يكفي المخزون لوحدة «{unitNameAr}» (تحتاج {factor} حبة). المتاح: {med.TotalQuantity} حبة.",
+                "كمية غير كافية", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        var line = new CartLine
+        {
+            MedicineId = med.Id,
+            ArabicName = med.ArabicName,
+            Barcode = med.Barcode,
+            BaseUnitPriceMinor = med.SalePriceMinor,
+            PackagingQty = 1,
+            PackagingUnitNameAr = unitNameAr,
+            PackagingFactor = factor,
+            AvailableStockBase = med.TotalQuantity
+        };
+        _cart.Add(line);
+        RenderCart(line.LineId);
         return true;
+    }
+
+    private IReadOnlyList<MedicineUnit> UnitsFor(string medicineId)
+    {
+        if (_unitsCache.TryGetValue(medicineId, out var cached))
+            return cached;
+
+        var list = _services.MedicineUnits.ListForMedicine(medicineId).ToList();
+        if (list.Count == 0)
+        {
+            _services.MedicineUnits.EnsureBaseUnit(medicineId);
+            list = _services.MedicineUnits.ListForMedicine(medicineId).ToList();
+        }
+
+        if (list.Count == 0)
+        {
+            list =
+            [
+                new MedicineUnit
+                {
+                    MedicineId = medicineId,
+                    UnitNameAr = PackagingUnitNames.Base,
+                    FactorToBase = 1
+                }
+            ];
+        }
+
+        _unitsCache[medicineId] = list;
+        return list;
     }
 
     private void AdjustSelectedCartQty(int delta)
     {
-        if (_gridCart.SelectedRows.Count == 0) return;
-        var medId = _gridCart.SelectedRows[0].Cells["MedicineId"].Value?.ToString();
-        var line = _cart.FirstOrDefault(c => c.MedicineId == medId);
+        var line = SelectedCartLine();
         if (line is null) return;
 
-        var newQty = line.Quantity + delta;
+        var newQty = line.PackagingQty + delta;
         if (newQty <= 0)
         {
-            KryptonMessageBox.Show(this,
-                "لا يمكن تقليل الكمية عن 1. استخدم «حذف الصنف» لإزالة السطر من السلة.",
+            AppTheme.ShowRtlMessage(this,
+                "لا يمكن تقليل الكمية عن 1. استخدم «حذف» لإزالة السطر من السلة.",
                 "الكمية",
-                KryptonMessageBoxButtons.OK,
-                KryptonMessageBoxIcon.Information);
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
             return;
         }
 
-        if (newQty > line.AvailableStock)
+        var nextBase = newQty * line.PackagingFactor;
+        if (nextBase > line.AvailableStockBase)
         {
-            KryptonMessageBox.Show(this, $"الكمية المطلوبة أكبر من المخزون القابل للبيع. المتاح (غير منتهي الصلاحية): {line.AvailableStock}.",
-                "كمية غير كافية", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+            AppTheme.ShowRtlMessage(this, $"الكمية المطلوبة أكبر من المخزون القابل للبيع. المتاح غير منتهي الصلاحية: {line.AvailableStockBase} حبة.",
+                "كمية غير كافية", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
-        line.Quantity = newQty;
-        RenderCart(line.MedicineId);
+        line.PackagingQty = newQty;
+        RenderCart(line.LineId);
     }
 
     private void RemoveSelectedCartLine()
     {
-        if (_gridCart.SelectedRows.Count == 0) return;
-        var medId = _gridCart.SelectedRows[0].Cells["MedicineId"].Value?.ToString();
-        _cart.RemoveAll(c => c.MedicineId == medId);
+        var line = SelectedCartLine();
+        if (line is null) return;
+        _cart.RemoveAll(c => c.LineId == line.LineId);
         RenderCart();
+    }
+
+    private CartLine? SelectedCartLine()
+    {
+        if (_gridCart.SelectedRows.Count == 0) return null;
+        var id = _gridCart.SelectedRows[0].Cells["LineId"].Value?.ToString();
+        return _cart.FirstOrDefault(c => c.LineId == id);
     }
 
     private void ClearCart()
@@ -523,11 +664,11 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         if (_cart.Count == 0)
             return;
 
-        var answer = KryptonMessageBox.Show(this,
+        var answer = AppTheme.ShowRtlMessage(this,
             "هل تريد إفراغ السلة؟ ستُزال كل الأصناف من عملية البيع الحالية.",
             "إفراغ السلة",
-            KryptonMessageBoxButtons.YesNo,
-            KryptonMessageBoxIcon.Warning);
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning);
         if (answer != DialogResult.Yes)
             return;
 
@@ -544,29 +685,51 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         FocusBarcodeInput();
     }
 
-    private void RenderCart(string? selectMedicineId = null)
+    private void RenderCart(string? selectLineId = null)
     {
         var cur = _services.CurrentSettings.CurrencySymbol;
-        _gridCart.Rows.Clear();
-        foreach (var line in _cart)
+        _suppressCartEvents = true;
+        try
         {
-            _gridCart.Rows.Add(
-                line.MedicineId,
-                line.ArabicName,
-                Money.Format(line.UnitPriceMinor, cur),
-                line.Quantity,
-                Money.Format(line.LineTotalMinor, cur));
+            _gridCart.Rows.Clear();
+            foreach (var line in _cart)
+            {
+                var units = UnitsFor(line.MedicineId);
+                var idx = _gridCart.Rows.Add();
+                var row = _gridCart.Rows[idx];
+                row.Cells["LineId"].Value = line.LineId;
+                row.Cells["Name"].Value = line.ArabicName;
+
+                if (row.Cells["Unit"] is DataGridViewComboBoxCell combo)
+                {
+                    combo.Items.Clear();
+                    foreach (var u in units)
+                        combo.Items.Add(u.UnitNameAr);
+                    if (!combo.Items.Contains(line.PackagingUnitNameAr))
+                        combo.Items.Add(line.PackagingUnitNameAr);
+                    combo.Value = line.PackagingUnitNameAr;
+                }
+
+                row.Cells["Qty"].Value = line.PackagingQty;
+                row.Cells["BaseEq"].Value = line.BaseQty;
+                row.Cells["UnitPrice"].Value = Money.Format(line.PricePerChosenUnitMinor, cur);
+                row.Cells["Total"].Value = Money.Format(line.LineTotalMinor, cur);
+            }
+        }
+        finally
+        {
+            _suppressCartEvents = false;
         }
 
         _lblCartCount.Text = _cart.Count == 0
-            ? "0 أصناف"
-            : $"{_cart.Count} أصناف · {_cart.Sum(c => c.Quantity)} وحدة";
+            ? "\u200F0 أصناف"
+            : $"\u200F{_cart.Count} أصناف · {_cart.Sum(c => c.BaseQty)} حبة";
 
-        if (!string.IsNullOrEmpty(selectMedicineId))
+        if (!string.IsNullOrEmpty(selectLineId))
         {
             foreach (DataGridViewRow row in _gridCart.Rows)
             {
-                if (row.Cells["MedicineId"].Value?.ToString() == selectMedicineId)
+                if (row.Cells["LineId"].Value?.ToString() == selectLineId)
                 {
                     row.Selected = true;
                     break;
@@ -575,7 +738,132 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         }
 
         ShowCartEmpty(_cart.Count == 0);
+        SyncToolbarUnitFromSelection();
         UpdateTotalsDisplay();
+    }
+
+    private void GridCart_CellValueChanged(object? sender, DataGridViewCellEventArgs e)
+    {
+        if (_suppressCartEvents || e.RowIndex < 0)
+            return;
+        if (_gridCart.Columns[e.ColumnIndex].Name != "Unit")
+            return;
+
+        var row = _gridCart.Rows[e.RowIndex];
+        var lineId = row.Cells["LineId"].Value?.ToString();
+        var line = _cart.FirstOrDefault(c => c.LineId == lineId);
+        if (line is null)
+            return;
+
+        var unitName = Convert.ToString(row.Cells["Unit"].Value)?.Trim();
+        if (string.IsNullOrWhiteSpace(unitName))
+            return;
+
+        ApplyUnitToLine(line, unitName);
+    }
+
+    private void SyncToolbarUnitFromSelection()
+    {
+        var line = SelectedCartLine();
+        _suppressLineUnitEvents = true;
+        try
+        {
+            _cmbLineUnit.Items.Clear();
+            if (line is null)
+            {
+                _cmbLineUnit.Enabled = false;
+                return;
+            }
+
+            foreach (var u in UnitsFor(line.MedicineId))
+                _cmbLineUnit.Items.Add(u.UnitNameAr);
+            if (_cmbLineUnit.Items.Count == 0)
+                _cmbLineUnit.Items.Add(PackagingUnitNames.Base);
+
+            var idx = -1;
+            for (var i = 0; i < _cmbLineUnit.Items.Count; i++)
+            {
+                if (string.Equals(_cmbLineUnit.Items[i]?.ToString(), line.PackagingUnitNameAr, StringComparison.Ordinal))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+
+            _cmbLineUnit.SelectedIndex = idx >= 0 ? idx : 0;
+            _cmbLineUnit.Enabled = _cmbLineUnit.Items.Count > 0;
+        }
+        finally
+        {
+            _suppressLineUnitEvents = false;
+        }
+    }
+
+    private void ApplyUnitFromToolbar()
+    {
+        if (_suppressLineUnitEvents)
+            return;
+        var line = SelectedCartLine();
+        if (line is null)
+            return;
+        var unitName = _cmbLineUnit.SelectedItem?.ToString();
+        if (string.IsNullOrWhiteSpace(unitName))
+            return;
+        if (string.Equals(unitName, line.PackagingUnitNameAr, StringComparison.Ordinal))
+            return;
+        ApplyUnitToLine(line, unitName);
+    }
+
+    private void ApplyUnitToLine(CartLine line, string unitName)
+    {
+        var unit = UnitsFor(line.MedicineId)
+            .FirstOrDefault(u => string.Equals(u.UnitNameAr, unitName, StringComparison.Ordinal));
+        var factor = Math.Max(1, unit?.FactorToBase ?? 1);
+        var name = unit?.UnitNameAr ?? unitName.Trim();
+
+        if (string.Equals(line.PackagingUnitNameAr, name, StringComparison.Ordinal) && line.PackagingFactor == factor)
+            return;
+
+        var nextBase = line.PackagingQty * factor;
+        if (nextBase > line.AvailableStockBase)
+        {
+            AppTheme.ShowRtlMessage(this,
+                $"لا يكفي المخزون لتحويل السطر إلى «{name}». المتاح: {line.AvailableStockBase} حبة.",
+                "كمية غير كافية",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            RenderCart(line.LineId);
+            SyncToolbarUnitFromSelection();
+            return;
+        }
+
+        var other = _cart.FirstOrDefault(c =>
+            c.LineId != line.LineId &&
+            c.MedicineId == line.MedicineId &&
+            c.PackagingFactor == factor &&
+            string.Equals(c.PackagingUnitNameAr, name, StringComparison.Ordinal));
+        if (other is not null)
+        {
+            var mergedBase = (other.PackagingQty + line.PackagingQty) * factor;
+            if (mergedBase > line.AvailableStockBase)
+            {
+                AppTheme.ShowRtlMessage(this, "دمج الأسطر يتجاوز المخزون المتاح.", "كمية غير كافية",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                RenderCart(line.LineId);
+                SyncToolbarUnitFromSelection();
+                return;
+            }
+
+            other.PackagingQty += line.PackagingQty;
+            _cart.RemoveAll(c => c.LineId == line.LineId);
+            RenderCart(other.LineId);
+            SyncToolbarUnitFromSelection();
+            return;
+        }
+
+        line.PackagingUnitNameAr = name;
+        line.PackagingFactor = factor;
+        RenderCart(line.LineId);
+        SyncToolbarUnitFromSelection();
     }
 
     private void UpdateTotalsDisplay()
@@ -583,7 +871,6 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         var cur = _services.CurrentSettings.CurrencySymbol;
         var subtotal = _cart.Sum(c => c.LineTotalMinor);
         var requested = Money.FromDecimal(_numDiscount.Value);
-        // Keep the spinner value; only clamp the payable total so "سبب الخصم" can stay enabled while editing.
         if (requested > subtotal)
             SetFeedback("الخصم لا يمكن أن يتجاوز المجموع الفرعي.", AppTheme.Warning);
 
@@ -594,31 +881,45 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _lblNetTotal.Text = Money.Format(net, cur);
         SyncDiscountReasonField(requested);
         UpdateActionState();
+        LayoutCheckoutBox();
     }
 
     private void SyncDiscountReasonField(long discountMinor)
     {
         var needsReason = discountMinor > 0;
+        _lblDiscountReasonCaption.Visible = needsReason;
+        _txtDiscountReason.Visible = needsReason;
         if (!needsReason)
         {
             if (!string.IsNullOrEmpty(_txtDiscountReason.Text))
                 _txtDiscountReason.Clear();
             _txtDiscountReason.ReadOnly = true;
             _txtDiscountReason.Enabled = false;
+            _totalsGrid.RowStyles[_totalsRowReason].Height = 0;
             return;
         }
 
         _txtDiscountReason.Enabled = true;
         _txtDiscountReason.ReadOnly = false;
+        var amountLine = AppTheme.InputHeight();
+        _totalsGrid.RowStyles[_totalsRowReason].Height = amountLine;
+    }
+
+    private void LayoutCheckoutBox()
+    {
+        if (_btnCheckout.Parent is not Panel checkoutBox)
+            return;
+        var h = 0;
+        for (var i = 0; i < _totalsGrid.RowStyles.Count; i++)
+            h += (int)_totalsGrid.RowStyles[i].Height;
+        _totalsGrid.Height = h + 8;
+        checkoutBox.Height = _totalsGrid.Height + _btnCheckout.Height + checkoutBox.Padding.Vertical + 12;
     }
 
     private void UpdateActionState()
     {
-        var catalog = SelectedCatalogMedicine();
-        _btnAddCatalog.Enabled = catalog is not null && catalog.TotalQuantity > 0;
-
         var hasCart = _cart.Count > 0;
-        var cartSelected = hasCart && _gridCart.SelectedRows.Count > 0;
+        var cartSelected = hasCart && SelectedCartLine() is not null;
         _btnPlus.Enabled = cartSelected;
         _btnMinus.Enabled = cartSelected;
         _btnRemove.Enabled = cartSelected;
@@ -642,10 +943,10 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         if (discount > subtotal)
         {
             SetFeedback("الخصم لا يمكن أن يتجاوز المجموع الفرعي.", AppTheme.Warning);
-            KryptonMessageBox.Show(this,
+            AppTheme.ShowRtlMessage(this,
                 "الخصم لا يمكن أن يتجاوز المجموع الفرعي. عدّل قيمة الخصم ثم أعد المحاولة.",
                 "خصم غير صالح",
-                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -653,8 +954,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         if (discount > 0 && string.IsNullOrWhiteSpace(discountReason))
         {
             SetFeedback("أدخل سبب الخصم", AppTheme.Warning);
-            KryptonMessageBox.Show(this, "أدخل سبب الخصم", "سبب الخصم",
-                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
+            AppTheme.ShowRtlMessage(this, "أدخل سبب الخصم", "سبب الخصم",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
             _txtDiscountReason.Focus();
             return;
         }
@@ -682,11 +983,17 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 Items = _cart.Select(c => new SaleCheckoutItemRequest
                 {
                     MedicineId = c.MedicineId,
-                    Quantity = c.Quantity,
-                    UnitPriceMinor = c.UnitPriceMinor
+                    Quantity = c.PackagingQty,
+                    UnitPriceMinor = c.PricePerChosenUnitMinor,
+                    PackagingUnitNameAr = c.PackagingUnitNameAr,
+                    PackagingFactor = c.PackagingFactor
                 }).ToList()
             });
 
+            _services.UserActivity.Log(
+                _services.CurrentUser!.Id,
+                UserActivityActions.SaleCompleted,
+                $"فاتورة {sale.InvoiceNumber} — صافي {Money.Format(sale.NetTotalMinor, _services.CurrentSettings.CurrencySymbol)}");
             _services.SyncCoordinator.NotifyLocalChange();
 
             if (dlg.ShouldPrintReceipt)
@@ -701,8 +1008,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         catch (Exception ex)
         {
             SetFeedback(ex.Message, AppTheme.Danger);
-            KryptonMessageBox.Show(this, ex.Message, "تعذر إتمام البيع",
-                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Error);
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر إتمام البيع",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -720,7 +1027,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
     private void SetFeedback(string text, Color color)
     {
-        _lblScanFeedback.Text = text;
+        _lblScanFeedback.Text = text.StartsWith('\u200F') ? text : "\u200F" + text;
         _lblScanFeedback.ForeColor = color;
         _lblScanFeedback.AutoEllipsis = false;
         _tips.SetToolTip(_lblScanFeedback, text);
@@ -732,14 +1039,14 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         var header = new Panel
         {
             Dock = DockStyle.Top,
-            Height = titleFont.Height + 16,
+            Height = titleFont.Height + 20,
             BackColor = Color.FromArgb(240, 253, 250),
             Padding = new Padding(10, 6, 10, 6),
             RightToLeft = RightToLeft.No
         };
         var lblTitle = new Label
         {
-            Text = title,
+            Text = title.StartsWith('\u200F') ? title : "\u200F" + title,
             Font = titleFont,
             ForeColor = AppTheme.PrimaryDark,
             Dock = DockStyle.Right,
@@ -747,7 +1054,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             AutoEllipsis = false,
             RightToLeft = RightToLeft.No,
             TextAlign = ContentAlignment.MiddleRight,
-            Padding = new Padding(4, 0, 0, 0)
+            Padding = new Padding(4, 2, 0, 2)
         };
         if (trailing is not null)
         {
@@ -763,7 +1070,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
     private static Label EmptyHint(string text) => new()
     {
-        Text = text,
+        Text = text.StartsWith('\u200F') ? text : "\u200F" + text,
         Dock = DockStyle.Fill,
         TextAlign = ContentAlignment.MiddleCenter,
         Font = AppTheme.FontRegular(12f),
@@ -787,7 +1094,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
     private static Label CaptionLabel(string text, bool bold = false) => new()
     {
-        Text = text,
+        Text = text.StartsWith('\u200F') ? text : "\u200F" + text,
         Font = bold ? AppTheme.FontBold(12f) : AppTheme.FontRegular(10.5f),
         ForeColor = bold ? AppTheme.TextPrimary : AppTheme.TextMuted,
         Dock = DockStyle.Fill,
@@ -795,6 +1102,62 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         AutoEllipsis = false,
         TextAlign = ContentAlignment.MiddleRight
     };
+
+    private static void ApplyGridRtlAlignment(KryptonDataGridView grid)
+    {
+        grid.RightToLeft = RightToLeft.Yes;
+        grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.RowsDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.AlternatingRowsDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        grid.StateCommon.DataCell.Content.TextH = PaletteRelativeAlign.Near;
+        grid.StateCommon.HeaderColumn.Content.TextH = PaletteRelativeAlign.Near;
+        grid.CellFormatting += (_, e) =>
+        {
+            if (e.RowIndex >= 0)
+                e.CellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        };
+    }
+
+    private static void FitActionButton(KryptonButton btn, int height, int minWidth = 120)
+    {
+        void Apply()
+        {
+            var font = btn.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10.5f);
+            var textW = TextRenderer.MeasureText(
+                btn.Text,
+                font,
+                new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            var pad = new Padding(14, 4, 14, 4);
+            var width = Math.Max(minWidth, textW + pad.Horizontal + 20);
+            btn.MinimumSize = new Size(width, height);
+            if (btn.Dock == DockStyle.None)
+                btn.Size = new Size(width, height);
+            else
+                btn.Height = height;
+
+            foreach (var content in new[]
+                     {
+                         btn.StateCommon.Content,
+                         btn.StateNormal.Content,
+                         btn.StateTracking.Content,
+                         btn.StatePressed.Content,
+                         btn.StateDisabled.Content,
+                         btn.OverrideDefault.Content,
+                         btn.OverrideFocus.Content
+                     })
+            {
+                content.Padding = pad;
+                content.ShortText.Trim = PaletteTextTrim.Hide;
+                content.ShortText.TextH = PaletteRelativeAlign.Center;
+                content.ShortText.TextV = PaletteRelativeAlign.Center;
+            }
+        }
+
+        Apply();
+        btn.HandleCreated += (_, _) => Apply();
+    }
 
     private static void AlignDiscount(KryptonNumericUpDown input)
     {
@@ -810,8 +1173,6 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 return;
             pinning = true;
             var inner = input.NumericUpDown;
-            // The outer control stays RTL so the spinner stays on the left.
-            // The edit itself must be LTR, otherwise TextAlign.Right is mirrored onto that same edge.
             if (inner.RightToLeft != RightToLeft.No)
                 inner.RightToLeft = RightToLeft.No;
             if (inner.UpDownAlign != LeftRightAlignment.Left)

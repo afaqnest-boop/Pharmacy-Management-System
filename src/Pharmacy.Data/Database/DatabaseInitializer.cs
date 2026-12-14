@@ -72,6 +72,31 @@ public sealed class DatabaseInitializer
             ApplyMigration8(conn);
         }
 
+        if (GetCurrentVersion(conn) < 9)
+        {
+            ApplyMigration9(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 10)
+        {
+            ApplyMigration10(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 11)
+        {
+            ApplyMigration11(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 12)
+        {
+            ApplyMigration12(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 13)
+        {
+            ApplyMigration13(conn);
+        }
+
         SeedDefaultsIfNeeded(conn);
 
         if (!string.IsNullOrWhiteSpace(bundledCloudConfigPath) && File.Exists(bundledCloudConfigPath))
@@ -958,6 +983,340 @@ public sealed class DatabaseInitializer
         tx.Commit();
     }
 
+    private static void ApplyMigration9(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+
+        if (!TableExists(conn, tx, "UserActivityLogs"))
+        {
+            using var create = conn.CreateCommand();
+            create.Transaction = tx;
+            create.CommandText = """
+                CREATE TABLE UserActivityLogs (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    UserId TEXT NOT NULL,
+                    Action TEXT NOT NULL,
+                    Details TEXT NULL,
+                    Result TEXT NOT NULL DEFAULT 'نجاح',
+                    OccurredAtUtc TEXT NOT NULL,
+                    FOREIGN KEY (UserId) REFERENCES Users(Id)
+                );
+                """;
+            create.ExecuteNonQuery();
+        }
+
+        using (var idx = conn.CreateCommand())
+        {
+            idx.Transaction = tx;
+            idx.CommandText = """
+                CREATE INDEX IF NOT EXISTS IX_UserActivityLogs_UserId_Occurred
+                ON UserActivityLogs(UserId, OccurredAtUtc DESC);
+                """;
+            idx.ExecuteNonQuery();
+        }
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (9, 'UserActivityLogs', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    private static void ApplyMigration10(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+
+        if (TableExists(conn, tx, "Users"))
+        {
+            if (!ColumnExists(conn, tx, "Users", "JobDescription"))
+            {
+                using var alter = conn.CreateCommand();
+                alter.Transaction = tx;
+                alter.CommandText = "ALTER TABLE Users ADD COLUMN JobDescription TEXT NULL;";
+                alter.ExecuteNonQuery();
+            }
+
+            if (!ColumnExists(conn, tx, "Users", "AllowedTabs"))
+            {
+                using var alter = conn.CreateCommand();
+                alter.Transaction = tx;
+                alter.CommandText = "ALTER TABLE Users ADD COLUMN AllowedTabs TEXT NULL;";
+                alter.ExecuteNonQuery();
+            }
+
+            // Preserve existing role visibility: admin → all tabs, cashier → previous cashier set.
+            using (var backfill = conn.CreateCommand())
+            {
+                backfill.Transaction = tx;
+                backfill.CommandText = """
+                    UPDATE Users
+                    SET AllowedTabs = @AdminTabs
+                    WHERE Role = @Admin AND (AllowedTabs IS NULL OR TRIM(AllowedTabs) = '');
+                    """;
+                backfill.Parameters.AddWithValue("@AdminTabs", AppNavKeys.DefaultsCsvForRole(UserRoles.Admin));
+                backfill.Parameters.AddWithValue("@Admin", UserRoles.Admin);
+                backfill.ExecuteNonQuery();
+            }
+
+            using (var backfill = conn.CreateCommand())
+            {
+                backfill.Transaction = tx;
+                backfill.CommandText = """
+                    UPDATE Users
+                    SET AllowedTabs = @CashierTabs
+                    WHERE Role <> @Admin AND (AllowedTabs IS NULL OR TRIM(AllowedTabs) = '');
+                    """;
+                backfill.Parameters.AddWithValue("@CashierTabs", AppNavKeys.DefaultsCsvForRole(UserRoles.Cashier));
+                backfill.Parameters.AddWithValue("@Admin", UserRoles.Admin);
+                backfill.ExecuteNonQuery();
+            }
+        }
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (10, 'UserJobAndTabPermissions', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Persist the standalone Users nav key for accounts that already had Settings access.
+    /// </summary>
+    private static void ApplyMigration11(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        if (ColumnExists(conn, tx, "Users", "AllowedTabs"))
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                SELECT Id, AllowedTabs, Role FROM Users
+                WHERE AllowedTabs IS NOT NULL AND TRIM(AllowedTabs) <> '';
+                """;
+            using var reader = cmd.ExecuteReader();
+            var updates = new List<(string Id, string Tabs)>();
+            while (reader.Read())
+            {
+                var id = reader.GetString(0);
+                var tabs = reader.IsDBNull(1) ? null : reader.GetString(1);
+                var role = reader.IsDBNull(2) ? UserRoles.Cashier : reader.GetString(2);
+                var set = AppNavKeys.Parse(tabs);
+                if (set.Count == 0)
+                    continue;
+                var changed = false;
+                if (set.Contains(AppNavKeys.Settings) && !set.Contains(AppNavKeys.Users))
+                {
+                    set.Add(AppNavKeys.Users);
+                    changed = true;
+                }
+
+                if (role == UserRoles.Admin && !set.Contains(AppNavKeys.Users))
+                {
+                    set.Add(AppNavKeys.Users);
+                    changed = true;
+                }
+
+                if (changed)
+                    updates.Add((id, AppNavKeys.Serialize(AppNavKeys.All.Select(x => x.Key).Where(set.Contains))));
+            }
+
+            reader.Close();
+            foreach (var (id, tabs) in updates)
+            {
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = "UPDATE Users SET AllowedTabs = @Tabs WHERE Id = @Id;";
+                upd.Parameters.AddWithValue("@Tabs", tabs);
+                upd.Parameters.AddWithValue("@Id", id);
+                upd.ExecuteNonQuery();
+            }
+        }
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (11, 'StandaloneUsersNavKey', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Inventory count (جرد) sessions + lines; grant inventory-count tab to admins and
+    /// users who already have inventory access.
+    /// </summary>
+    private static void ApplyMigration12(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS InventoryCountSessions (
+                    Id TEXT PRIMARY KEY,
+                    Name TEXT NOT NULL,
+                    Notes TEXT NULL,
+                    Status TEXT NOT NULL,
+                    CountDateUtc TEXT NOT NULL,
+                    CreatedByUserId TEXT NOT NULL,
+                    CompletedAtUtc TEXT NULL,
+                    CompletedByUserId TEXT NULL,
+                    CancelledAtUtc TEXT NULL,
+                    CreatedAtUtc TEXT NOT NULL,
+                    UpdatedAtUtc TEXT NOT NULL,
+                    FOREIGN KEY (CreatedByUserId) REFERENCES Users(Id)
+                );
+
+                CREATE TABLE IF NOT EXISTS InventoryCountLines (
+                    Id TEXT PRIMARY KEY,
+                    SessionId TEXT NOT NULL,
+                    MedicineId TEXT NOT NULL,
+                    BatchId TEXT NULL,
+                    BatchNumber TEXT NOT NULL,
+                    ExpiryDate TEXT NOT NULL,
+                    BookQty INTEGER NOT NULL,
+                    CountedQty INTEGER NULL,
+                    LineNotes TEXT NULL,
+                    UnitCostMinor INTEGER NOT NULL DEFAULT 0,
+                    MedicineArabicName TEXT NOT NULL DEFAULT '',
+                    MedicineBarcode TEXT NULL,
+                    FOREIGN KEY (SessionId) REFERENCES InventoryCountSessions(Id),
+                    FOREIGN KEY (MedicineId) REFERENCES Medicines(Id)
+                );
+
+                CREATE INDEX IF NOT EXISTS IX_InventoryCountSessions_Status
+                    ON InventoryCountSessions(Status, CountDateUtc DESC);
+                CREATE INDEX IF NOT EXISTS IX_InventoryCountLines_Session
+                    ON InventoryCountLines(SessionId);
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        if (ColumnExists(conn, tx, "Users", "AllowedTabs"))
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                SELECT Id, AllowedTabs, Role FROM Users
+                WHERE AllowedTabs IS NOT NULL AND TRIM(AllowedTabs) <> '';
+                """;
+            using var reader = cmd.ExecuteReader();
+            var updates = new List<(string Id, string Tabs)>();
+            while (reader.Read())
+            {
+                var id = reader.GetString(0);
+                var tabs = reader.IsDBNull(1) ? null : reader.GetString(1);
+                var role = reader.IsDBNull(2) ? UserRoles.Cashier : reader.GetString(2);
+                var set = AppNavKeys.Parse(tabs);
+                if (set.Count == 0)
+                    continue;
+                if (set.Contains(AppNavKeys.InventoryCount))
+                    continue;
+                if (role == UserRoles.Admin || set.Contains(AppNavKeys.Inventory))
+                {
+                    set.Add(AppNavKeys.InventoryCount);
+                    updates.Add((id, AppNavKeys.Serialize(AppNavKeys.All.Select(x => x.Key).Where(set.Contains))));
+                }
+            }
+
+            reader.Close();
+            foreach (var (id, tabs) in updates)
+            {
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = "UPDATE Users SET AllowedTabs = @Tabs WHERE Id = @Id;";
+                upd.Parameters.AddWithValue("@Tabs", tabs);
+                upd.Parameters.AddWithValue("@Id", id);
+                upd.ExecuteNonQuery();
+            }
+        }
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (12, 'InventoryCountSessions', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Packaging units (العبوة): MedicineUnits table; optional packaging labels on sale/purchase lines.
+    /// Stock quantities remain base units (حبة). FactorToBase always converts directly to حبة (no nested packs).
+    /// </summary>
+    private static void ApplyMigration13(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                CREATE TABLE IF NOT EXISTS MedicineUnits (
+                    Id TEXT PRIMARY KEY,
+                    MedicineId TEXT NOT NULL,
+                    UnitNameAr TEXT NOT NULL,
+                    FactorToBase INTEGER NOT NULL CHECK (FactorToBase >= 1),
+                    SortOrder INTEGER NOT NULL DEFAULT 0,
+                    IsActive INTEGER NOT NULL DEFAULT 1,
+                    FOREIGN KEY (MedicineId) REFERENCES Medicines(Id),
+                    UNIQUE (MedicineId, UnitNameAr)
+                );
+
+                CREATE INDEX IF NOT EXISTS IX_MedicineUnits_Medicine
+                    ON MedicineUnits(MedicineId, IsActive, SortOrder);
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        // Seed base unit حبة=1 for every existing medicine (idempotent via UNIQUE).
+        var medicineIds = new List<string>();
+        using (var list = conn.CreateCommand())
+        {
+            list.Transaction = tx;
+            list.CommandText = "SELECT Id FROM Medicines WHERE DeletedAtUtc IS NULL;";
+            using var reader = list.ExecuteReader();
+            while (reader.Read())
+                medicineIds.Add(reader.GetString(0));
+        }
+
+        foreach (var medicineId in medicineIds)
+        {
+            using var seed = conn.CreateCommand();
+            seed.Transaction = tx;
+            seed.CommandText = """
+                INSERT OR IGNORE INTO MedicineUnits (Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive)
+                VALUES (@Id, @MedicineId, 'حبة', 1, 0, 1);
+                """;
+            seed.Parameters.AddWithValue("@Id", Guid.NewGuid().ToString("D"));
+            seed.Parameters.AddWithValue("@MedicineId", medicineId);
+            seed.ExecuteNonQuery();
+        }
+
+        void AddCol(string table, string column, string ddl)
+        {
+            if (ColumnExists(conn, tx, table, column))
+                return;
+            using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {ddl};";
+            alter.ExecuteNonQuery();
+        }
+
+        AddCol("SaleItems", "PackagingUnitNameAr", "PackagingUnitNameAr TEXT NULL");
+        AddCol("SaleItems", "PackagingQty", "PackagingQty INTEGER NULL");
+        AddCol("SaleItems", "PackagingFactor", "PackagingFactor INTEGER NOT NULL DEFAULT 1");
+        AddCol("PurchaseItems", "PackagingUnitNameAr", "PackagingUnitNameAr TEXT NULL");
+        AddCol("PurchaseItems", "PackagingQty", "PackagingQty INTEGER NULL");
+        AddCol("PurchaseItems", "PackagingFactor", "PackagingFactor INTEGER NOT NULL DEFAULT 1");
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (13, 'PackagingUnits', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
     private static bool TableExists(SqliteConnection conn, SqliteTransaction tx, string table)
     {
         using var cmd = conn.CreateCommand();
@@ -1013,13 +1372,15 @@ public sealed class DatabaseInitializer
             {
                 using var ins = conn.CreateCommand();
                 ins.CommandText = """
-                    INSERT INTO Users (Id, Username, PasswordHash, FullName, Role, IsActive, RowVersion, UpdatedAtUtc)
-                    VALUES (@Id, 'admin', @Hash, @FullName, @Role, 1, 1, @Now);
+                    INSERT INTO Users (Id, Username, PasswordHash, FullName, Role, JobDescription, AllowedTabs, IsActive, RowVersion, UpdatedAtUtc)
+                    VALUES (@Id, 'admin', @Hash, @FullName, @Role, @Job, @Tabs, 1, 1, @Now);
                     """;
                 ins.Parameters.AddWithValue("@Id", Guid.NewGuid().ToString("D"));
                 ins.Parameters.AddWithValue("@Hash", PasswordHasher.HashPassword("1234"));
                 ins.Parameters.AddWithValue("@FullName", "مدير الصيدلية");
                 ins.Parameters.AddWithValue("@Role", UserRoles.Admin);
+                ins.Parameters.AddWithValue("@Job", "مدير النظام");
+                ins.Parameters.AddWithValue("@Tabs", AppNavKeys.DefaultsCsvForRole(UserRoles.Admin));
                 ins.Parameters.AddWithValue("@Now", now);
                 ins.ExecuteNonQuery();
             }

@@ -16,21 +16,24 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
     private readonly RecentSalesList _recent = new() { Dock = DockStyle.Fill };
     private readonly TableLayoutPanel _cards;
     private readonly TableLayoutPanel _lower;
+    private readonly TableLayoutPanel _root;
 
     public DashboardControl(AppServices services)
     {
         _services = services;
         Dock = DockStyle.Fill;
         BackColor = AppTheme.CanvasBg;
-        RightToLeft = RightToLeft.Yes;
-        Padding = new Padding(4, 0, 4, 0);
+        RightToLeft = RightToLeft.No;
+        Padding = new Padding(8, 4, 8, 8);
 
         _cards = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 4,
             RowCount = 1,
-            BackColor = AppTheme.CanvasBg
+            BackColor = AppTheme.CanvasBg,
+            // RTL columns: first KPI appears on the right.
+            RightToLeft = RightToLeft.Yes
         };
         for (var i = 0; i < 4; i++)
             _cards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
@@ -44,43 +47,57 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 1,
-            BackColor = AppTheme.CanvasBg
+            BackColor = AppTheme.CanvasBg,
+            RightToLeft = RightToLeft.Yes
         };
         _lower.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
         _lower.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
         _lower.Controls.Add(WrapCard("مبيعات آخر 7 أيام", _chart), 0, 0);
         _lower.Controls.Add(WrapCard("آخر عمليات البيع", _recent), 1, 0);
 
-        var root = new TableLayoutPanel
+        _root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
             RowCount = 2,
-            BackColor = AppTheme.CanvasBg
+            BackColor = AppTheme.CanvasBg,
+            RightToLeft = RightToLeft.No
         };
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 156));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        root.Controls.Add(_cards, 0, 0);
-        root.Controls.Add(_lower, 0, 1);
-        Controls.Add(root);
+        // Taller KPI strip so Arabic titles/values/hints are not clipped.
+        _root.RowStyles.Add(new RowStyle(SizeType.Absolute, 200));
+        _root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        _root.Controls.Add(_cards, 0, 0);
+        _root.Controls.Add(_lower, 0, 1);
+        Controls.Add(_root);
         Resize += (_, _) => Arrange();
     }
 
     private static Panel WrapCard(string title, Control body)
     {
-        var card = AppTheme.CreateCardPanel(new Padding(16, 12, 16, 12));
+        var card = AppTheme.CreateCardPanel(new Padding(18, 16, 18, 16));
         card.Dock = DockStyle.Fill;
         card.Margin = new Padding(8);
+        card.RightToLeft = RightToLeft.No;
+
+        using var headerFont = AppTheme.FontBold(12f);
+        var headerH = Math.Max(TextRenderer.MeasureText("أج", headerFont).Height + 16, 44);
         var header = new Label
         {
-            Text = title,
+            Text = title.StartsWith('\u200F') ? title : "\u200F" + title,
             Font = AppTheme.FontBold(12f),
             ForeColor = AppTheme.TextPrimary,
             Dock = DockStyle.Top,
-            Height = 32,
-            TextAlign = ContentAlignment.MiddleRight
+            Height = headerH,
+            AutoEllipsis = false,
+            UseCompatibleTextRendering = true,
+            TextAlign = ContentAlignment.TopRight,
+            RightToLeft = RightToLeft.No,
+            BackColor = Color.White,
+            Padding = new Padding(4, 6, 4, 6)
         };
+
         body.Dock = DockStyle.Fill;
+        body.RightToLeft = RightToLeft.Yes;
         card.Controls.Add(body);
         card.Controls.Add(header);
         return card;
@@ -104,7 +121,7 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
             _cards.Controls.Add(_cardInventory, 1, 0);
             _cards.Controls.Add(_cardLowStock, 0, 1);
             _cards.Controls.Add(_cardExpiry, 1, 1);
-            ((TableLayoutPanel)Controls[0]).RowStyles[0] = new RowStyle(SizeType.Absolute, 320);
+            _root.RowStyles[0] = new RowStyle(SizeType.Absolute, 420);
         }
         else if (!narrow && _cards.ColumnCount != 4)
         {
@@ -119,7 +136,7 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
             _cards.Controls.Add(_cardInventory, 1, 0);
             _cards.Controls.Add(_cardLowStock, 2, 0);
             _cards.Controls.Add(_cardExpiry, 3, 0);
-            ((TableLayoutPanel)Controls[0]).RowStyles[0] = new RowStyle(SizeType.Absolute, 156);
+            _root.RowStyles[0] = new RowStyle(SizeType.Absolute, 200);
         }
     }
 

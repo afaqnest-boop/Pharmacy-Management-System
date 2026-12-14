@@ -1,0 +1,243 @@
+using Microsoft.Data.Sqlite;
+using Pharmacy.Core.Common;
+using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
+using Pharmacy.Data.Database;
+
+namespace Pharmacy.Data.Repositories;
+
+public sealed class MedicineUnitRepository
+{
+    private readonly SqliteConnectionFactory _factory;
+    private readonly SqliteUnitOfWork _uow;
+
+    public MedicineUnitRepository(SqliteConnectionFactory factory, SqliteUnitOfWork uow)
+    {
+        _factory = factory;
+        _uow = uow;
+    }
+
+    public IReadOnlyList<MedicineUnit> ListForMedicine(string medicineId, bool activeOnly = true)
+    {
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = activeOnly
+            ? """
+                SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive
+                FROM MedicineUnits
+                WHERE MedicineId = @MedicineId AND IsActive = 1
+                ORDER BY SortOrder ASC, FactorToBase ASC, UnitNameAr ASC;
+                """
+            : """
+                SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive
+                FROM MedicineUnits
+                WHERE MedicineId = @MedicineId
+                ORDER BY SortOrder ASC, FactorToBase ASC, UnitNameAr ASC;
+                """;
+        cmd.Parameters.AddWithValue("@MedicineId", medicineId);
+        var list = new List<MedicineUnit>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+            list.Add(Map(r));
+        return list;
+    }
+
+    /// <summary>Ensures base unit حبة=1 exists. Idempotent.</summary>
+    public MedicineUnit EnsureBaseUnit(string medicineId)
+    {
+        return _uow.Execute((conn, tx) => EnsureBaseUnitInTx(conn, tx, medicineId));
+    }
+
+    internal static MedicineUnit EnsureBaseUnitInTx(SqliteConnection conn, SqliteTransaction tx, string medicineId)
+    {
+        using (var find = conn.CreateCommand())
+        {
+            find.Transaction = tx;
+            find.CommandText = """
+                SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive
+                FROM MedicineUnits
+                WHERE MedicineId = @MedicineId AND UnitNameAr = @Name
+                LIMIT 1;
+                """;
+            find.Parameters.AddWithValue("@MedicineId", medicineId);
+            find.Parameters.AddWithValue("@Name", PackagingUnitNames.Base);
+            using var r = find.ExecuteReader();
+            if (r.Read())
+                return Map(r);
+        }
+
+        var unit = new MedicineUnit
+        {
+            MedicineId = medicineId,
+            UnitNameAr = PackagingUnitNames.Base,
+            FactorToBase = PackagingUnitRules.BaseFactor,
+            SortOrder = 0,
+            IsActive = true
+        };
+        InsertInTx(conn, tx, unit);
+        return unit;
+    }
+
+    public MedicineUnit Save(MedicineUnit unit)
+    {
+        PackagingUnitRules.ValidateUnitName(unit.UnitNameAr);
+        PackagingUnitRules.ValidateFactor(unit.FactorToBase);
+        unit.UnitNameAr = unit.UnitNameAr.Trim();
+
+        if (string.Equals(unit.UnitNameAr, PackagingUnitNames.Base, StringComparison.Ordinal)
+            && unit.FactorToBase != 1)
+            throw new ArgumentException("وحدة الحبة يجب أن يكون معاملها 1.");
+
+        return _uow.Execute((conn, tx) =>
+        {
+            if (string.IsNullOrWhiteSpace(unit.Id))
+                unit.Id = Guid.NewGuid().ToString("D");
+
+            using var check = conn.CreateCommand();
+            check.Transaction = tx;
+            check.CommandText = "SELECT 1 FROM MedicineUnits WHERE Id = @Id;";
+            check.Parameters.AddWithValue("@Id", unit.Id);
+            var exists = check.ExecuteScalar() is not null;
+
+            if (!exists)
+            {
+                InsertInTx(conn, tx, unit);
+            }
+            else
+            {
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = """
+                    UPDATE MedicineUnits
+                    SET UnitNameAr = @Name, FactorToBase = @Factor, SortOrder = @Sort, IsActive = @Active
+                    WHERE Id = @Id;
+                    """;
+                upd.Parameters.AddWithValue("@Id", unit.Id);
+                upd.Parameters.AddWithValue("@Name", unit.UnitNameAr);
+                upd.Parameters.AddWithValue("@Factor", unit.FactorToBase);
+                upd.Parameters.AddWithValue("@Sort", unit.SortOrder);
+                upd.Parameters.AddWithValue("@Active", unit.IsActive ? 1 : 0);
+                upd.ExecuteNonQuery();
+            }
+
+            EnsureBaseUnitInTx(conn, tx, unit.MedicineId);
+            return unit;
+        });
+    }
+
+    /// <summary>Replace active packaging set for a medicine (always keeps حبة=1).</summary>
+    public IReadOnlyList<MedicineUnit> ReplaceForMedicine(string medicineId, IEnumerable<(string NameAr, int Factor)> extras)
+    {
+        return _uow.Execute((conn, tx) =>
+        {
+            EnsureBaseUnitInTx(conn, tx, medicineId);
+
+            using (var soft = conn.CreateCommand())
+            {
+                soft.Transaction = tx;
+                soft.CommandText = """
+                    UPDATE MedicineUnits
+                    SET IsActive = 0
+                    WHERE MedicineId = @MedicineId AND UnitNameAr <> @Base;
+                    """;
+                soft.Parameters.AddWithValue("@MedicineId", medicineId);
+                soft.Parameters.AddWithValue("@Base", PackagingUnitNames.Base);
+                soft.ExecuteNonQuery();
+            }
+
+            var sort = 1;
+            foreach (var (nameAr, factor) in extras)
+            {
+                if (string.IsNullOrWhiteSpace(nameAr))
+                    continue;
+                var name = nameAr.Trim();
+                if (string.Equals(name, PackagingUnitNames.Base, StringComparison.Ordinal))
+                    continue;
+                PackagingUnitRules.ValidateFactor(factor);
+
+                string? existingId = null;
+                using (var find = conn.CreateCommand())
+                {
+                    find.Transaction = tx;
+                    find.CommandText = """
+                        SELECT Id FROM MedicineUnits
+                        WHERE MedicineId = @MedicineId AND UnitNameAr = @Name LIMIT 1;
+                        """;
+                    find.Parameters.AddWithValue("@MedicineId", medicineId);
+                    find.Parameters.AddWithValue("@Name", name);
+                    existingId = find.ExecuteScalar()?.ToString();
+                }
+
+                if (existingId is null)
+                {
+                    InsertInTx(conn, tx, new MedicineUnit
+                    {
+                        MedicineId = medicineId,
+                        UnitNameAr = name,
+                        FactorToBase = factor,
+                        SortOrder = sort,
+                        IsActive = true
+                    });
+                }
+                else
+                {
+                    using var upd = conn.CreateCommand();
+                    upd.Transaction = tx;
+                    upd.CommandText = """
+                        UPDATE MedicineUnits
+                        SET FactorToBase = @Factor, SortOrder = @Sort, IsActive = 1
+                        WHERE Id = @Id;
+                        """;
+                    upd.Parameters.AddWithValue("@Id", existingId);
+                    upd.Parameters.AddWithValue("@Factor", factor);
+                    upd.Parameters.AddWithValue("@Sort", sort);
+                    upd.ExecuteNonQuery();
+                }
+
+                sort++;
+            }
+
+            var list = new List<MedicineUnit>();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive
+                FROM MedicineUnits
+                WHERE MedicineId = @MedicineId AND IsActive = 1
+                ORDER BY SortOrder ASC, FactorToBase ASC;
+                """;
+            cmd.Parameters.AddWithValue("@MedicineId", medicineId);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                list.Add(Map(r));
+            return list;
+        });
+    }
+
+    private static void InsertInTx(SqliteConnection conn, SqliteTransaction tx, MedicineUnit unit)
+    {
+        using var ins = conn.CreateCommand();
+        ins.Transaction = tx;
+        ins.CommandText = """
+            INSERT INTO MedicineUnits (Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive)
+            VALUES (@Id, @MedicineId, @Name, @Factor, @Sort, @Active);
+            """;
+        ins.Parameters.AddWithValue("@Id", string.IsNullOrWhiteSpace(unit.Id) ? Guid.NewGuid().ToString("D") : unit.Id);
+        ins.Parameters.AddWithValue("@MedicineId", unit.MedicineId);
+        ins.Parameters.AddWithValue("@Name", unit.UnitNameAr);
+        ins.Parameters.AddWithValue("@Factor", unit.FactorToBase);
+        ins.Parameters.AddWithValue("@Sort", unit.SortOrder);
+        ins.Parameters.AddWithValue("@Active", unit.IsActive ? 1 : 0);
+        ins.ExecuteNonQuery();
+    }
+
+    private static MedicineUnit Map(SqliteDataReader r) => new()
+    {
+        Id = r.GetString(0),
+        MedicineId = r.GetString(1),
+        UnitNameAr = r.GetString(2),
+        FactorToBase = r.GetInt32(3),
+        SortOrder = r.GetInt32(4),
+        IsActive = r.GetInt32(5) != 0
+    };
+}

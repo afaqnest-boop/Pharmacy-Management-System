@@ -23,6 +23,9 @@ public sealed class Medicine
     // Computed inventory read-model fields
     public int TotalQuantity { get; set; }
     public string? NearestExpiryDate { get; set; }
+
+    /// <summary>Active packaging units (حبة / باكت / كرتون…). Filled for sync / UI; not a Medicines column.</summary>
+    public List<MedicineUnit>? PackagingUnits { get; set; }
 }
 
 public sealed class MedicineBatch
