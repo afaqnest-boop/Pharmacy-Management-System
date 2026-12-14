@@ -175,11 +175,9 @@ public sealed class UserPasswordForm : KryptonForm
                 _user.IsActive,
                 _txtPassword.Text,
                 _user.JobDescription,
-                _user.AllowedTabs);
-            _services.UserActivity.Log(
-                _services.CurrentUser?.Id ?? _user.Id,
-                UserActivityActions.PasswordChanged,
-                $"تغيير كلمة مرور المستخدم «{_user.Username}»");
+                _user.AllowedTabs,
+                _services.RequireUserId(),
+                UserActivityActions.PasswordChanged);
             _services.SyncCoordinator.NotifyLocalChange();
             DialogResult = DialogResult.OK;
             Close();

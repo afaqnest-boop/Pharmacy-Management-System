@@ -220,7 +220,7 @@ public sealed class FirstRunWelcomeForm : KryptonForm
             : _txtCurrency.Text.Trim();
         s.FirstRunCompleted = true;
 
-        _services.Settings.SaveSettings(s);
+        _services.Settings.SaveSettings(s, actingUserId: _services.RequireUserId());
         _services.RefreshSettings();
         _services.SyncCoordinator.NotifyLocalChange();
         DialogResult = DialogResult.OK;
@@ -232,7 +232,7 @@ public sealed class FirstRunWelcomeForm : KryptonForm
         var s = _services.Settings.GetSettings();
         ApplyUsualDefaults(s);
         s.FirstRunCompleted = true;
-        _services.Settings.SaveSettings(s, enqueueSync: false);
+        _services.Settings.SaveSettings(s, enqueueSync: false, actingUserId: _services.RequireUserId());
         _services.RefreshSettings();
         DialogResult = DialogResult.Cancel;
         Close();

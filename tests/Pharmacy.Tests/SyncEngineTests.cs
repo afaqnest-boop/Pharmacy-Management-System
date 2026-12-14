@@ -51,22 +51,26 @@ public sealed class SyncEngineTests
         using var fx = new TestDatabaseFixture();
 
         // Create 3 local offline mutations
-        var m1 = fx.Medicines.Save(new Medicine { ArabicName = "دواء 1", SalePriceMinor = 1000 });
-        var m2 = fx.Medicines.Save(new Medicine { ArabicName = "دواء 2", SalePriceMinor = 2000 });
-        var m3 = fx.Medicines.Save(new Medicine { ArabicName = "دواء 3", SalePriceMinor = 3000 });
+        var m1 = fx.SaveMedicine(new Medicine { ArabicName = "دواء 1", SalePriceMinor = 1000 });
+        var m2 = fx.SaveMedicine(new Medicine { ArabicName = "دواء 2", SalePriceMinor = 2000 });
+        var m3 = fx.SaveMedicine(new Medicine { ArabicName = "دواء 3", SalePriceMinor = 3000 });
 
-        Assert.Equal(3, fx.SyncRepo.GetOutboxCounts().PendingCount);
+        Assert.Equal(6, fx.SyncRepo.GetOutboxCounts().PendingCount);
 
         var transport = new FakeSyncTransport
         {
             PushHandler = req => new SyncPushResponse
             {
-                Results =
-                [
-                    new SyncEventResult { EventId = req.Events[0].EventId, Outcome = SyncEventOutcome.Applied },
-                    new SyncEventResult { EventId = req.Events[1].EventId, Outcome = SyncEventOutcome.Rejected, ErrorMessage = "Invalid payload" },
-                    new SyncEventResult { EventId = req.Events[2].EventId, Outcome = SyncEventOutcome.AlreadyApplied }
-                ]
+                Results = req.Events.Select((ev, index) => new SyncEventResult
+                {
+                    EventId = ev.EventId,
+                    Outcome = index == 1
+                        ? SyncEventOutcome.Rejected
+                        : index == 2
+                            ? SyncEventOutcome.AlreadyApplied
+                            : SyncEventOutcome.Applied,
+                    ErrorMessage = index == 1 ? "Invalid payload" : null
+                }).ToList()
             }
         };
 
@@ -80,7 +84,7 @@ public sealed class SyncEngineTests
         var (pending, dead, synced) = fx.SyncRepo.GetOutboxCounts();
         Assert.Equal(0, pending);
         Assert.Equal(1, dead);
-        Assert.Equal(2, synced);
+        Assert.Equal(5, synced);
 
         // Retry dead letters with now-succeeding server
         fx.SyncRepo.RetryAllDeadLetters();
@@ -88,7 +92,7 @@ public sealed class SyncEngineTests
         status = await coordinator.SyncNowAsync();
         Assert.Equal(0, status.PendingCount);
         Assert.Equal(0, status.DeadLetterCount);
-        Assert.Equal(3, fx.SyncRepo.GetOutboxCounts().SyncedCount);
+        Assert.Equal(6, fx.SyncRepo.GetOutboxCounts().SyncedCount);
     }
 
     [Fact]
@@ -143,7 +147,7 @@ public sealed class SyncEngineTests
     public async Task SyncCoordinator_TransientNetworkError_SchedulesBackoffRetry()
     {
         using var fx = new TestDatabaseFixture();
-        fx.Medicines.Save(new Medicine { ArabicName = "دواء اختبار الشبكة", SalePriceMinor = 1500 });
+        fx.SaveMedicine(new Medicine { ArabicName = "دواء اختبار الشبكة", SalePriceMinor = 1500 });
 
         var transport = new FakeSyncTransport
         {
@@ -153,12 +157,12 @@ public sealed class SyncEngineTests
         using var coordinator = new SyncCoordinator(fx.SyncRepo, fx.Settings, transport, connectivityMonitor: null, pollInterval: TimeSpan.FromHours(1));
         var status = await coordinator.SyncNowAsync();
 
-        Assert.Equal(1, status.PendingCount);
+        Assert.Equal(2, status.PendingCount);
         Assert.Equal(0, status.DeadLetterCount);
 
         var items = fx.SyncRepo.GetRecentOutboxItems(10);
-        Assert.Single(items);
-        Assert.Equal(1, items[0].RetryCount);
+        Assert.Equal(2, items.Count);
+        Assert.All(items, item => Assert.Equal(1, item.RetryCount));
         Assert.False(string.IsNullOrWhiteSpace(items[0].NextAttemptAtUtc));
         Assert.Contains("503", items[0].LastError);
     }

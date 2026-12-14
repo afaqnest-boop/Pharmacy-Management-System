@@ -24,9 +24,9 @@ public sealed class CustomerAccountService
 
     public Customer? GetById(string customerId) => _customers.GetById(customerId);
 
-    public Customer RegisterOrUpdate(Customer customer) => _customers.Save(customer);
+    public Customer RegisterOrUpdate(Customer customer, string? actingUserId = null) => _customers.Save(customer, actingUserId);
 
-    public void SoftDelete(string customerId) => _customers.SoftDelete(customerId);
+    public void SoftDelete(string customerId, string? actingUserId = null) => _customers.SoftDelete(customerId, actingUserId);
 
     public CustomerAccount GetAccount(string customerId) => _sales.GetCustomerAccount(customerId);
 

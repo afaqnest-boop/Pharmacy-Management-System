@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Security;
@@ -67,7 +68,8 @@ public sealed class UserRepository
         string fullName,
         string role,
         string? jobDescription = null,
-        string? allowedTabs = null)
+        string? allowedTabs = null,
+        string? actingUserId = null)
     {
         ValidateUserFields(username, fullName, password, requirePassword: true);
         var normalizedRole = role == UserRoles.Admin ? UserRoles.Admin : UserRoles.Cashier;
@@ -75,6 +77,7 @@ public sealed class UserRepository
 
         return _uow.Execute((conn, tx) =>
         {
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.UserAdmin);
             EnsureUsernameAvailable(conn, tx, username.Trim());
 
             var now = UtcClock.NowIso();
@@ -121,6 +124,7 @@ public sealed class UserRepository
                 user.UpdatedAtUtc
             });
 
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.UserCreated, user.Username);
             return user;
         });
     }
@@ -132,7 +136,9 @@ public sealed class UserRepository
         bool isActive,
         string? newPassword = null,
         string? jobDescription = null,
-        string? allowedTabs = null)
+        string? allowedTabs = null,
+        string? actingUserId = null,
+        string? activityAction = null)
     {
         if (string.IsNullOrWhiteSpace(fullName))
             throw new ArgumentException("الاسم الكامل مطلوب.");
@@ -144,6 +150,7 @@ public sealed class UserRepository
 
         _uow.Execute((conn, tx) =>
         {
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.UserAdmin);
             if (!isActive)
                 EnsureNotLastActiveAdmin(conn, tx, id);
 
@@ -192,6 +199,10 @@ public sealed class UserRepository
                 IsActive = isActive,
                 UpdatedAtUtc = now
             });
+            var action = string.IsNullOrWhiteSpace(activityAction)
+                ? (!string.IsNullOrWhiteSpace(newPassword) ? UserActivityActions.PasswordChanged : UserActivityActions.UserUpdated)
+                : activityAction;
+            UserActivityRepository.Insert(conn, tx, actor.Id, action, id);
         });
     }
 

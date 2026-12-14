@@ -215,7 +215,7 @@ public sealed class CustomerEditorForm : KryptonForm
             cust.Phone = string.IsNullOrWhiteSpace(_txtPhone.Text) ? null : _txtPhone.Text.Trim();
             cust.Address = string.IsNullOrWhiteSpace(_txtAddress.Text) ? null : _txtAddress.Text.Trim();
             cust.Notes = string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim();
-            SavedCustomer = _services.CustomerAccounts.RegisterOrUpdate(cust);
+            SavedCustomer = _services.CustomerAccounts.RegisterOrUpdate(cust, _services.RequireUserId());
             DialogResult = DialogResult.OK;
             Close();
         }

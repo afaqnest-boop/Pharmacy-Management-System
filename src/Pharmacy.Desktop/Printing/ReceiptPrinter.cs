@@ -72,7 +72,8 @@ public static class ReceiptPrinter
         if (isThermal)
         {
             // 80mm thermal roll (~315 hundredths of inch width), dynamic height based on item count
-            var heightHundredths = Math.Max(480, 340 + sale.Items.Count * 28);
+            var voidBanner = sale.Status == SaleStatuses.Voided ? 80 : 0;
+            var heightHundredths = Math.Max(480, 340 + sale.Items.Count * 28 + voidBanner);
             doc.DefaultPageSettings.PaperSize = new PaperSize("Thermal80mm", 315, heightHundredths);
             doc.DefaultPageSettings.Margins = new Margins(12, 12, 12, 12);
         }
@@ -139,6 +140,14 @@ public static class ReceiptPrinter
             DrawCenter($"هاتف: {settings.Phone}", fSmall, 16);
 
         DrawLine();
+        if (sale.Status == SaleStatuses.Voided)
+        {
+            DrawCenter("فاتورة ملغاة", fBold);
+            if (!string.IsNullOrWhiteSpace(sale.VoidReason))
+                DrawCenter(sale.VoidReason, fSmall, 16);
+            if (!string.IsNullOrWhiteSpace(sale.VoidedAtUtc))
+                DrawPair("تاريخ الإلغاء:", UtcClock.FormatLocalDateTime(sale.VoidedAtUtc), fSmall, 16);
+        }
         DrawPair("رقم الفاتورة:", sale.InvoiceNumber, fBold);
         DrawPair("التاريخ:", UtcClock.FormatLocalDateTime(sale.SaleDateUtc), fReg);
         if (!string.IsNullOrWhiteSpace(sale.CustomerName))
@@ -232,6 +241,22 @@ public static class ReceiptPrinter
 
         g.DrawLine(penSolid, left, y, left + width, y);
         y += 12;
+
+        if (sale.Status == SaleStatuses.Voided)
+        {
+            g.DrawString("فاتورة ملغاة", fBold, Brushes.Black, new RectangleF(left, y, width, 22), sfCenter);
+            y += 22;
+            if (!string.IsNullOrWhiteSpace(sale.VoidReason))
+            {
+                g.DrawString(sale.VoidReason, fReg, Brushes.Black, new RectangleF(left, y, width, 22), sfCenter);
+                y += 22;
+            }
+            if (!string.IsNullOrWhiteSpace(sale.VoidedAtUtc))
+            {
+                g.DrawString($"تاريخ الإلغاء: {UtcClock.FormatLocalDateTime(sale.VoidedAtUtc)}", fReg, Brushes.Black, new RectangleF(left, y, width, 22), sfCenter);
+                y += 24;
+            }
+        }
 
         g.DrawString($"فاتورة بيع مختصرة رقم: {sale.InvoiceNumber}", fBold, Brushes.Black, new RectangleF(left, y, width, 22), sfRight);
         g.DrawString($"التاريخ: {UtcClock.FormatLocalDateTime(sale.SaleDateUtc)}", fReg, Brushes.Black, new RectangleF(left, y, width, 22), sfLeft);

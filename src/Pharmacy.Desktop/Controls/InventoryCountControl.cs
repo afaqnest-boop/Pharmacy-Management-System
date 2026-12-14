@@ -23,10 +23,11 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnCancel;
     private readonly KryptonButton _btnExport;
     private readonly KryptonComboBox _cmbCountUnit = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
-    private int _displayFactor = 1;
     private string _displayUnitName = PackagingUnitNames.Base;
     private InventoryCountSession? _active;
     private List<InventoryCountLine> _lines = [];
+    private readonly Dictionary<string, List<MedicineUnit>> _unitsByMedicine = new();
+    private bool _recountRequired;
 
     public InventoryCountControl(AppServices services)
     {
@@ -152,7 +153,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _txtSearch.TextChanged += (_, _) => RenderLines();
         AppTheme.StyleCombo(_cmbCountUnit);
         _cmbCountUnit.RightToLeft = RightToLeft.No;
-        _cmbCountUnit.Items.AddRange(["حبة (×1)", "باكت (×10)", "كرتون (×100)"]);
+        _cmbCountUnit.Items.AddRange([PackagingUnitNames.Base, PackagingUnitNames.Pack, PackagingUnitNames.Carton]);
         _cmbCountUnit.SelectedIndex = 0;
         _cmbCountUnit.SelectedIndexChanged += (_, _) =>
         {
@@ -192,7 +193,9 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             if (col.Name is "Book" or "Counted" or "Variance")
                 col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
         }
-        _gridLines.CellEndEdit += (_, _) => RecalcVisibleVariance();
+        _gridLines.CellBeginEdit += OnLineBeginEdit;
+        _gridLines.CellEndEdit += OnLineEndEdit;
+        _gridLines.CellClick += OnBookClick;
         detailCard.Controls.Add(_gridLines);
 
         _emptyHint = new Label
@@ -269,6 +272,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
 
         _active = _services.InventoryCounts.GetById(id);
         _lines = _active?.Lines.ToList() ?? [];
+        _unitsByMedicine.Clear();
         if (_active is null)
         {
             _lblDetailTitle.Text = "\u200Fجلسة غير موجودة";
@@ -320,12 +324,14 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _gridLines.Rows.Clear();
         foreach (var l in filtered)
         {
-            var bookDisp = _displayFactor <= 1
-                ? l.BookQty
-                : PackagingUnitRules.FloorPacksFromBase(l.BookQty, _displayFactor);
-            var countedDisp = _displayFactor <= 1
-                ? l.EffectiveCountedQty
-                : PackagingUnitRules.FloorPacksFromBase(l.EffectiveCountedQty, _displayFactor);
+            var factor = FactorFor(l);
+            var bookBase = l.DisplayBookQty;
+            var bookDisp = factor <= 1 ? bookBase : PackagingUnitRules.FloorPacksFromBase(bookBase, factor);
+            object countedDisp = "";
+            if (l.CountedQty.HasValue)
+                countedDisp = factor <= 1
+                    ? l.CountedQty.Value
+                    : PackagingUnitRules.FloorPacksFromBase(l.CountedQty.Value, factor);
             _gridLines.Rows.Add(
                 l.Id,
                 l.MedicineArabicName,
@@ -333,7 +339,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
                 l.ExpiryDate,
                 bookDisp,
                 countedDisp,
-                l.Variance, // always base for Complete/Adjustment
+                l.ObservationAccepted ? l.Variance : "",
                 l.LineNotes ?? "");
         }
 
@@ -351,51 +357,181 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         }
     }
 
-    private void RecalcVisibleVariance()
+    private void CopyNotesFromGrid()
     {
         foreach (DataGridViewRow row in _gridLines.Rows)
         {
             if (row.IsNewRow) continue;
-            var id = row.Cells["Id"].Value?.ToString();
-            var line = _lines.FirstOrDefault(l => l.Id == id);
+            var line = FindLine(row.Cells["Id"].Value?.ToString());
             if (line is null) continue;
-
-            if (int.TryParse(Convert.ToString(row.Cells["Counted"].Value), out var counted) && counted >= 0)
-            {
-                if (_displayFactor <= 1)
-                {
-                    line.CountedQty = counted;
-                }
-                else
-                {
-                    // Entered packs → base, keep leftover حبة from previous base so floor display is lossless.
-                    var rem = line.EffectiveCountedQty % _displayFactor;
-                    line.CountedQty = PackagingUnitRules.ToBaseQuantity(counted, _displayFactor) + rem;
-                }
-            }
             line.LineNotes = Convert.ToString(row.Cells["Notes"].Value);
-            row.Cells["Variance"].Value = line.Variance;
         }
     }
 
+    private int FactorFor(InventoryCountLine line)
+    {
+        if (_displayUnitName == PackagingUnitNames.Base)
+            return 1;
+        if (!_unitsByMedicine.TryGetValue(line.MedicineId, out var units))
+        {
+            units = _services.MedicineUnits.ListForMedicine(line.MedicineId).ToList();
+            _unitsByMedicine[line.MedicineId] = units;
+        }
+
+        var match = units.FirstOrDefault(u => u.IsActive && u.UnitNameAr == _displayUnitName);
+        return match is null || match.FactorToBase < 1 ? 1 : match.FactorToBase;
+    }
+
+    private int DisplayToBase(InventoryCountLine line, int displayQty)
+    {
+        var factor = FactorFor(line);
+        if (factor <= 1)
+            return displayQty;
+        var previous = line.CountedQty ?? line.ExpectedQtyAtObservation ?? line.BookQty;
+        var remainder = previous % factor;
+        return PackagingUnitRules.ToBaseQuantity(displayQty, factor) + remainder;
+    }
+
+    private void OnLineBeginEdit(object? sender, DataGridViewCellCancelEventArgs e)
+    {
+        if (e.RowIndex < 0 || _gridLines.Columns[e.ColumnIndex].Name != "Counted")
+            return;
+        if (_active is null || !InventoryCountRules.CanEdit(_active) || _services.CurrentUser is null)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        var row = _gridLines.Rows[e.RowIndex];
+        var line = FindLine(row.Cells["Id"].Value?.ToString());
+        if (line is null)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        try
+        {
+            var armed = _services.InventoryCounts.ArmLine(_active.Id, line.Id, _services.CurrentUser.Id);
+            line.ExpectedQtyAtObservation = armed.ExpectedQty;
+            line.ObservedThroughMovementSeq = armed.ObservedThroughMovementSeq;
+            line.ObservationAccepted = armed.AlreadyAccepted;
+            var factor = FactorFor(line);
+            row.Cells["Book"].Value = factor <= 1
+                ? armed.ExpectedQty
+                : PackagingUnitRules.FloorPacksFromBase(armed.ExpectedQty, factor);
+        }
+        catch (Exception ex)
+        {
+            e.Cancel = true;
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر بدء العد", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void OnLineEndEdit(object? sender, DataGridViewCellEventArgs e)
+    {
+        if (e.RowIndex < 0 || _active is null || _services.CurrentUser is null)
+            return;
+        var row = _gridLines.Rows[e.RowIndex];
+        var line = FindLine(row.Cells["Id"].Value?.ToString());
+        if (line is null)
+            return;
+
+        var column = _gridLines.Columns[e.ColumnIndex].Name;
+        if (column == "Notes")
+        {
+            line.LineNotes = Convert.ToString(row.Cells["Notes"].Value);
+            return;
+        }
+
+        if (column != "Counted")
+            return;
+
+        if (!int.TryParse(Convert.ToString(row.Cells["Counted"].Value), out var display) || display < 0)
+        {
+            row.Cells["Counted"].Value = line.CountedQty.HasValue ? line.CountedQty.Value : "";
+            return;
+        }
+
+        try
+        {
+            var result = _services.InventoryCounts.AcceptLineEdit(
+                _active.Id, line.Id, DisplayToBase(line, display), line.LineNotes, _services.CurrentUser.Id);
+            var factor = FactorFor(line);
+            line.ExpectedQtyAtObservation = result.ExpectedQty;
+            line.ObservedThroughMovementSeq = result.ObservedThroughMovementSeq;
+            row.Cells["Book"].Value = factor <= 1
+                ? result.ExpectedQty
+                : PackagingUnitRules.FloorPacksFromBase(result.ExpectedQty, factor);
+            if (!result.Accepted)
+            {
+                line.CountedQty = null;
+                line.ObservationAccepted = false;
+                row.Cells["Counted"].Value = "";
+                row.Cells["Variance"].Value = "";
+                _recountRequired = true;
+                AppTheme.ShowRtlMessage(this,
+                    "تغيّر المخزون بعد بدء العد. أُلغي الرقم المدخل. أعد العد على الكمية الدفترية الجديدة.",
+                    "الجرد", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            line.CountedQty = result.CountedQty;
+            line.ObservationAccepted = true;
+            row.Cells["Variance"].Value = line.Variance;
+            _recountRequired = false;
+        }
+        catch (Exception ex)
+        {
+            row.Cells["Counted"].Value = "";
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر حفظ العد", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void OnBookClick(object? sender, DataGridViewCellEventArgs e)
+    {
+        if (e.RowIndex < 0 || _active is null || !InventoryCountRules.CanEdit(_active) || _services.CurrentUser is null)
+            return;
+        if (_gridLines.Columns[e.ColumnIndex].Name != "Book")
+            return;
+        var row = _gridLines.Rows[e.RowIndex];
+        var line = FindLine(row.Cells["Id"].Value?.ToString());
+        if (line is null)
+            return;
+        try
+        {
+            _services.InventoryCounts.ClearArm(_active.Id, line.Id, _services.CurrentUser.Id);
+            line.ObservedThroughMovementSeq = null;
+            line.ExpectedQtyAtObservation = null;
+            line.ObservationAccepted = false;
+            line.CountedQty = null;
+            var factor = FactorFor(line);
+            row.Cells["Book"].Value = factor <= 1 ? line.BookQty : PackagingUnitRules.FloorPacksFromBase(line.BookQty, factor);
+            row.Cells["Counted"].Value = "";
+            row.Cells["Variance"].Value = "";
+        }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر إعادة العد", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private InventoryCountLine? FindLine(string? id) =>
+        string.IsNullOrWhiteSpace(id) ? null : _lines.FirstOrDefault(l => l.Id == id);
+
     private void SyncDisplayUnitFromCombo()
     {
-        _displayFactor = _cmbCountUnit.SelectedIndex switch
-        {
-            1 => 10,
-            2 => 100,
-            _ => 1
-        };
         _displayUnitName = _cmbCountUnit.SelectedIndex switch
         {
             1 => PackagingUnitNames.Pack,
             2 => PackagingUnitNames.Carton,
             _ => PackagingUnitNames.Base
         };
+        var unitLabel = _displayUnitName;
         if (_gridLines.Columns["Book"] is { } book)
-            book.HeaderText = _displayFactor <= 1 ? "دفتري (حبة)" : $"دفتري ({_displayUnitName})";
+            book.HeaderText = $"دفتري ({unitLabel})";
         if (_gridLines.Columns["Counted"] is { } counted)
-            counted.HeaderText = _displayFactor <= 1 ? "فعلي (حبة)" : $"فعلي ({_displayUnitName})";
+            counted.HeaderText = $"فعلي ({unitLabel})";
     }
 
     private void StartSession()
@@ -413,14 +549,13 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
 
         try
         {
-            var userId = _services.CurrentUser!.Id;
+            var userId = _services.RequireUserId();
             var session = _services.InventoryCounts.Start(new InventoryCountStartRequest
             {
                 Name = dlg.SessionName,
                 Notes = dlg.SessionNotes,
                 CreatedByUserId = userId
             });
-            _services.UserActivity.Log(userId, "بدء جرد", $"جلسة {session.Name} — {session.LineCount} سطر");
             RefreshData();
             foreach (DataGridViewRow row in _gridSessions.Rows)
             {
@@ -441,11 +576,15 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     {
         if (_active is null || !InventoryCountRules.CanEdit(_active))
             return;
-        RecalcVisibleVariance();
+        if (_recountRequired)
+        {
+            _recountRequired = false;
+            return;
+        }
+        CopyNotesFromGrid();
         try
         {
-            _services.InventoryCounts.SaveLines(_active.Id, _lines);
-            _services.UserActivity.Log(_services.CurrentUser!.Id, "حفظ مسودة جرد", _active.Name);
+            _services.InventoryCounts.SaveLines(_active.Id, _lines, _services.RequireUserId());
             AppTheme.ShowRtlMessage(this, "تم حفظ المسودة.", "الجرد", MessageBoxButtons.OK, MessageBoxIcon.Information);
             RefreshData();
         }
@@ -459,8 +598,13 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     {
         if (_active is null || !_isAdmin)
             return;
-        RecalcVisibleVariance();
-        var variances = _lines.Count(l => l.Variance != 0);
+        if (_recountRequired)
+        {
+            _recountRequired = false;
+            return;
+        }
+        CopyNotesFromGrid();
+        var variances = _lines.Count(l => l.ObservationAccepted && l.Variance != 0);
         var confirm = AppTheme.ShowRtlMessage(this,
             $"إتمام الجرد سيطبّق {variances} تسوية مخزون (Adjustment) على التشغيلات.\nهل تريد المتابعة؟",
             "تأكيد إتمام الجرد",
@@ -471,10 +615,9 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
 
         try
         {
-            _services.InventoryCounts.SaveLines(_active.Id, _lines);
-            var done = _services.InventoryCounts.Complete(_active.Id, _services.CurrentUser!.Id);
-            _services.UserActivity.Log(_services.CurrentUser.Id, "إتمام جرد",
-                $"{done.Name} — فروق مطبّقة: {done.VarianceLineCount}");
+            _services.InventoryCounts.SaveLines(_active.Id, _lines, _services.RequireUserId());
+            var done = _services.InventoryCounts.Complete(_active.Id, _services.RequireUserId());
+            _ = done;
             AppTheme.ShowRtlMessage(this, "تم إتمام الجرد وتطبيق التسويات.", "الجرد",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             RefreshData();
@@ -495,8 +638,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
 
         try
         {
-            _services.InventoryCounts.Cancel(_active.Id);
-            _services.UserActivity.Log(_services.CurrentUser!.Id, "إلغاء جرد", _active.Name);
+            _services.InventoryCounts.Cancel(_active.Id, _services.RequireUserId());
             RefreshData();
         }
         catch (Exception ex)
@@ -509,8 +651,8 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     {
         if (_active is null)
             return;
-        RecalcVisibleVariance();
-        var rows = _lines.Where(l => l.Variance != 0).ToList();
+        CopyNotesFromGrid();
+        var rows = _lines.Where(l => l.ObservationAccepted && l.Variance != 0).ToList();
         using var dlg = new SaveFileDialog
         {
             Filter = "CSV|*.csv",
@@ -528,8 +670,8 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
                 Csv(l.MedicineBarcode ?? ""),
                 Csv(l.BatchNumber),
                 Csv(l.ExpiryDate),
-                l.BookQty,
-                l.EffectiveCountedQty,
+                l.DisplayBookQty,
+                l.CountedQty ?? l.DisplayBookQty,
                 l.Variance,
                 Csv(l.LineNotes ?? "")));
         }

@@ -25,6 +25,9 @@ public sealed class CustomerPaymentDialog : KryptonForm
     private readonly Panel _footer = new();
     private readonly string _clientRequestId = Guid.NewGuid().ToString("D");
 
+    /// <summary>Amount the dialog offers to collect. This is collectible debt, not the original unpaid total.</summary>
+    public long SuggestedAmountMinor => Money.FromDecimal(_numAmount.Value);
+
     public CustomerPaymentDialog(AppServices services, Customer customer, Sale sale)
     {
         _services = services;
@@ -49,8 +52,9 @@ public sealed class CustomerPaymentDialog : KryptonForm
         _body.Padding = new Padding(28, 16, 28, 12);
         _body.RightToLeft = RightToLeft.No;
 
+        var due = sale.CollectibleRemainingMinor;
         _lblSummary.Text =
-            $"\u200Fالعميل: {customer.Name}\nالمتبقي على الفاتورة {sale.InvoiceNumber}: {Money.Format(sale.RemainingMinor, cur)}";
+            $"\u200Fالعميل: {customer.Name}\nالمتبقي على الفاتورة {sale.InvoiceNumber}: {Money.Format(due, cur)}";
         _lblSummary.Font = AppTheme.FontBold(10f);
         _lblSummary.ForeColor = AppTheme.TextPrimary;
         _lblSummary.AutoSize = false;
@@ -65,9 +69,19 @@ public sealed class CustomerPaymentDialog : KryptonForm
         StyleFieldLabel(_lblNotes, "\u200Fمرجع / ملاحظات — اختياري");
 
         _numAmount.DecimalPlaces = 2;
-        _numAmount.Maximum = Math.Max(0.01m, Money.ToDecimal(sale.RemainingMinor));
-        _numAmount.Minimum = 0.01m;
-        _numAmount.Value = Money.ToDecimal(sale.RemainingMinor);
+        if (due <= 0)
+        {
+            _numAmount.Minimum = 0;
+            _numAmount.Maximum = 0;
+            _numAmount.Value = 0;
+        }
+        else
+        {
+            var payable = Money.ToDecimal(due);
+            _numAmount.Maximum = payable;
+            _numAmount.Minimum = 0.01m;
+            _numAmount.Value = payable;
+        }
         AppTheme.StyleNumeric(_numAmount, 12f);
 
         _cmbMethod.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -224,7 +238,7 @@ public sealed class CustomerPaymentDialog : KryptonForm
                 _sale.Id,
                 Money.FromDecimal(_numAmount.Value),
                 method,
-                _services.CurrentUser!.Id,
+                _services.RequireUserId(),
                 string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim(),
                 _clientRequestId);
 

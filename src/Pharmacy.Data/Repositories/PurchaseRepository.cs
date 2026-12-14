@@ -3,8 +3,10 @@ using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Inventory;
 using Pharmacy.Core.Purchases;
+using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
+using Pharmacy.Data.Security;
 
 namespace Pharmacy.Data.Repositories;
 
@@ -47,8 +49,9 @@ public sealed class PurchaseRepository
         var subtotal = normalized.Sum(n => n.BaseCost * (long)n.BaseQty);
         var totals = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, request.PaidAmountMinor);
 
-        return _uow.Execute((conn, tx) =>
+        return _uow.ExecuteImmediate((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, request.RecordedByUserId, PharmacyOperation.PurchaseReceive);
             // Idempotent replay: same ClientRequestId returns the original purchase without restocking.
             if (!string.IsNullOrWhiteSpace(request.ClientRequestId))
             {
@@ -229,29 +232,7 @@ public sealed class PurchaseRepository
                 };
                 movements.Add(movement);
 
-                using var insMov = conn.CreateCommand();
-                insMov.Transaction = tx;
-                insMov.CommandText = """
-                    INSERT INTO StockMovements (
-                        Id, PharmacyId, DeviceId, MedicineId, BatchId, MovementType,
-                        QuantityDelta, UnitCostMinor, ReferenceType, ReferenceId, Notes, OccurredAtUtc
-                    ) VALUES (
-                        @Id, @PharmacyId, @DeviceId, @MedicineId, @BatchId, @MovementType,
-                        @Delta, @Cost, 'Purchase', @RefId, @Notes, @OccurredAtUtc
-                    );
-                    """;
-                insMov.Parameters.AddWithValue("@Id", movement.Id);
-                insMov.Parameters.AddWithValue("@PharmacyId", movement.PharmacyId);
-                insMov.Parameters.AddWithValue("@DeviceId", movement.DeviceId);
-                insMov.Parameters.AddWithValue("@MedicineId", movement.MedicineId);
-                insMov.Parameters.AddWithValue("@BatchId", movement.BatchId);
-                insMov.Parameters.AddWithValue("@MovementType", movement.MovementType);
-                insMov.Parameters.AddWithValue("@Delta", movement.QuantityDelta);
-                insMov.Parameters.AddWithValue("@Cost", movement.UnitCostMinor);
-                insMov.Parameters.AddWithValue("@RefId", movement.ReferenceId);
-                insMov.Parameters.AddWithValue("@Notes", movement.Notes);
-                insMov.Parameters.AddWithValue("@OccurredAtUtc", movement.OccurredAtUtc);
-                insMov.ExecuteNonQuery();
+                StockLedger.Insert(conn, tx, movement);
             }
 
             if (purchase.SupplierId is not null && totals.RemainingMinor > 0)
@@ -292,6 +273,8 @@ public sealed class PurchaseRepository
                     SyncOperations.Append, initialPayment);
             }
 
+            UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.PurchaseReceived,
+                purchase.InvoiceNumber);
             return purchase;
         });
     }
@@ -490,6 +473,7 @@ public sealed class PurchaseRepository
 
         return _uow.Execute((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, request.RecordedByUserId, PharmacyOperation.SupplierWrite);
             var clientRequestId = string.IsNullOrWhiteSpace(request.ClientRequestId)
                 ? null
                 : request.ClientRequestId.Trim();
@@ -564,6 +548,8 @@ public sealed class PurchaseRepository
 
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.PurchasePayment, payment.Id,
                 SyncOperations.Append, payment);
+            UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.SupplierPaymentRecorded,
+                payment.Id);
             return payment;
         });
     }

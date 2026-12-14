@@ -218,7 +218,7 @@ public sealed class SupplierPaymentDialog : KryptonForm
                 _purchase.Id,
                 Money.FromDecimal(_numAmount.Value),
                 method,
-                _services.CurrentUser!.Id,
+                _services.RequireUserId(),
                 string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim(),
                 _clientRequestId);
 

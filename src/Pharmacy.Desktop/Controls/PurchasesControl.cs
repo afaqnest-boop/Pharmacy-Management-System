@@ -701,7 +701,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _packUnits = _services.MedicineUnits.ListForMedicine(medicineId).ToList();
         if (_packUnits.Count == 0)
         {
-            _services.MedicineUnits.EnsureBaseUnit(medicineId);
+            _services.MedicineUnits.EnsureBaseUnit(medicineId, _services.RequireUserId());
             _packUnits = _services.MedicineUnits.ListForMedicine(medicineId).ToList();
         }
 
@@ -802,7 +802,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 SupplierId = supplierId,
                 SupplierInvoiceRef = _txtSupplierRef.Text.Trim(),
                 Notes = _txtNotes.Text.Trim(),
-                RecordedByUserId = _services.CurrentUser!.Id,
+                RecordedByUserId = _services.RequireUserId(),
                 DiscountMinor = Money.FromDecimal(_numDiscount.Value),
                 PaidAmountMinor = Money.FromDecimal(_numPaid.Value),
                 PaymentMethod = paymentMethod,
@@ -875,7 +875,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
 
-        _services.Suppliers.SoftDelete(id);
+        _services.Suppliers.SoftDelete(id, _services.RequireUserId());
         _services.SyncCoordinator.NotifyLocalChange();
         RefreshData();
     }

@@ -10,10 +10,10 @@ public sealed class UserActivityAndValidationTests
     public void CreateUser_RejectsDuplicateUsername_AndShortPassword()
     {
         using var fx = new TestDatabaseFixture();
-        fx.Users.Create("cashier1", "1234", "كاشير تجريبي", UserRoles.Cashier);
+        fx.Users.Create("cashier1", "1234", "كاشير تجريبي", UserRoles.Cashier, actingUserId: fx.Admin.Id);
 
         Assert.Throws<ArgumentException>(() =>
-            fx.Users.Create("cashier1", "1234", "مكرر", UserRoles.Cashier));
+            fx.Users.Create("cashier1", "1234", "مكرر", UserRoles.Cashier, actingUserId: fx.Admin.Id));
 
         Assert.Throws<ArgumentException>(() =>
             fx.Users.Create("cashier2", "12", "قصير", UserRoles.Cashier));
@@ -25,7 +25,7 @@ public sealed class UserActivityAndValidationTests
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
         Assert.Throws<InvalidOperationException>(() =>
-            fx.Users.Update(admin.Id, admin.FullName, admin.Role, isActive: false));
+            fx.Users.Update(admin.Id, admin.FullName, admin.Role, isActive: false, actingUserId: admin.Id));
     }
 
     [Fact]
@@ -55,7 +55,8 @@ public sealed class UserActivityAndValidationTests
             "صيدلي مناوب",
             UserRoles.Cashier,
             "مناوبة صباحية",
-            tabs);
+            tabs,
+            fx.Admin.Id);
 
         Assert.Equal("مناوبة صباحية", user.JobDescription);
         Assert.Contains(AppNavKeys.Pos, user.AllowedTabs!, StringComparison.OrdinalIgnoreCase);

@@ -1076,7 +1076,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             s.CloudApiToken = ResolveCloudTokenForSave();
             s.SyncEnabled = _chkSyncEnabled.Checked;
 
-            _services.Settings.SaveSettings(s);
+            _services.Settings.SaveSettings(s, actingUserId: _services.RequireUserId());
             _services.RefreshSettings();
             _services.SyncCoordinator.NotifyLocalChange();
             _onSettingsSaved();
@@ -1200,7 +1200,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             s.CloudBaseUrl = url;
             s.CloudApiToken = token;
             s.SyncEnabled = enabled;
-            _services.Settings.SaveSettings(s);
+            _services.Settings.SaveSettings(s, actingUserId: _services.RequireUserId());
             _services.RefreshSettings();
             _services.SyncCoordinator.NotifyLocalChange();
             _onSettingsSaved();

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Sales;
 using Pharmacy.Data.Security;
 
 namespace Pharmacy.Data.Database;
@@ -95,6 +96,21 @@ public sealed class DatabaseInitializer
         if (GetCurrentVersion(conn) < 13)
         {
             ApplyMigration13(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 14)
+        {
+            ApplyMigration14(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 15)
+        {
+            ApplyMigration15(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 16)
+        {
+            ApplyMigration16(conn);
         }
 
         SeedDefaultsIfNeeded(conn);
@@ -1294,7 +1310,7 @@ public sealed class DatabaseInitializer
 
         void AddCol(string table, string column, string ddl)
         {
-            if (ColumnExists(conn, tx, table, column))
+            if (!TableExists(conn, tx, table) || ColumnExists(conn, tx, table, column))
                 return;
             using var alter = conn.CreateCommand();
             alter.Transaction = tx;
@@ -1315,6 +1331,253 @@ public sealed class DatabaseInitializer
         mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
         mig.ExecuteNonQuery();
         tx.Commit();
+    }
+
+    /// <summary>
+    /// Movement sequence shared by every stock change, plus inventory-count observation columns
+    /// and packaging updated timestamps. Does not rewrite historical quantities or completed counts.
+    /// </summary>
+    private static void ApplyMigration14(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        if (TableExists(conn, tx, "StockMovements") && !ColumnExists(conn, tx, "StockMovements", "MovementSeq"))
+        {
+            using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = "ALTER TABLE StockMovements ADD COLUMN MovementSeq INTEGER NULL;";
+            alter.ExecuteNonQuery();
+        }
+
+        using (var seqTable = conn.CreateCommand())
+        {
+            seqTable.Transaction = tx;
+            seqTable.CommandText = """
+                CREATE TABLE IF NOT EXISTS LocalSequences (
+                    Name TEXT PRIMARY KEY,
+                    CurrentValue INTEGER NOT NULL DEFAULT 0
+                );
+                """;
+            seqTable.ExecuteNonQuery();
+        }
+
+        if (TableExists(conn, tx, "StockMovements"))
+        {
+            var ids = new List<string>();
+            using (var list = conn.CreateCommand())
+            {
+                list.Transaction = tx;
+                list.CommandText = "SELECT Id FROM StockMovements WHERE MovementSeq IS NULL ORDER BY rowid ASC;";
+                using var reader = list.ExecuteReader();
+                while (reader.Read())
+                    ids.Add(reader.GetString(0));
+            }
+
+            long next = 0;
+            using (var max = conn.CreateCommand())
+            {
+                max.Transaction = tx;
+                max.CommandText = "SELECT COALESCE(MAX(MovementSeq), 0) FROM StockMovements;";
+                next = Convert.ToInt64(max.ExecuteScalar());
+            }
+
+            foreach (var id in ids)
+            {
+                next++;
+                using var upd = conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = "UPDATE StockMovements SET MovementSeq = @Seq WHERE Id = @Id;";
+                upd.Parameters.AddWithValue("@Seq", next);
+                upd.Parameters.AddWithValue("@Id", id);
+                upd.ExecuteNonQuery();
+            }
+
+            using var seq = conn.CreateCommand();
+            seq.Transaction = tx;
+            seq.CommandText = """
+                INSERT INTO LocalSequences (Name, CurrentValue)
+                VALUES ('StockMovement', @Value)
+                ON CONFLICT(Name) DO UPDATE SET CurrentValue = MAX(CurrentValue, excluded.CurrentValue);
+                """;
+            seq.Parameters.AddWithValue("@Value", next);
+            seq.ExecuteNonQuery();
+
+            using var index = conn.CreateCommand();
+            index.Transaction = tx;
+            index.CommandText = """
+                CREATE INDEX IF NOT EXISTS IX_StockMovements_BatchSeq
+                ON StockMovements(BatchId, MovementSeq);
+                """;
+            index.ExecuteNonQuery();
+        }
+
+        void AddCol(string table, string column, string ddl)
+        {
+            if (!TableExists(conn, tx, table) || ColumnExists(conn, tx, table, column))
+                return;
+            using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {ddl};";
+            alter.ExecuteNonQuery();
+        }
+
+        AddCol("InventoryCountLines", "ObservedThroughMovementSeq", "ObservedThroughMovementSeq INTEGER NULL");
+        AddCol("InventoryCountLines", "ExpectedQtyAtObservation", "ExpectedQtyAtObservation INTEGER NULL");
+        AddCol("InventoryCountLines", "ObservationAccepted", "ObservationAccepted INTEGER NOT NULL DEFAULT 0");
+        AddCol("InventoryCountLines", "CountedAtUtc", "CountedAtUtc TEXT NULL");
+        AddCol("MedicineUnits", "UpdatedAtUtc", "UpdatedAtUtc TEXT NULL");
+
+        if (TableExists(conn, tx, "MedicineUnits") && ColumnExists(conn, tx, "MedicineUnits", "UpdatedAtUtc"))
+        {
+            using var stamp = conn.CreateCommand();
+            stamp.Transaction = tx;
+            stamp.CommandText = """
+                UPDATE MedicineUnits
+                SET UpdatedAtUtc = COALESCE(
+                    (SELECT m.UpdatedAtUtc FROM Medicines m WHERE m.Id = MedicineUnits.MedicineId),
+                    @Now)
+                WHERE UpdatedAtUtc IS NULL OR TRIM(UpdatedAtUtc) = '';
+                """;
+            stamp.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+            stamp.ExecuteNonQuery();
+        }
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (14, 'StockMovementSequenceAndCountObservation', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Stores who voided an invoice, when, and why. Does not rewrite existing sales.
+    /// </summary>
+    private static void ApplyMigration15(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+
+        void AddCol(string column, string ddl)
+        {
+            if (!TableExists(conn, tx, "Sales") || ColumnExists(conn, tx, "Sales", column))
+                return;
+            using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = $"ALTER TABLE Sales ADD COLUMN {ddl};";
+            alter.ExecuteNonQuery();
+        }
+
+        AddCol("VoidedAtUtc", "VoidedAtUtc TEXT NULL");
+        AddCol("VoidedByUserId", "VoidedByUserId TEXT NULL");
+        AddCol("VoidReason", "VoidReason TEXT NULL");
+
+        using var mig = conn.CreateCommand();
+        mig.Transaction = tx;
+        mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (15, 'SaleVoidDetails', @Now);";
+        mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        mig.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    /// <summary>
+    /// Adds return documents and their line portions. Does not change invoices,
+    /// sale lines, payments, stock, or any existing row.
+    /// </summary>
+    private static void ApplyMigration16(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        try
+        {
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = $"""
+                    CREATE TABLE SaleReturns (
+                        Id TEXT PRIMARY KEY,
+                        SaleId TEXT NOT NULL,
+                        ReturnNumber TEXT NOT NULL,
+                        ClientRequestId TEXT NULL,
+                        ReturnDateUtc TEXT NOT NULL,
+                        CreatedAtUtc TEXT NOT NULL,
+                        RecordedByUserId TEXT NOT NULL,
+                        ReturnReason TEXT NOT NULL,
+                        MerchandiseValueMinor INTEGER NOT NULL CHECK (MerchandiseValueMinor >= 0),
+                        DebtCancelledMinor INTEGER NOT NULL CHECK (DebtCancelledMinor >= 0),
+                        RefundMinor INTEGER NOT NULL CHECK (RefundMinor >= 0),
+                        RefundMethod TEXT NULL,
+                        CHECK (MerchandiseValueMinor = DebtCancelledMinor + RefundMinor),
+                        CHECK (RefundMethod IS NULL OR RefundMethod IN (
+                            '{PaymentMethods.Cash}', '{PaymentMethods.Card}',
+                            '{PaymentMethods.BankTransfer}', '{PaymentMethods.Other}')),
+                        CHECK (RefundMinor = 0 OR RefundMethod IS NOT NULL),
+                        FOREIGN KEY (SaleId) REFERENCES Sales(Id),
+                        FOREIGN KEY (RecordedByUserId) REFERENCES Users(Id)
+                    );
+
+                    CREATE UNIQUE INDEX UX_SaleReturns_ReturnNumber
+                        ON SaleReturns(ReturnNumber);
+                    CREATE UNIQUE INDEX UX_SaleReturns_ClientRequestId
+                        ON SaleReturns(ClientRequestId)
+                        WHERE ClientRequestId IS NOT NULL;
+                    CREATE INDEX IX_SaleReturns_SaleId_ReturnDateUtc
+                        ON SaleReturns(SaleId, ReturnDateUtc);
+
+                    CREATE TABLE SaleReturnItems (
+                        Id TEXT PRIMARY KEY,
+                        SaleReturnId TEXT NOT NULL,
+                        SaleItemId TEXT NOT NULL,
+                        Quantity INTEGER NOT NULL CHECK (Quantity >= 0),
+                        ValueMinor INTEGER NOT NULL CHECK (ValueMinor >= 0),
+                        Disposition TEXT NOT NULL,
+                        WriteOffReason TEXT NULL,
+                        MedicineId TEXT NOT NULL,
+                        MedicineArabicName TEXT NOT NULL,
+                        BatchId TEXT NULL,
+                        BatchNumber TEXT NULL,
+                        ExpiryDate TEXT NULL,
+                        UnitCostMinor INTEGER NOT NULL CHECK (UnitCostMinor >= 0),
+                        CHECK (
+                            (Disposition = '{SaleReturnDispositions.Resellable}' AND WriteOffReason IS NULL)
+                            OR (Disposition = '{SaleReturnDispositions.WriteOff}' AND WriteOffReason IN (
+                                '{SaleReturnWriteOffReasons.Expired}',
+                                '{SaleReturnWriteOffReasons.Damaged}',
+                                '{SaleReturnWriteOffReasons.Unfit}'))
+                        ),
+                        FOREIGN KEY (SaleReturnId) REFERENCES SaleReturns(Id),
+                        FOREIGN KEY (SaleItemId) REFERENCES SaleItems(Id),
+                        FOREIGN KEY (MedicineId) REFERENCES Medicines(Id),
+                        FOREIGN KEY (BatchId) REFERENCES MedicineBatches(Id)
+                    );
+
+                    CREATE INDEX IX_SaleReturnItems_SaleReturnId
+                        ON SaleReturnItems(SaleReturnId);
+                    CREATE INDEX IX_SaleReturnItems_SaleItemId
+                        ON SaleReturnItems(SaleItemId);
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+
+            foreach (var table in new[] { "SaleReturns", "SaleReturnItems" })
+            {
+                using var check = conn.CreateCommand();
+                check.Transaction = tx;
+                check.CommandText = $"PRAGMA foreign_key_check({table});";
+                using var problems = check.ExecuteReader();
+                if (problems.Read())
+                    throw new InvalidOperationException("فشل التحقق من علاقات المرتجعات. تم التراجع عن الترحيل.");
+            }
+
+            using var mig = conn.CreateCommand();
+            mig.Transaction = tx;
+            mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (16, 'SaleReturns', @Now);";
+            mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+            mig.ExecuteNonQuery();
+            tx.Commit();
+        }
+        catch
+        {
+            tx.Rollback();
+            throw;
+        }
     }
 
     private static bool TableExists(SqliteConnection conn, SqliteTransaction tx, string table)

@@ -12,7 +12,7 @@ public sealed class SalesCustomersAndPaymentsTests
     {
         var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var medicine = fx.Medicines.Save(new Medicine
+        var medicine = fx.SaveMedicine(new Medicine
         {
             ArabicName = "Amoxicillin",
             Unit = "علبة",
@@ -20,10 +20,10 @@ public sealed class SalesCustomersAndPaymentsTests
             DefaultPurchasePriceMinor = 600,
             IsActive = true
         });
-        fx.Medicines.AddOrAdjustBatch(
+        fx.AdjustBatch(
             medicine.Id, "BATCH-S1", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"),
             qty, 600, StockMovementTypes.PurchaseIn, "test stock");
-        var customer = fx.Customers.Save(new Customer { Name = "محمد أحمد", Phone = "0911111111" });
+        var customer = fx.SaveCustomer(new Customer { Name = "محمد أحمد", Phone = "0911111111" });
         return (fx, admin, medicine, customer);
     }
 
@@ -42,11 +42,11 @@ public sealed class SalesCustomersAndPaymentsTests
     {
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var m1 = fx.Medicines.Save(new Medicine { ArabicName = "Med A", SalePriceMinor = 500, IsActive = true, Unit = "علبة" });
-        var m2 = fx.Medicines.Save(new Medicine { ArabicName = "Med B", SalePriceMinor = 800, IsActive = true, Unit = "علبة" });
-        fx.Medicines.AddOrAdjustBatch(m1.Id, "A1", DateTime.Today.AddMonths(6).ToString("yyyy-MM-dd"), 10, 200, StockMovementTypes.PurchaseIn, null);
-        fx.Medicines.AddOrAdjustBatch(m1.Id, "A2", DateTime.Today.AddMonths(12).ToString("yyyy-MM-dd"), 10, 250, StockMovementTypes.PurchaseIn, null);
-        fx.Medicines.AddOrAdjustBatch(m2.Id, "B1", DateTime.Today.AddMonths(8).ToString("yyyy-MM-dd"), 10, 400, StockMovementTypes.PurchaseIn, null);
+        var m1 = fx.SaveMedicine(new Medicine { ArabicName = "Med A", SalePriceMinor = 500, IsActive = true, Unit = "علبة" });
+        var m2 = fx.SaveMedicine(new Medicine { ArabicName = "Med B", SalePriceMinor = 800, IsActive = true, Unit = "علبة" });
+        fx.AdjustBatch(m1.Id, "A1", DateTime.Today.AddMonths(6).ToString("yyyy-MM-dd"), 10, 200, StockMovementTypes.PurchaseIn, null);
+        fx.AdjustBatch(m1.Id, "A2", DateTime.Today.AddMonths(12).ToString("yyyy-MM-dd"), 10, 250, StockMovementTypes.PurchaseIn, null);
+        fx.AdjustBatch(m2.Id, "B1", DateTime.Today.AddMonths(8).ToString("yyyy-MM-dd"), 10, 400, StockMovementTypes.PurchaseIn, null);
 
         var sale = fx.Sales.CompleteSale(new SaleCheckoutRequest
         {
@@ -73,7 +73,7 @@ public sealed class SalesCustomersAndPaymentsTests
     public void Lookup_ByNameAndBarcode()
     {
         using var fx = new TestDatabaseFixture();
-        fx.Medicines.Save(new Medicine { ArabicName = "Panadol Extra", Barcode = "628100000001", SalePriceMinor = 300, IsActive = true, Unit = "أقراص" });
+        fx.SaveMedicine(new Medicine { ArabicName = "Panadol Extra", Barcode = "628100000001", SalePriceMinor = 300, IsActive = true, Unit = "أقراص" });
         Assert.Contains(fx.Medicines.Search("Panadol"), m => m.ArabicName.Contains("Panadol"));
         Assert.Contains(fx.Medicines.Search("628100000001"), m => m.Barcode == "628100000001");
     }
@@ -87,8 +87,8 @@ public sealed class SalesCustomersAndPaymentsTests
             Assert.ThrowsAny<Exception>(() => fx.Sales.CompleteSale(SaleReq(admin, medicine, 5, 1000, 5000)));
             Assert.Equal(2, fx.Medicines.GetById(medicine.Id)!.TotalQuantity);
 
-            var expired = fx.Medicines.Save(new Medicine { ArabicName = "Expired Only", SalePriceMinor = 100, IsActive = true, Unit = "علبة" });
-            fx.Medicines.AddOrAdjustBatch(expired.Id, "E1", DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd"), 5, 50, StockMovementTypes.PurchaseIn, null);
+            var expired = fx.SaveMedicine(new Medicine { ArabicName = "Expired Only", SalePriceMinor = 100, IsActive = true, Unit = "علبة" });
+            fx.AdjustBatch(expired.Id, "E1", DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd"), 5, 50, StockMovementTypes.PurchaseIn, null);
             Assert.ThrowsAny<Exception>(() => fx.Sales.CompleteSale(SaleReq(admin, expired, 1, 100, 100)));
         }
     }
@@ -98,9 +98,9 @@ public sealed class SalesCustomersAndPaymentsTests
     {
         using var fx = new TestDatabaseFixture();
         var svc = new CustomerAccountService(fx.Customers, fx.Sales);
-        Assert.Throws<ArgumentException>(() => svc.RegisterOrUpdate(new Customer { Name = "  " }));
+        Assert.Throws<ArgumentException>(() => svc.AsAdmin(fx, new Customer { Name = "  " }));
 
-        var c = svc.RegisterOrUpdate(new Customer { Name = "سارة", Phone = null });
+        var c = svc.AsAdmin(fx, new Customer { Name = "سارة", Phone = null });
         Assert.Equal(0, c.BalanceMinor);
         Assert.Contains(svc.Search("سارة"), x => x.Id == c.Id);
         Assert.Equal(0, svc.GetOverview().TotalOutstandingMinor);
@@ -240,9 +240,9 @@ public sealed class SalesCustomersAndPaymentsTests
             using (var fx = new TestDatabaseFixture(dbPath, deleteOnDispose: false))
             {
                 var admin = fx.Users.Authenticate("admin", "1234")!;
-                var med = fx.Medicines.Save(new Medicine { ArabicName = "TestMed", SalePriceMinor = 500, IsActive = true, Unit = "علبة" });
-                fx.Medicines.AddOrAdjustBatch(med.Id, "B1", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"), 20, 200, StockMovementTypes.PurchaseIn, null);
-                var customer = fx.Customers.Save(new Customer { Name = "زبون آجل" });
+                var med = fx.SaveMedicine(new Medicine { ArabicName = "TestMed", SalePriceMinor = 500, IsActive = true, Unit = "علبة" });
+                fx.AdjustBatch(med.Id, "B1", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"), 20, 200, StockMovementTypes.PurchaseIn, null);
+                var customer = fx.SaveCustomer(new Customer { Name = "زبون آجل" });
                 customerId = customer.Id;
                 var sale = fx.Sales.CompleteSale(SaleReq(admin, med, 5, 500, 0, customer.Id));
                 saleId = sale.Id;

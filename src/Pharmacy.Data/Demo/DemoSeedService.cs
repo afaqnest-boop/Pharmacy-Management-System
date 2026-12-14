@@ -103,11 +103,20 @@ public sealed class DemoSeedService
         "تجارة الفارابي", "إمداد الحكمة", "شركة اليقينسمين الطبية", "توريد البركة"
     ];
 
+    public static void EnsureNotLiveDatabase(string dbPath)
+    {
+        var full = Path.GetFullPath(dbPath);
+        var live = Path.GetFullPath(SqliteConnectionFactory.GetDefaultDatabasePath());
+        if (string.Equals(full, live, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("لا يمكن تعبئة البيانات التجريبية في قاعدة بيانات الصيدلية الحية.");
+    }
+
     public static DemoSeedReport Run(string? databasePath = null)
     {
         var dbPath = string.IsNullOrWhiteSpace(databasePath)
             ? SqliteConnectionFactory.GetDemoDatabasePath()
             : databasePath;
+        EnsureNotLiveDatabase(dbPath);
 
         var factory = new SqliteConnectionFactory(dbPath);
         var uow = new SqliteUnitOfWork(factory);
@@ -124,8 +133,8 @@ public sealed class DemoSeedService
         var admin = users.Authenticate("admin", "1234")
             ?? users.GetAll().First(u => u.Role == UserRoles.Admin && u.IsActive);
 
-        report.UsersInserted += EnsureCashier(users, "cashier", "كاشير تجريبي 1", "1234");
-        report.UsersInserted += EnsureCashier(users, "cashier2", "كاشير تجريبي 2", "1234");
+        report.UsersInserted += EnsureCashier(users, "cashier", "كاشير تجريبي 1", "1234", admin.Id);
+        report.UsersInserted += EnsureCashier(users, "cashier2", "كاشير تجريبي 2", "1234", admin.Id);
         var cashier = users.Authenticate("cashier", "1234") ?? admin;
         var cashier2 = users.Authenticate("cashier2", "1234") ?? cashier;
 
@@ -153,7 +162,7 @@ public sealed class DemoSeedService
                 SalePriceMinor = sale,
                 ReorderLevel = i >= 35 ? 40 : 8,
                 IsActive = true
-            });
+            }, admin.Id);
             medIds.Add(saved.Id);
             report.MedicinesInserted++;
 
@@ -165,7 +174,7 @@ public sealed class DemoSeedService
                 [
                     (PackagingUnitNames.Pack, 10),
                     (PackagingUnitNames.Carton, i % 2 == 0 ? 100 : 120)
-                ]);
+                ], admin.Id);
             }
         }
 
@@ -185,7 +194,7 @@ public sealed class DemoSeedService
                 Name = $"تجريبي — {SupplierNames[i]}",
                 Phone = phone,
                 Notes = $"DEMO-SUP-{(i + 1):00}"
-            });
+            }, admin.Id);
             supplierIds.Add(s.Id);
             report.SuppliersInserted++;
         }
@@ -207,7 +216,7 @@ public sealed class DemoSeedService
                 Phone = phone,
                 Address = "صنعاء — بيانات تجريبية",
                 Notes = $"DEMO-CUS-{(i + 1):00}"
-            });
+            }, admin.Id);
             customerIds.Add(c.Id);
             report.CustomersInserted++;
         }
@@ -289,7 +298,8 @@ public sealed class DemoSeedService
                     quantityDelta: 6,
                     unitCostMinor: cost,
                     movementType: StockMovementTypes.Adjustment,
-                    notes: "تشغيلة منتهية تجريبية DEMO");
+                    notes: "تشغيلة منتهية تجريبية DEMO",
+                    actingUserId: admin.Id);
                 report.BatchesInserted++;
                 report.AdjustmentsInserted++;
             }
@@ -306,7 +316,8 @@ public sealed class DemoSeedService
                         quantityDelta: 25,
                         unitCostMinor: cost,
                         movementType: StockMovementTypes.Adjustment,
-                        notes: "مخزون إضافي تجريبي DEMO");
+                        notes: "مخزون إضافي تجريبي DEMO",
+                        actingUserId: admin.Id);
                     report.BatchesInserted++;
                     report.AdjustmentsInserted++;
                 }
@@ -329,7 +340,8 @@ public sealed class DemoSeedService
                     quantityDelta: -2,
                     unitCostMinor: Catalog[i].Cost,
                     movementType: StockMovementTypes.Adjustment,
-                    notes: adjKey);
+                    notes: adjKey,
+                    actingUserId: admin.Id);
                 UpsertSetting(factory, adjKey, "1");
                 report.AdjustmentsInserted++;
             }
@@ -449,7 +461,7 @@ public sealed class DemoSeedService
         return report;
     }
 
-    private static int EnsureCashier(UserRepository users, string username, string fullName, string password)
+    private static int EnsureCashier(UserRepository users, string username, string fullName, string password, string actingUserId)
     {
         if (users.Authenticate(username, password) is not null)
             return 0;
@@ -462,7 +474,8 @@ public sealed class DemoSeedService
             fullName,
             UserRoles.Cashier,
             jobDescription: "كاشير تجريبي",
-            allowedTabs: AppNavKeys.DefaultsCsvForRole(UserRoles.Cashier));
+            allowedTabs: AppNavKeys.DefaultsCsvForRole(UserRoles.Cashier),
+            actingUserId: actingUserId);
         return 1;
     }
 

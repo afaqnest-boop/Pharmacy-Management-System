@@ -14,6 +14,13 @@ public static class SaleStatuses
 {
     public const string Completed = "Completed";
     public const string Voided = "Voided";
+
+    public static string Describe(string? status) => status switch
+    {
+        Completed => "مكتملة",
+        Voided => "ملغاة",
+        _ => status ?? ""
+    };
 }
 
 public sealed class Sale
@@ -34,6 +41,12 @@ public sealed class Sale
     public long PaidAmountMinor { get; set; }
     public long ChangeAmountMinor { get; set; }
     public long RemainingMinor => Math.Max(0, NetTotalMinor - PaidAmountMinor);
+
+    /// <summary>Debt cancelled by posted returns. PaidAmountMinor is not reduced by this amount.</summary>
+    public long ReturnDebtCancelledMinor { get; set; }
+
+    /// <summary>Unpaid debt still collectible after returns. Original payments stay unchanged.</summary>
+    public long CollectibleRemainingMinor => Math.Max(0, RemainingMinor - ReturnDebtCancelledMinor);
     public string PaymentStatus { get; set; } = SalePaymentStatuses.Paid;
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
     public string? ClientRequestId { get; set; }
@@ -41,6 +54,10 @@ public sealed class Sale
     public string CashierUserId { get; set; } = string.Empty;
     public string? CashierFullName { get; set; }
     public string CreatedAtUtc { get; set; } = string.Empty;
+    public string? VoidedAtUtc { get; set; }
+    public string? VoidedByUserId { get; set; }
+    public string? VoidedByFullName { get; set; }
+    public string? VoidReason { get; set; }
     public List<SaleItem> Items { get; set; } = [];
 }
 

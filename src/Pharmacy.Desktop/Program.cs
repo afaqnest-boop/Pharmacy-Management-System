@@ -75,7 +75,9 @@ internal static class Program
                 }
                 if (dirty)
                 {
-                    services.Settings.SaveSettings(s, enqueueSync: false);
+                    var demoAdmin = services.Users.Authenticate("admin", "1234")
+                        ?? throw new InvalidOperationException("المستخدم غير محدد.");
+                    services.Settings.SaveSettings(s, enqueueSync: false, actingUserId: demoAdmin.Id);
                     services.RefreshSettings();
                 }
             }

@@ -1,0 +1,55 @@
+using Pharmacy.Core.Entities;
+
+namespace Pharmacy.Core.Security;
+
+public enum PharmacyOperation
+{
+    SaleCheckout,
+    SaleVoid,
+    SaleReturn,
+    CustomerWrite,
+    InventoryWrite,
+    InventoryCountDraft,
+    InventoryCountManage,
+    PurchaseReceive,
+    SupplierWrite,
+    UserAdmin,
+    SettingsWrite,
+    PackagingBase
+}
+
+/// <summary>
+/// Tab and role checks shared by desktop and a future API. Call inside the business transaction.
+/// </summary>
+public static class OperationAuthorization
+{
+    public static void Require(User user, PharmacyOperation operation)
+    {
+        if (!user.IsActive || user.DeletedAtUtc is not null)
+            throw new InvalidOperationException("المستخدم غير نشط.");
+
+        var tabs = AppNavKeys.ResolveFor(user);
+        var admin = string.Equals(user.Role, UserRoles.Admin, StringComparison.OrdinalIgnoreCase);
+        var ok = operation switch
+        {
+            PharmacyOperation.SaleCheckout => tabs.Contains(AppNavKeys.Pos),
+            PharmacyOperation.SaleVoid => admin,
+            PharmacyOperation.SaleReturn => admin,
+            PharmacyOperation.CustomerWrite => tabs.Contains(AppNavKeys.Customers),
+            PharmacyOperation.InventoryWrite => admin && tabs.Contains(AppNavKeys.Inventory),
+            PharmacyOperation.InventoryCountDraft => tabs.Contains(AppNavKeys.InventoryCount),
+            PharmacyOperation.InventoryCountManage => admin && tabs.Contains(AppNavKeys.InventoryCount),
+            PharmacyOperation.PurchaseReceive => tabs.Contains(AppNavKeys.Purchases),
+            PharmacyOperation.SupplierWrite => tabs.Contains(AppNavKeys.Suppliers),
+            PharmacyOperation.UserAdmin => tabs.Contains(AppNavKeys.Users),
+            PharmacyOperation.SettingsWrite => tabs.Contains(AppNavKeys.Settings),
+            PharmacyOperation.PackagingBase => tabs.Contains(AppNavKeys.Pos)
+                || tabs.Contains(AppNavKeys.Purchases)
+                || tabs.Contains(AppNavKeys.Inventory),
+            _ => false
+        };
+
+        if (!ok)
+            throw new InvalidOperationException("ليست لديك صلاحية لهذه العملية.");
+    }
+}

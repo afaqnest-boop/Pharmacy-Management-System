@@ -36,6 +36,14 @@ public sealed class AppServices : IDisposable
     public SyncCoordinator SyncCoordinator { get; }
 
     public User? CurrentUser { get; set; }
+
+    public string RequireUserId()
+    {
+        var id = CurrentUser?.Id;
+        if (string.IsNullOrWhiteSpace(id))
+            throw new InvalidOperationException("يجب تسجيل الدخول قبل تنفيذ العملية.");
+        return id;
+    }
     public PharmacySettings CurrentSettings { get; private set; }
 
     public AppServices(string? databasePath = null)

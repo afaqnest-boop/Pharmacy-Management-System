@@ -402,11 +402,8 @@ public sealed class UserEditorForm : KryptonForm
                     _txtFullName.Text,
                     role,
                     _txtJob.Text,
-                    tabs);
-                _services.UserActivity.Log(
-                    _services.CurrentUser?.Id ?? SavedUser.Id,
-                    UserActivityActions.UserCreated,
-                    $"إنشاء المستخدم «{SavedUser.Username}» ({(role == UserRoles.Admin ? "مدير" : "كاشير")})");
+                    tabs,
+                    _services.RequireUserId());
             }
             else
             {
@@ -418,7 +415,9 @@ public sealed class UserEditorForm : KryptonForm
                     _existing.IsActive,
                     newPassword: newPass,
                     jobDescription: _txtJob.Text,
-                    allowedTabs: tabs);
+                    allowedTabs: tabs,
+                    actingUserId: _services.RequireUserId(),
+                    activityAction: UserActivityActions.UserUpdated);
                 SavedUser = new User
                 {
                     Id = _existing.Id,
@@ -429,10 +428,6 @@ public sealed class UserEditorForm : KryptonForm
                     AllowedTabs = tabs,
                     IsActive = _existing.IsActive
                 };
-                _services.UserActivity.Log(
-                    _services.CurrentUser?.Id ?? _existing.Id,
-                    UserActivityActions.UserUpdated,
-                    $"تعديل المستخدم والصلاحيات «{_existing.Username}»");
             }
 
             _services.SyncCoordinator.NotifyLocalChange();

@@ -243,6 +243,8 @@ public sealed class UserActivityForm : KryptonForm
     {
         UserActivityActions.Login => "تسجيل الدخول",
         UserActivityActions.SaleCompleted => "إتمام بيع",
+        UserActivityActions.SaleVoided => "إلغاء فاتورة",
+        UserActivityActions.SaleReturnRecorded => "تسجيل مرتجع",
         UserActivityActions.UserCreated => "إضافة مستخدم",
         UserActivityActions.UserUpdated => "تعديل مستخدم",
         UserActivityActions.PasswordChanged => "تغيير كلمة المرور",

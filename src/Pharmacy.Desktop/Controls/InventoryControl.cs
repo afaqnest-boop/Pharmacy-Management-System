@@ -396,7 +396,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
 
         if (res != DialogResult.Yes) return;
 
-        _services.Medicines.SoftDelete(med.Id);
+        _services.Medicines.SoftDelete(med.Id, _services.RequireUserId());
         _services.SyncCoordinator.NotifyLocalChange();
         RefreshData();
     }
@@ -755,7 +755,8 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
                     qty,
                     Money.FromDecimal(_numCost.Value),
                     type,
-                    _txtNotes.Text.Trim());
+                    _txtNotes.Text.Trim(),
+                    _services.RequireUserId());
 
                 DialogResult = DialogResult.OK;
                 Close();

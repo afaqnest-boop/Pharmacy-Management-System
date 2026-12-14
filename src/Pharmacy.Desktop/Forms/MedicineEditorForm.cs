@@ -322,14 +322,15 @@ public sealed class MedicineEditorForm : KryptonForm
             med.ReorderLevel = (int)_numReorder.Value;
             med.IsActive = true;
 
-            SavedMedicine = _services.MedicineRegistration.RegisterOrUpdate(med);
+            var userId = _services.RequireUserId();
+            SavedMedicine = _services.MedicineRegistration.RegisterOrUpdate(med, userId);
 
             var extras = new List<(string NameAr, int Factor)>();
             if (_numPackFactor.Value >= 1)
                 extras.Add((PackagingUnitNames.Pack, (int)_numPackFactor.Value));
             if (_numCartonFactor.Value >= 1)
                 extras.Add((PackagingUnitNames.Carton, (int)_numCartonFactor.Value));
-            _services.MedicineUnits.ReplaceForMedicine(SavedMedicine.Id, extras);
+            _services.MedicineUnits.ReplaceForMedicine(SavedMedicine.Id, extras, userId);
 
             DialogResult = DialogResult.OK;
             Close();

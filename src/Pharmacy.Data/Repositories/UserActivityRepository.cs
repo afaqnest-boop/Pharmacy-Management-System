@@ -14,6 +14,25 @@ public sealed class UserActivityRepository
         _factory = factory;
     }
 
+    public static void Insert(SqliteConnection conn, SqliteTransaction tx, string userId, string action, string? details = null, string result = "نجاح")
+    {
+        if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(action))
+            throw new InvalidOperationException("سجل النشاط يتطلب مستخدماً وإجراءً.");
+
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO UserActivityLogs (UserId, Action, Details, Result, OccurredAtUtc)
+            VALUES (@UserId, @Action, @Details, @Result, @Now);
+            """;
+        cmd.Parameters.AddWithValue("@UserId", userId);
+        cmd.Parameters.AddWithValue("@Action", action);
+        cmd.Parameters.AddWithValue("@Details", (object?)details ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Result", string.IsNullOrWhiteSpace(result) ? "نجاح" : result);
+        cmd.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+        cmd.ExecuteNonQuery();
+    }
+
     public void Log(string userId, string action, string? details = null, string result = "نجاح")
     {
         if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(action))

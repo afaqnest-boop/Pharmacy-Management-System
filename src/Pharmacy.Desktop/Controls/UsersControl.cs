@@ -355,11 +355,9 @@ public sealed class UsersControl : UserControl, IRefreshableScreen
                 user.Role,
                 nextActive,
                 jobDescription: user.JobDescription,
-                allowedTabs: user.AllowedTabs);
-            _services.UserActivity.Log(
-                _services.CurrentUser?.Id ?? user.Id,
-                nextActive ? UserActivityActions.UserActivated : UserActivityActions.UserDeactivated,
-                $"{(nextActive ? "تفعيل" : "تعطيل")} المستخدم «{user.Username}»");
+                allowedTabs: user.AllowedTabs,
+                actingUserId: _services.RequireUserId(),
+                activityAction: nextActive ? UserActivityActions.UserActivated : UserActivityActions.UserDeactivated);
             _services.SyncCoordinator.NotifyLocalChange();
             RefreshUsers();
         }

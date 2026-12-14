@@ -3,8 +3,10 @@ using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Medicines;
+using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
+using Pharmacy.Data.Security;
 
 namespace Pharmacy.Data.Repositories;
 
@@ -113,7 +115,7 @@ public sealed class MedicineRepository
         return list;
     }
 
-    public Medicine Save(Medicine medicine)
+    public Medicine Save(Medicine medicine, string? actingUserId = null)
     {
         MedicineRegistrationRules.ValidateForRegistration(
             medicine.ArabicName,
@@ -124,8 +126,9 @@ public sealed class MedicineRepository
 
         try
         {
-            return _uow.Execute((conn, tx) =>
+            return _uow.ExecuteImmediate((conn, tx) =>
             {
+                var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryWrite);
                 var now = UtcClock.NowIso();
                 if (string.IsNullOrWhiteSpace(medicine.Id))
                     medicine.Id = Guid.NewGuid().ToString("D");
@@ -193,6 +196,8 @@ public sealed class MedicineRepository
                 medicine.PackagingUnits = LoadPackagingUnitsInTx(conn, tx, medicine.Id);
                 // schemaVersion 2: payload may include PackagingUnits; base qty remains source of truth elsewhere.
                 SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Medicine, medicine.Id, SyncOperations.Upsert, medicine, schemaVersion: 2);
+                MedicineUnitRepository.EnqueuePackaging(conn, tx, medicine.Id, medicine.PackagingUnits);
+                UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.MedicineSaved, medicine.ArabicName);
                 return medicine;
             });
         }
@@ -236,10 +241,11 @@ public sealed class MedicineRepository
         return list;
     }
 
-    public void SoftDelete(string medicineId)
+    public void SoftDelete(string medicineId, string? actingUserId = null)
     {
-        _uow.Execute((conn, tx) =>
+        _uow.ExecuteImmediate((conn, tx) =>
         {
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryWrite);
             var now = UtcClock.NowIso();
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -258,6 +264,7 @@ public sealed class MedicineRepository
                 DeletedAtUtc = now,
                 UpdatedAtUtc = now
             });
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.MedicineSaved, medicineId);
         });
     }
 
@@ -271,13 +278,15 @@ public sealed class MedicineRepository
         int quantityDelta,
         long unitCostMinor,
         string movementType,
-        string? notes = null)
+        string? notes = null,
+        string? actingUserId = null)
     {
         if (quantityDelta == 0)
             throw new ArgumentException("كمية التعديل يجب ألا تساوي صفراً.");
 
-        return _uow.Execute((conn, tx) =>
+        return _uow.ExecuteImmediate((conn, tx) =>
         {
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryWrite);
             var now = UtcClock.NowIso();
             var (pharmacyId, deviceId, _) = SqliteUnitOfWork.GetSyncIdentity(conn, tx);
             var cleanBatch = string.IsNullOrWhiteSpace(batchNumber) ? $"B-{DateTime.UtcNow:yyyyMMdd}" : batchNumber.Trim();
@@ -388,37 +397,18 @@ public sealed class MedicineRepository
                 OccurredAtUtc = now
             };
 
-            using var movCmd = conn.CreateCommand();
-            movCmd.Transaction = tx;
-            movCmd.CommandText = """
-                INSERT INTO StockMovements (
-                    Id, PharmacyId, DeviceId, MedicineId, BatchId, MovementType,
-                    QuantityDelta, UnitCostMinor, ReferenceType, ReferenceId, Notes, OccurredAtUtc
-                ) VALUES (
-                    @Id, @PharmacyId, @DeviceId, @MedicineId, @BatchId, @MovementType,
-                    @Delta, @Cost, @RefType, @RefId, @Notes, @Now
-                );
-                """;
-            movCmd.Parameters.AddWithValue("@Id", movement.Id);
-            movCmd.Parameters.AddWithValue("@PharmacyId", movement.PharmacyId);
-            movCmd.Parameters.AddWithValue("@DeviceId", movement.DeviceId);
-            movCmd.Parameters.AddWithValue("@MedicineId", movement.MedicineId);
-            movCmd.Parameters.AddWithValue("@BatchId", movement.BatchId);
-            movCmd.Parameters.AddWithValue("@MovementType", movement.MovementType);
-            movCmd.Parameters.AddWithValue("@Delta", movement.QuantityDelta);
-            movCmd.Parameters.AddWithValue("@Cost", movement.UnitCostMinor);
-            movCmd.Parameters.AddWithValue("@RefType", movement.ReferenceType);
-            movCmd.Parameters.AddWithValue("@RefId", movement.ReferenceId);
-            movCmd.Parameters.AddWithValue("@Notes", (object?)movement.Notes ?? DBNull.Value);
-            movCmd.Parameters.AddWithValue("@Now", movement.OccurredAtUtc);
-            movCmd.ExecuteNonQuery();
-
-            SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.StockMovement, movement.Id, SyncOperations.Append, new
+            StockLedger.Insert(conn, tx, movement);
+            if (movement.QuantityDelta != 0)
             {
-                Batch = batch,
-                Movement = movement
-            });
+                SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.StockMovement, movement.Id, SyncOperations.Append, new
+                {
+                    Batch = batch,
+                    Movement = movement
+                });
+            }
 
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.StockAdjusted,
+                $"{batch.BatchNumber} {movement.QuantityDelta}");
             return batch;
         });
     }

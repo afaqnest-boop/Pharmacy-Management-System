@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Sync;
 using Pharmacy.Core.Inventory;
 using Pharmacy.Data.Repositories;
 using Xunit;
@@ -25,7 +27,7 @@ public sealed class PackagingUnitTests
         var admin = fx.Users.Authenticate("admin", "1234")!;
         var units = new MedicineUnitRepository(fx.Factory, fx.UnitOfWork);
 
-        var med = fx.Medicines.Save(new Medicine
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "دواء عبوة",
             Barcode = "PACK-PUR-1",
@@ -33,7 +35,7 @@ public sealed class PackagingUnitTests
             SalePriceMinor = 200,
             ReorderLevel = 5
         });
-        units.ReplaceForMedicine(med.Id, [(PackagingUnitNames.Pack, 10), (PackagingUnitNames.Carton, 100)]);
+        units.ReplaceForMedicine(med.Id, [(PackagingUnitNames.Pack, 10), (PackagingUnitNames.Carton, 100)], fx.Admin.Id);
 
         // Receive 2 باكت @ 1000 minor each → 20 حبة @ 100 minor/base
         fx.Purchases.CreatePurchase(new PurchaseCreateRequest
@@ -70,7 +72,7 @@ public sealed class PackagingUnitTests
         var admin = fx.Users.Authenticate("admin", "1234")!;
         var units = new MedicineUnitRepository(fx.Factory, fx.UnitOfWork);
 
-        var med = fx.Medicines.Save(new Medicine
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "بيع بالباكت",
             Barcode = "PACK-POS-1",
@@ -78,9 +80,9 @@ public sealed class PackagingUnitTests
             SalePriceMinor = 100,
             ReorderLevel = 5
         });
-        units.ReplaceForMedicine(med.Id, [(PackagingUnitNames.Pack, 10)]);
+        units.ReplaceForMedicine(med.Id, [(PackagingUnitNames.Pack, 10)], fx.Admin.Id);
 
-        fx.Medicines.AddOrAdjustBatch(
+        fx.AdjustBatch(
             med.Id, "LOT-S1", DateTime.Today.AddMonths(6).ToString("yyyy-MM-dd"),
             quantityDelta: 50, unitCostMinor: 50,
             movementType: StockMovementTypes.PurchaseIn, notes: "seed");
@@ -124,7 +126,7 @@ public sealed class PackagingUnitTests
     {
         using var fx = new TestDatabaseFixture();
         var units = new MedicineUnitRepository(fx.Factory, fx.UnitOfWork);
-        var med = fx.Medicines.Save(new Medicine
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "وحدة أساسية",
             Barcode = "PACK-BASE-1",
@@ -138,5 +140,42 @@ public sealed class PackagingUnitTests
         fx.Initializer.Initialize();
         list = units.ListForMedicine(med.Id);
         Assert.Single(list, u => u.UnitNameAr == PackagingUnitNames.Base);
+    }
+
+    [Fact]
+    public void PackagingPull_AppliesNewerFactor_AndSecondApplyIsIdempotent()
+    {
+        using var fx = new TestDatabaseFixture();
+        var med = fx.SaveMedicine(new Medicine
+        {
+            ArabicName = "تعبئة مزامنة",
+            SalePriceMinor = 100,
+            IsActive = true
+        });
+        var payload = new MedicinePackagingPayload
+        {
+            MedicineId = med.Id,
+            UpdatedAtUtc = "2099-01-01T00:00:00.000Z",
+            Units =
+            [
+                new MedicineUnit { UnitNameAr = PackagingUnitNames.Base, FactorToBase = 1, SortOrder = 0 },
+                new MedicineUnit { UnitNameAr = PackagingUnitNames.Pack, FactorToBase = 12, SortOrder = 1 }
+            ]
+        };
+        var ev = new SyncPullEvent
+        {
+            EventId = Guid.NewGuid().ToString("D"),
+            AggregateType = SyncAggregateTypes.MedicinePackaging,
+            AggregateId = med.Id,
+            Operation = SyncOperations.Upsert,
+            PayloadJson = JsonSerializer.Serialize(payload),
+            UpdatedAtUtc = payload.UpdatedAtUtc
+        };
+        fx.SyncRepo.ApplyPulledEvents([ev], null);
+        fx.SyncRepo.ApplyPulledEvents([ev], null);
+
+        var units = new MedicineUnitRepository(fx.Factory, fx.UnitOfWork).ListForMedicine(med.Id);
+        Assert.Contains(units, u => u.UnitNameAr == PackagingUnitNames.Pack && u.FactorToBase == 12 && u.IsActive);
+        Assert.Single(units, u => u.UnitNameAr == PackagingUnitNames.Pack);
     }
 }

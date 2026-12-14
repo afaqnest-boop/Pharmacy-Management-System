@@ -1,5 +1,7 @@
+using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -14,6 +16,7 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
     private readonly MetricCard _cardExpiry = new() { Dock = DockStyle.Fill, Title = "قرب انتهاء الصلاحية", Accent = AppTheme.Danger };
     private readonly LightSalesChart _chart = new() { Dock = DockStyle.Fill };
     private readonly RecentSalesList _recent = new() { Dock = DockStyle.Fill };
+    private readonly KryptonButton _btnSalesHistory = new() { Text = "عرض السجل" };
     private readonly TableLayoutPanel _cards;
     private readonly TableLayoutPanel _lower;
     private readonly TableLayoutPanel _root;
@@ -52,8 +55,10 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
         };
         _lower.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
         _lower.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+        AppTheme.StyleToolbarButton(_btnSalesHistory);
+        _btnSalesHistory.Click += (_, _) => OpenSalesHistory();
         _lower.Controls.Add(WrapCard("مبيعات آخر 7 أيام", _chart), 0, 0);
-        _lower.Controls.Add(WrapCard("آخر عمليات البيع", _recent), 1, 0);
+        _lower.Controls.Add(WrapCard("آخر عمليات البيع", _recent, _btnSalesHistory), 1, 0);
 
         _root = new TableLayoutPanel
         {
@@ -72,7 +77,7 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
         Resize += (_, _) => Arrange();
     }
 
-    private static Panel WrapCard(string title, Control body)
+    private static Panel WrapCard(string title, Control body, KryptonButton? action = null)
     {
         var card = AppTheme.CreateCardPanel(new Padding(18, 16, 18, 16));
         card.Dock = DockStyle.Fill;
@@ -81,13 +86,21 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
 
         using var headerFont = AppTheme.FontBold(12f);
         var headerH = Math.Max(TextRenderer.MeasureText("أج", headerFont).Height + 16, 44);
-        var header = new Label
+        if (action is not null)
+            headerH = Math.Max(headerH, action.Height + 8);
+        var header = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = headerH,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No
+        };
+        var titleLabel = new Label
         {
             Text = title.StartsWith('\u200F') ? title : "\u200F" + title,
             Font = AppTheme.FontBold(12f),
             ForeColor = AppTheme.TextPrimary,
-            Dock = DockStyle.Top,
-            Height = headerH,
+            Dock = DockStyle.Fill,
             AutoEllipsis = false,
             UseCompatibleTextRendering = true,
             TextAlign = ContentAlignment.TopRight,
@@ -95,12 +108,27 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
             BackColor = Color.White,
             Padding = new Padding(4, 6, 4, 6)
         };
+        header.Controls.Add(titleLabel);
+        if (action is not null)
+        {
+            action.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            action.Location = new Point(4, Math.Max(0, (headerH - action.Height) / 2));
+            header.Controls.Add(action);
+        }
 
         body.Dock = DockStyle.Fill;
         body.RightToLeft = RightToLeft.Yes;
         card.Controls.Add(body);
         card.Controls.Add(header);
         return card;
+    }
+
+    private void OpenSalesHistory()
+    {
+        using var dlg = new SalesHistoryForm(_services);
+        AppTheme.PolishText(dlg);
+        dlg.ShowDialog(FindForm());
+        RefreshData();
     }
 
     private void Arrange()

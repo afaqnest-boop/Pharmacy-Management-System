@@ -18,9 +18,9 @@ public sealed class ExpiredStockSalesTests
         var today = DateTime.Today.ToString("yyyy-MM-dd");
         var later = DateTime.Today.AddMonths(4).ToString("yyyy-MM-dd");
 
-        var expired = fx.Medicines.AddOrAdjustBatch(med.Id, "EXPIRED", yesterday, 8, Money.FromDecimal(10m), StockMovementTypes.Adjustment);
-        var dueToday = fx.Medicines.AddOrAdjustBatch(med.Id, "TODAY", today, 2, Money.FromDecimal(40m), StockMovementTypes.Adjustment);
-        var laterBatch = fx.Medicines.AddOrAdjustBatch(med.Id, "LATER", later, 5, Money.FromDecimal(70m), StockMovementTypes.Adjustment);
+        var expired = fx.AdjustBatch(med.Id, "EXPIRED", yesterday, 8, Money.FromDecimal(10m), StockMovementTypes.Adjustment);
+        var dueToday = fx.AdjustBatch(med.Id, "TODAY", today, 2, Money.FromDecimal(40m), StockMovementTypes.Adjustment);
+        var laterBatch = fx.AdjustBatch(med.Id, "LATER", later, 5, Money.FromDecimal(70m), StockMovementTypes.Adjustment);
 
         var byBarcode = fx.Medicines.FindByBarcode(med.Barcode!);
         var bySearch = fx.Medicines.Search(med.Barcode).Single();
@@ -79,7 +79,7 @@ public sealed class ExpiredStockSalesTests
         var admin = fx.Users.Authenticate("admin", "1234")!;
         var med = SaveMedicine(fx, "شراب منتهي", "622555000222");
 
-        var expired = fx.Medicines.AddOrAdjustBatch(
+        var expired = fx.AdjustBatch(
             med.Id,
             "OLD",
             DateTime.Today.AddDays(-10).ToString("yyyy-MM-dd"),
@@ -106,7 +106,7 @@ public sealed class ExpiredStockSalesTests
 
     private static Medicine SaveMedicine(TestDatabaseFixture fx, string name, string barcode)
     {
-        return fx.Medicines.Save(new Medicine
+        return fx.SaveMedicine(new Medicine
         {
             ArabicName = name,
             Barcode = barcode,

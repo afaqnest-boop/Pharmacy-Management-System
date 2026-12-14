@@ -205,7 +205,7 @@ public sealed class CustomerAccountForm : KryptonForm
                 UtcClock.FormatLocalDateTime(s.SaleDateUtc),
                 Money.Format(s.NetTotalMinor, cur),
                 Money.Format(s.PaidAmountMinor, cur),
-                Money.Format(s.RemainingMinor, cur),
+                Money.Format(s.CollectibleRemainingMinor, cur),
                 SalePaymentRules.DescribePaymentStatus(s.PaymentStatus));
             _gridSales.Rows[^1].Tag = s.Id;
         }
@@ -219,7 +219,7 @@ public sealed class CustomerAccountForm : KryptonForm
                 UtcClock.FormatLocalDateTime(s.SaleDateUtc),
                 Money.Format(s.NetTotalMinor, cur),
                 Money.Format(s.PaidAmountMinor, cur),
-                Money.Format(s.RemainingMinor, cur),
+                Money.Format(s.CollectibleRemainingMinor, cur),
                 SalePaymentRules.DescribePaymentStatus(s.PaymentStatus));
         }
 
@@ -251,22 +251,11 @@ public sealed class CustomerAccountForm : KryptonForm
         if (grid.SelectedRows.Count == 0) return;
         var saleId = grid.SelectedRows[0].Tag as string;
         if (string.IsNullOrWhiteSpace(saleId)) return;
-        var sale = _services.Sales.GetById(saleId);
-        if (sale is null) return;
-
-        var cur = _services.CurrentSettings.CurrencySymbol;
-        var lines = string.Join("\n", sale.Items.Select(i =>
-            $"• {i.MedicineArabicName} × {i.Quantity} = {Money.Format(i.LineTotalMinor, cur)}"));
-        AppTheme.ShowRtlMessage(
-            this,
-            $"فاتورة {sale.InvoiceNumber}\n{UtcClock.FormatLocalDateTime(sale.SaleDateUtc)}\n\n{lines}\n\n" +
-            $"الصافي: {Money.Format(sale.NetTotalMinor, cur)}\n" +
-            $"المدفوع: {Money.Format(sale.PaidAmountMinor, cur)}\n" +
-            $"المتبقي: {Money.Format(sale.RemainingMinor, cur)}\n" +
-            SalePaymentRules.DescribePaymentStatus(sale.PaymentStatus),
-            "تفاصيل الفاتورة",
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Information);
+        using var dlg = new InvoiceDetailForm(_services, saleId);
+        AppTheme.PolishText(dlg);
+        dlg.ShowDialog(this);
+        if (dlg.Changed)
+            LoadAccount();
     }
 
     private void CollectPayment()

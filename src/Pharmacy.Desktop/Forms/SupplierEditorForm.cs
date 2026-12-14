@@ -213,7 +213,7 @@ public sealed class SupplierEditorForm : KryptonForm
             supplier.Phone = string.IsNullOrWhiteSpace(_txtPhone.Text) ? null : _txtPhone.Text.Trim();
             supplier.Address = string.IsNullOrWhiteSpace(_txtAddress.Text) ? null : _txtAddress.Text.Trim();
             supplier.Notes = string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim();
-            SavedSupplier = _services.SupplierAccounts.RegisterOrUpdate(supplier);
+            SavedSupplier = _services.SupplierAccounts.RegisterOrUpdate(supplier, _services.RequireUserId());
             DialogResult = DialogResult.OK;
             Close();
         }

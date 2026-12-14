@@ -9,6 +9,17 @@ public static class UserActivityActions
     public const string PasswordChanged = "PasswordChanged";
     public const string UserActivated = "UserActivated";
     public const string UserDeactivated = "UserDeactivated";
+    public const string SaleVoided = "SaleVoided";
+    public const string SaleReturnRecorded = "SaleReturnRecorded";
+    public const string MedicineSaved = "MedicineSaved";
+    public const string StockAdjusted = "StockAdjusted";
+    public const string PurchaseReceived = "PurchaseReceived";
+    public const string SupplierPaymentRecorded = "SupplierPaymentRecorded";
+    public const string CustomerPaymentRecorded = "CustomerPaymentRecorded";
+    public const string CountStarted = "CountStarted";
+    public const string CountAccepted = "CountAccepted";
+    public const string CountCompleted = "CountCompleted";
+    public const string CountCancelled = "CountCancelled";
 }
 
 public sealed class UserActivityLog

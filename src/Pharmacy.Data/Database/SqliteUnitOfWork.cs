@@ -53,6 +53,43 @@ public sealed class SqliteUnitOfWork
         }
     }
 
+    /// <summary>
+    /// Takes the SQLite write lock before any read, so a stock movement cannot commit
+    /// between a snapshot read and the write that depends on it.
+    /// </summary>
+    public void ExecuteImmediate(Action<SqliteConnection, SqliteTransaction> work)
+    {
+        using var conn = _factory.OpenConnection();
+        using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            work(conn, tx);
+            tx.Commit();
+        }
+        catch
+        {
+            tx.Rollback();
+            throw;
+        }
+    }
+
+    public T ExecuteImmediate<T>(Func<SqliteConnection, SqliteTransaction, T> work)
+    {
+        using var conn = _factory.OpenConnection();
+        using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            var result = work(conn, tx);
+            tx.Commit();
+            return result;
+        }
+        catch
+        {
+            tx.Rollback();
+            throw;
+        }
+    }
+
     public static void EnqueueOutbox(
         SqliteConnection conn,
         SqliteTransaction tx,

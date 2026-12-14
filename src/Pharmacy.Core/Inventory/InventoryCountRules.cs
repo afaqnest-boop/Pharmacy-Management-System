@@ -20,6 +20,23 @@ public static class InventoryCountRules
         return Math.Max(variance, -Math.Max(0, bookQty));
     }
 
+    /// <summary>
+    /// Shelf quantity at the arm, plus movements committed after that arm.
+    /// </summary>
+    public static int ProjectFinalQuantity(int countedQty, int movementsAfterObservation)
+    {
+        if (countedQty < 0)
+            throw new ArgumentException("الكمية الفعلية لا يمكن أن تكون سالبة.");
+        try
+        {
+            return checked(countedQty + movementsAfterObservation);
+        }
+        catch (OverflowException)
+        {
+            throw new InvalidOperationException("الكمية بعد الجرد تتجاوز الحد المسموح.");
+        }
+    }
+
     public static bool CanEdit(InventoryCountSession session) =>
         string.Equals(session.Status, InventoryCountStatuses.Open, StringComparison.OrdinalIgnoreCase);
 

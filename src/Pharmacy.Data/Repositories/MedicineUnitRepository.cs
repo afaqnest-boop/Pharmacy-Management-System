@@ -2,7 +2,10 @@ using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Inventory;
+using Pharmacy.Core.Security;
+using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
+using Pharmacy.Data.Security;
 
 namespace Pharmacy.Data.Repositories;
 
@@ -43,9 +46,13 @@ public sealed class MedicineUnitRepository
     }
 
     /// <summary>Ensures base unit حبة=1 exists. Idempotent.</summary>
-    public MedicineUnit EnsureBaseUnit(string medicineId)
+    public MedicineUnit EnsureBaseUnit(string medicineId, string? actingUserId = null)
     {
-        return _uow.Execute((conn, tx) => EnsureBaseUnitInTx(conn, tx, medicineId));
+        return _uow.Execute((conn, tx) =>
+        {
+            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.PackagingBase);
+            return EnsureBaseUnitInTx(conn, tx, medicineId);
+        });
     }
 
     internal static MedicineUnit EnsureBaseUnitInTx(SqliteConnection conn, SqliteTransaction tx, string medicineId)
@@ -78,7 +85,7 @@ public sealed class MedicineUnitRepository
         return unit;
     }
 
-    public MedicineUnit Save(MedicineUnit unit)
+    public MedicineUnit Save(MedicineUnit unit, string? actingUserId = null)
     {
         PackagingUnitRules.ValidateUnitName(unit.UnitNameAr);
         PackagingUnitRules.ValidateFactor(unit.FactorToBase);
@@ -90,6 +97,7 @@ public sealed class MedicineUnitRepository
 
         return _uow.Execute((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryWrite);
             if (string.IsNullOrWhiteSpace(unit.Id))
                 unit.Id = Guid.NewGuid().ToString("D");
 
@@ -121,15 +129,17 @@ public sealed class MedicineUnitRepository
             }
 
             EnsureBaseUnitInTx(conn, tx, unit.MedicineId);
+            EnqueuePackaging(conn, tx, unit.MedicineId, ListActiveInTx(conn, tx, unit.MedicineId));
             return unit;
         });
     }
 
     /// <summary>Replace active packaging set for a medicine (always keeps حبة=1).</summary>
-    public IReadOnlyList<MedicineUnit> ReplaceForMedicine(string medicineId, IEnumerable<(string NameAr, int Factor)> extras)
+    public IReadOnlyList<MedicineUnit> ReplaceForMedicine(string medicineId, IEnumerable<(string NameAr, int Factor)> extras, string? actingUserId = null)
     {
         return _uow.Execute((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryWrite);
             EnsureBaseUnitInTx(conn, tx, medicineId);
 
             using (var soft = conn.CreateCommand())
@@ -210,8 +220,37 @@ public sealed class MedicineUnitRepository
             using var r = cmd.ExecuteReader();
             while (r.Read())
                 list.Add(Map(r));
+            EnqueuePackaging(conn, tx, medicineId, list);
             return list;
         });
+    }
+
+    internal static void EnqueuePackaging(SqliteConnection conn, SqliteTransaction tx, string medicineId, IReadOnlyList<MedicineUnit>? units)
+    {
+        SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.MedicinePackaging, medicineId, SyncOperations.Upsert, new
+        {
+            MedicineId = medicineId,
+            UpdatedAtUtc = UtcClock.NowIso(),
+            Units = units ?? []
+        });
+    }
+
+    private static List<MedicineUnit> ListActiveInTx(SqliteConnection conn, SqliteTransaction tx, string medicineId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive
+            FROM MedicineUnits
+            WHERE MedicineId = @MedicineId AND IsActive = 1
+            ORDER BY SortOrder ASC, FactorToBase ASC;
+            """;
+        cmd.Parameters.AddWithValue("@MedicineId", medicineId);
+        var list = new List<MedicineUnit>();
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+            list.Add(Map(r));
+        return list;
     }
 
     private static void InsertInTx(SqliteConnection conn, SqliteTransaction tx, MedicineUnit unit)

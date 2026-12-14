@@ -17,14 +17,14 @@ public sealed class LogicalSequenceCoverageTests
     {
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var med = fx.Medicines.Save(new Medicine
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "خصم اختباري",
             Barcode = "SEQ1-DISC",
             SalePriceMinor = 10000,
             DefaultPurchasePriceMinor = 5000
         });
-        fx.Medicines.AddOrAdjustBatch(
+        fx.AdjustBatch(
             med.Id, "L1", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"),
             5, 5000, StockMovementTypes.Adjustment);
 
@@ -68,14 +68,14 @@ public sealed class LogicalSequenceCoverageTests
     {
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
-        var med = fx.Medicines.Save(new Medicine
+        var med = fx.SaveMedicine(new Medicine
         {
             ArabicName = "مزامنة بيع",
             Barcode = "SEQ9-SALE",
             SalePriceMinor = 2000,
             DefaultPurchasePriceMinor = 1000
         });
-        fx.Medicines.AddOrAdjustBatch(
+        fx.AdjustBatch(
             med.Id, "S9", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"),
             10, 1000, StockMovementTypes.Adjustment);
 

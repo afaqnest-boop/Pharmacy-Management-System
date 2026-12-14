@@ -38,12 +38,28 @@ public sealed class InventoryCountLine
     public string ExpiryDate { get; set; } = string.Empty;
     /// <summary>On-hand book quantity at line capture (batch QuantityRemaining).</summary>
     public int BookQty { get; set; }
-    /// <summary>Null = not entered yet (treated as BookQty on complete).</summary>
+    /// <summary>Null until an edit of this line is accepted.</summary>
     public int? CountedQty { get; set; }
-    public int EffectiveCountedQty => CountedQty ?? BookQty;
-    public int Variance => EffectiveCountedQty - BookQty;
+    /// <summary>Last committed movement included in <see cref="ExpectedQtyAtObservation"/>.</summary>
+    public long? ObservedThroughMovementSeq { get; set; }
+    /// <summary>System quantity at the moment this line was armed.</summary>
+    public int? ExpectedQtyAtObservation { get; set; }
+    /// <summary>True after فعلي is accepted. An arm alone is not an observation.</summary>
+    public bool ObservationAccepted { get; set; }
+    public string? CountedAtUtc { get; set; }
+    public int DisplayBookQty => ExpectedQtyAtObservation ?? BookQty;
+    public int Variance => CountedQty.HasValue ? CountedQty.Value - DisplayBookQty : 0;
     public string? LineNotes { get; set; }
     public long UnitCostMinor { get; set; }
+}
+
+public sealed class InventoryCountEditResult
+{
+    public bool Accepted { get; set; }
+    public int ExpectedQty { get; set; }
+    public long ObservedThroughMovementSeq { get; set; }
+    public int? CountedQty { get; set; }
+    public bool AlreadyAccepted { get; set; }
 }
 
 public sealed class InventoryCountStartRequest

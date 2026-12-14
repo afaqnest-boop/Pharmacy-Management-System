@@ -7,6 +7,8 @@ public static class StockMovementTypes
     public const string PurchaseIn = "PurchaseIn";
     public const string SaleOut = "SaleOut";
     public const string SaleVoidIn = "SaleVoidIn";
+    public const string SaleReturnIn = "SaleReturnIn";
+    public const string SaleReturnWriteOff = "SaleReturnWriteOff";
     public const string Adjustment = "Adjustment";
     public const string ExpiredWriteOff = "ExpiredWriteOff";
 }
@@ -25,6 +27,8 @@ public sealed class StockMovement
     public string? ReferenceId { get; set; }
     public string? Notes { get; set; }
     public string OccurredAtUtc { get; set; } = string.Empty;
+    /// <summary>Commit order of this movement. Assigned in the same transaction as the quantity change.</summary>
+    public long MovementSeq { get; set; }
 }
 
 public static class UserRoles

@@ -1,8 +1,10 @@
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
+using Pharmacy.Data.Security;
 
 namespace Pharmacy.Data.Repositories;
 
@@ -89,13 +91,14 @@ public sealed class CustomerRepository
         return r.Read() ? Map(r) : null;
     }
 
-    public Customer Save(Customer customer)
+    public Customer Save(Customer customer, string? actingUserId = null)
     {
         if (string.IsNullOrWhiteSpace(customer.Name))
             throw new ArgumentException("اسم العميل مطلوب.");
 
         return _uow.Execute((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.CustomerWrite);
             var now = UtcClock.NowIso();
             if (string.IsNullOrWhiteSpace(customer.Id))
                 customer.Id = Guid.NewGuid().ToString("D");
@@ -150,10 +153,11 @@ public sealed class CustomerRepository
         });
     }
 
-    public void SoftDelete(string customerId)
+    public void SoftDelete(string customerId, string? actingUserId = null)
     {
         _uow.Execute((conn, tx) =>
         {
+            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.CustomerWrite);
             using var check = conn.CreateCommand();
             check.Transaction = tx;
             check.CommandText = "SELECT BalanceMinor FROM Customers WHERE Id = @Id AND DeletedAtUtc IS NULL;";

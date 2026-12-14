@@ -1,7 +1,9 @@
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Pharmacy.Core.Entities;
 using Pharmacy.Data.Database;
+using Pharmacy.Data.Demo;
 using Pharmacy.Data.Repositories;
 using Xunit;
 
@@ -24,6 +26,7 @@ public sealed class TestDatabaseFixture : IDisposable
     public SalesRepository Sales { get; }
     public ReportRepository Reports { get; }
     public SyncRepository SyncRepo { get; }
+    public User Admin { get; }
 
     public TestDatabaseFixture(string? databasePath = null, bool deleteOnDispose = true)
     {
@@ -43,7 +46,26 @@ public sealed class TestDatabaseFixture : IDisposable
         Sales = new SalesRepository(Factory, UnitOfWork);
         Reports = new ReportRepository(Factory);
         SyncRepo = new SyncRepository(Factory, UnitOfWork);
+        Admin = Users.Authenticate("admin", "1234")
+            ?? throw new InvalidOperationException("المستخدم التجريبي admin غير موجود.");
     }
+
+    public Medicine SaveMedicine(Medicine medicine) => Medicines.Save(medicine, Admin.Id);
+
+    public MedicineBatch AdjustBatch(
+        string medicineId,
+        string batchNumber,
+        string expiryDateYyyyMmDd,
+        int quantityDelta,
+        long unitCostMinor,
+        string movementType,
+        string? notes = null) =>
+        Medicines.AddOrAdjustBatch(
+            medicineId, batchNumber, expiryDateYyyyMmDd, quantityDelta, unitCostMinor, movementType, notes, Admin.Id);
+
+    public Supplier SaveSupplier(Supplier supplier) => Suppliers.Save(supplier, Admin.Id);
+
+    public Customer SaveCustomer(Customer customer) => Customers.Save(customer, Admin.Id);
 
     public void Dispose()
     {
@@ -118,7 +140,7 @@ public sealed class DatabaseAndAuthTests
 
         try
         {
-            fx.Medicines.Save(new Pharmacy.Core.Entities.Medicine
+            fx.SaveMedicine(new Pharmacy.Core.Entities.Medicine
             {
                 ArabicName = "باراسيتامول 500",
                 Barcode = "622100000001",
@@ -130,7 +152,7 @@ public sealed class DatabaseAndAuthTests
             Assert.True(File.Exists(backupPath));
 
             // Add another medicine after backup, then restore
-            fx.Medicines.Save(new Pharmacy.Core.Entities.Medicine
+            fx.SaveMedicine(new Pharmacy.Core.Entities.Medicine
             {
                 ArabicName = "دواء بعد النسخ",
                 SalePriceMinor = 1000
@@ -145,6 +167,24 @@ public sealed class DatabaseAndAuthTests
         finally
         {
             try { if (File.Exists(backupPath)) File.Delete(backupPath); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DemoSeed_RefusesLivePharmacyDatabase()
+    {
+        var live = SqliteConnectionFactory.GetDefaultDatabasePath();
+        var existed = File.Exists(live);
+        var length = existed ? new FileInfo(live).Length : -1L;
+        var stamp = existed ? File.GetLastWriteTimeUtc(live) : DateTime.MinValue;
+
+        Assert.Throws<InvalidOperationException>(() => DemoSeedService.Run(live));
+
+        Assert.Equal(existed, File.Exists(live));
+        if (existed)
+        {
+            Assert.Equal(length, new FileInfo(live).Length);
+            Assert.Equal(stamp, File.GetLastWriteTimeUtc(live));
         }
     }
 }

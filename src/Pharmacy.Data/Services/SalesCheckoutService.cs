@@ -39,4 +39,18 @@ public sealed class SalesCheckoutService
     public Sale? GetById(string saleId) => _sales.GetById(saleId);
 
     public IReadOnlyList<Sale> GetRecent(int limit = 25) => _sales.GetRecent(limit);
+
+    public IReadOnlyList<Sale> Search(SaleHistoryQuery query) => _sales.Search(query);
+
+    public void VoidSale(string saleId, string reason, string actingUserId) =>
+        _sales.VoidSale(saleId, reason, actingUserId);
+
+    public SaleReturnRecord PostSaleReturn(SaleReturnRequest request) =>
+        _sales.PostSaleReturn(request);
+
+    public SaleReturnWorkspace? GetSaleReturnWorkspace(string saleId) =>
+        _sales.GetSaleReturnWorkspace(saleId);
+
+    public bool HasPostedReturn(string saleId) =>
+        _sales.HasPostedReturn(saleId);
 }

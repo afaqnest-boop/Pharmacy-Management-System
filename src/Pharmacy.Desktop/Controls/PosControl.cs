@@ -52,6 +52,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnRemove;
     private readonly KryptonButton _btnClear;
     private readonly KryptonButton _btnCheckout;
+    private readonly KryptonButton _btnSalesHistory;
     private readonly KryptonComboBox _cmbLineUnit = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly Label _lblLineUnit = new();
     private bool _suppressLineUnitEvents;
@@ -376,9 +377,19 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         MuteWhenDisabled(_btnCheckout);
         _btnCheckout.Click += (_, _) => ProcessCheckout();
 
+        _btnSalesHistory = new KryptonButton
+        {
+            Text = "سجل المبيعات",
+            Dock = DockStyle.Bottom
+        };
+        AppTheme.StyleSecondaryButton(_btnSalesHistory, 10.5f);
+        _btnSalesHistory.Height = AppTheme.InputHeight(10.5f);
+        _btnSalesHistory.Click += (_, _) => OpenSalesHistory();
+
+        checkoutBox.Controls.Add(_btnSalesHistory);
         checkoutBox.Controls.Add(_btnCheckout);
         checkoutBox.Controls.Add(_totalsGrid);
-        checkoutBox.Height = _totalsGrid.Height + _btnCheckout.Height + checkoutBox.Padding.Vertical + 12;
+        checkoutBox.Height = _totalsGrid.Height + _btnSalesHistory.Height + _btnCheckout.Height + checkoutBox.Padding.Vertical + 12;
 
         cartCard.Controls.Add(cartBody);
         cartCard.Controls.Add(checkoutBox);
@@ -595,7 +606,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         var list = _services.MedicineUnits.ListForMedicine(medicineId).ToList();
         if (list.Count == 0)
         {
-            _services.MedicineUnits.EnsureBaseUnit(medicineId);
+            _services.MedicineUnits.EnsureBaseUnit(medicineId, _services.RequireUserId());
             list = _services.MedicineUnits.ListForMedicine(medicineId).ToList();
         }
 
@@ -913,7 +924,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         for (var i = 0; i < _totalsGrid.RowStyles.Count; i++)
             h += (int)_totalsGrid.RowStyles[i].Height;
         _totalsGrid.Height = h + 8;
-        checkoutBox.Height = _totalsGrid.Height + _btnCheckout.Height + checkoutBox.Padding.Vertical + 12;
+        checkoutBox.Height = _totalsGrid.Height + _btnSalesHistory.Height + _btnCheckout.Height + checkoutBox.Padding.Vertical + 12;
     }
 
     private void UpdateActionState()
@@ -928,6 +939,13 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         var subtotal = _cart.Sum(c => c.LineTotalMinor);
         var discount = Money.FromDecimal(_numDiscount.Value);
         _btnCheckout.Enabled = hasCart && discount <= subtotal;
+    }
+
+    private void OpenSalesHistory()
+    {
+        using var dlg = new SalesHistoryForm(_services);
+        AppTheme.PolishText(dlg);
+        dlg.ShowDialog(FindForm());
     }
 
     private void ProcessCheckout()
@@ -978,7 +996,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 DiscountReason = discount > 0 ? discountReason : null,
                 PaidAmountMinor = dlg.PaidAmountMinor,
                 PaymentMethod = dlg.PaymentMethod,
-                CashierUserId = _services.CurrentUser!.Id,
+                CashierUserId = _services.RequireUserId(),
                 ClientRequestId = Guid.NewGuid().ToString("D"),
                 Items = _cart.Select(c => new SaleCheckoutItemRequest
                 {
@@ -990,10 +1008,6 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 }).ToList()
             });
 
-            _services.UserActivity.Log(
-                _services.CurrentUser!.Id,
-                UserActivityActions.SaleCompleted,
-                $"فاتورة {sale.InvoiceNumber} — صافي {Money.Format(sale.NetTotalMinor, _services.CurrentSettings.CurrencySymbol)}");
             _services.SyncCoordinator.NotifyLocalChange();
 
             if (dlg.ShouldPrintReceipt)

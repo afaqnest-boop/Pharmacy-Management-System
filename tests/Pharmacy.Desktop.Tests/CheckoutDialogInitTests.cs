@@ -64,10 +64,10 @@ public sealed class CheckoutDialogInitTests
                 Unit = "Tablets",
                 SalePriceMinor = Money.FromDecimal(3.00m),
                 IsActive = true
-            });
+            }, admin.Id);
             services.Medicines.AddOrAdjustBatch(
                 med.Id, "PAN-A", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"),
-                50, Money.FromDecimal(2.00m), StockMovementTypes.PurchaseIn, "stock");
+                50, Money.FromDecimal(2.00m), StockMovementTypes.PurchaseIn, "stock", admin.Id);
 
             var beforeQty = services.Medicines.GetById(med.Id)!.TotalQuantity;
             var beforeSales = services.Sales.GetRecent(20).Count;
