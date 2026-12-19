@@ -31,6 +31,11 @@ public static class UserActivityActions
     public const string CashCountRecorded = "CashCountRecorded";
     public const string CashReconciliationApproved = "CashReconciliationApproved";
     public const string DayClosed = "DayClosed";
+    public const string FinancialAccountCreated = "FinancialAccountCreated";
+    public const string FinancialAccountUpdated = "FinancialAccountUpdated";
+    public const string FinancialAccountDeactivated = "FinancialAccountDeactivated";
+    public const string FinancialTransferRecorded = "FinancialTransferRecorded";
+    public const string FinancialTransferReversed = "FinancialTransferReversed";
 }
 
 public sealed class UserActivityLog

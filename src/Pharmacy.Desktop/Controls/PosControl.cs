@@ -109,11 +109,13 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         {
             Dock = DockStyle.Top,
             Height = inputHeight,
-            RightToLeft = RightToLeft.No
+            // RTL paragraph so the Arabic cue and typed names read and align from the right.
+            RightToLeft = RightToLeft.Yes
         };
         AppTheme.StyleTextBox(_txtQuick, 11f);
         AppTheme.CenterContainedText(_txtQuick);
-        _txtQuick.CueHint.CueHintText = "باركود ثم Enter للإضافة فوراً، أو ابحث بالاسم واضغط على النتيجة";
+        _txtQuick.CueHint.CueHintText = "باركود أو اسم الدواء";
+        _txtQuick.CueHint.TextH = PaletteRelativeAlign.Near;
         _txtQuick.TextChanged += (_, _) => FilterCatalogGrid();
         _txtQuick.KeyDown += (_, e) =>
         {
@@ -124,14 +126,15 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         };
         _lblScanFeedback = new Label
         {
-            Text = "\u200Fجاهز لمسح الباركود أو البحث بالاسم — ضغطة واحدة تضيف للسلة",
+            Text = "\u200Fاضغط Enter للإضافة، أو انقر على النتيجة",
             Font = feedbackFont,
             ForeColor = AppTheme.TextMuted,
             Dock = DockStyle.Bottom,
             Height = feedbackFont.Height + 10,
-            RightToLeft = RightToLeft.No,
+            // RTL paragraph keeps a Latin word (Enter) in place inside Arabic; RTL mirrors Left to the right edge.
+            RightToLeft = RightToLeft.Yes,
             AutoEllipsis = false,
-            TextAlign = ContentAlignment.MiddleRight,
+            TextAlign = ContentAlignment.MiddleLeft,
             Padding = new Padding(2, 2, 2, 2)
         };
         _tips.SetToolTip(_lblScanFeedback, _lblScanFeedback.Text);
@@ -214,26 +217,24 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _btnRemove.Click += (_, _) => RemoveSelectedCartLine();
         _btnClear.Click += (_, _) => ClearCart();
 
-        AppTheme.StyleCombo(_cmbLineUnit, 10.5f);
-        _cmbLineUnit.RightToLeft = RightToLeft.Yes;
-        _cmbLineUnit.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Near;
-        _cmbLineUnit.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
-        _cmbLineUnit.Width = 150;
+        StyleToolbarCombo(_cmbLineUnit, actionBtnH);
         _cmbLineUnit.DropDownWidth = 180;
-        _cmbLineUnit.Enabled = false;
+        ShowDefaultLineUnit();
         _cmbLineUnit.SelectedIndexChanged += (_, _) => ApplyUnitFromToolbar();
-        _lblLineUnit.Text = "\u200Fعبوة السطر:";
-        _lblLineUnit.Font = AppTheme.FontBold(10f);
-        _lblLineUnit.ForeColor = AppTheme.TextMuted;
+        var unitRowH = Math.Max(actionBtnH, _cmbLineUnit.Height);
+        _lblLineUnit.Text = "عبوة السطر:";
+        _lblLineUnit.Font = AppTheme.FontBold(10.5f);
+        _lblLineUnit.ForeColor = AppTheme.TextPrimary;
         _lblLineUnit.AutoSize = true;
-        _lblLineUnit.RightToLeft = RightToLeft.No;
-        _lblLineUnit.TextAlign = ContentAlignment.MiddleRight;
-        _lblLineUnit.Margin = new Padding(8, 8, 4, 0);
-        _cmbLineUnit.Margin = new Padding(16, 2, 8, 0);
-        _btnPlus.Margin = new Padding(4, 2, 4, 0);
-        _btnMinus.Margin = new Padding(4, 2, 4, 0);
-        _btnRemove.Margin = new Padding(4, 2, 4, 0);
-        _btnClear.Margin = new Padding(4, 2, 4, 0);
+        _lblLineUnit.AutoEllipsis = false;
+        _lblLineUnit.RightToLeft = RightToLeft.Yes;
+        _lblLineUnit.Margin = new Padding(0, Math.Max(0, (unitRowH - _lblLineUnit.PreferredHeight) / 2), 4, 0);
+        _cmbLineUnit.Margin = new Padding(20, (unitRowH - _cmbLineUnit.Height) / 2, 6, 0);
+        var btnTop = Math.Max(0, (unitRowH - actionBtnH) / 2);
+        _btnPlus.Margin = new Padding(4, btnTop, 4, 0);
+        _btnMinus.Margin = new Padding(4, btnTop, 4, 0);
+        _btnRemove.Margin = new Padding(4, btnTop, 4, 0);
+        _btnClear.Margin = new Padding(4, btnTop, 4, 0);
 
         var toolHost = new FlowLayoutPanel
         {
@@ -243,8 +244,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             AutoScroll = false,
             RightToLeft = RightToLeft.No,
             BackColor = Color.White,
-            Height = actionBtnH + 16,
-            Padding = new Padding(8, 4, 8, 4)
+            Height = Math.Max(actionBtnH, unitRowH) + 12,
+            Padding = new Padding(8, 6, 8, 6)
         };
         var actionGap = new Panel { Width = 24, Height = 8, Margin = new Padding(0), BackColor = Color.White };
         toolHost.Controls.Add(_lblLineUnit);
@@ -445,14 +446,15 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             Text = "سجل المبيعات",
             Dock = DockStyle.Right
         };
-        AppTheme.StyleSecondaryButton(_btnSalesHistory, 10.5f);
-        _btnSalesHistory.Height = AppTheme.InputHeight(10.5f);
+        AppTheme.StyleToolbarButton(_btnSalesHistory);
+        _btnSalesHistory.MinimumSize = new Size(160, actionBtnH);
+        _btnSalesHistory.Height = actionBtnH;
         _btnSalesHistory.Click += (_, _) => OpenSalesHistory();
 
         _historyRow = new Panel
         {
             Dock = DockStyle.Bottom,
-            Height = AppTheme.InputHeight(10.5f),
+            Height = actionBtnH,
             BackColor = Color.White,
             Padding = new Padding(0, 0, 0, 0)
         };
@@ -1068,7 +1070,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             _cmbLineUnit.Items.Clear();
             if (line is null)
             {
-                _cmbLineUnit.Enabled = false;
+                ShowDefaultLineUnit();
                 return;
             }
 
@@ -1093,6 +1095,24 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         finally
         {
             _suppressLineUnitEvents = false;
+        }
+    }
+
+    /// <summary>No line selected: show the base unit (disabled) instead of a blank box.</summary>
+    private void ShowDefaultLineUnit()
+    {
+        var suppressed = _suppressLineUnitEvents;
+        _suppressLineUnitEvents = true;
+        try
+        {
+            _cmbLineUnit.Items.Clear();
+            _cmbLineUnit.Items.Add(PackagingUnitNames.Base);
+            _cmbLineUnit.SelectedIndex = 0;
+            _cmbLineUnit.Enabled = false;
+        }
+        finally
+        {
+            _suppressLineUnitEvents = suppressed;
         }
     }
 
@@ -1420,6 +1440,42 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 ? DataGridViewContentAlignment.MiddleCenter
                 : DataGridViewContentAlignment.MiddleLeft;
         };
+    }
+
+    /// <summary>Same look as the cart toolbar buttons: white, 1px slate border, rounding 8, bold 10.5.</summary>
+    private static void StyleToolbarCombo(KryptonComboBox combo, int height)
+    {
+        var font = AppTheme.FontBold(10.5f);
+        var disabledBack = Color.FromArgb(241, 245, 249);
+        void Border(PaletteBorder b, Color c)
+        {
+            b.Color1 = c;
+            b.Color2 = c;
+            b.Width = 1;
+            b.Rounding = 8;
+            b.Draw = InheritBool.True;
+            b.DrawBorders = PaletteDrawBorders.All;
+            b.ColorStyle = PaletteColorStyle.Solid;
+        }
+        Border(combo.StateCommon.ComboBox.Border, AppTheme.BorderColor);
+        Border(combo.StateNormal.ComboBox.Border, AppTheme.BorderColor);
+        Border(combo.StateActive.ComboBox.Border, AppTheme.Primary);
+        Border(combo.StateDisabled.ComboBox.Border, Color.FromArgb(226, 232, 240));
+        combo.StateCommon.ComboBox.Back.Color1 = Color.White;
+        combo.StateDisabled.ComboBox.Back.Color1 = disabledBack;
+        combo.StateCommon.ComboBox.Content.Font = font;
+        combo.StateCommon.ComboBox.Content.Color1 = AppTheme.TextPrimary;
+        combo.StateDisabled.ComboBox.Content.Color1 = AppTheme.TextMuted;
+        // RTL: text from the right edge; the arrow sits on the inner (left) side with room to spare.
+        combo.RightToLeft = RightToLeft.Yes;
+        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Near;
+        combo.StateCommon.ComboBox.Content.Padding = new Padding(10, 2, 10, 2);
+        combo.StateCommon.Item.Content.ShortText.Font = AppTheme.FontRegular(10.5f);
+        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
+        combo.AlwaysActive = false;
+        combo.Cursor = Cursors.Hand;
+        combo.MinimumSize = new Size(130, height);
+        combo.Size = new Size(140, height);
     }
 
     private static void FitActionButton(KryptonButton btn, int height, int minWidth = 120)

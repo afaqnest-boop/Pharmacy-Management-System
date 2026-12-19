@@ -76,6 +76,8 @@ public static class JournalSourceTypes
     public const string CashReconciliation = "CashReconciliation";
     public const string Opening = "Opening";
     public const string CustomerOpeningDebt = "CustomerOpeningDebt";
+    public const string FinancialAccountOpening = "FinancialAccountOpening";
+    public const string FinancialTransfer = "FinancialTransfer";
 }
 
 public static class JournalPurposes

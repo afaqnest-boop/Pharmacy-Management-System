@@ -28,8 +28,10 @@ public sealed class PurchaseReceivingService
         PurchaseReceivingRules.ValidateItems(request.Items.Select(i =>
             (i.MedicineId, i.Quantity, i.UnitCostMinor, i.UnitSalePriceMinor, i.ExpiryDate)).ToList());
 
-        var subtotal = request.Items.Sum(i => i.UnitCostMinor * (long)i.Quantity);
-        var totals = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, request.PaidAmountMinor);
+        var subtotal = PurchaseReceivingRules.ComputeSubtotal(request.Items);
+        var paidMinor = PurchaseReceivingRules.ResolvePaidAmount(
+            request.PaymentMode, subtotal, request.DiscountMinor, request.PaidAmountMinor);
+        var totals = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, paidMinor);
         PurchaseReceivingRules.ValidateSupplierForBalance(request.SupplierId, totals.RemainingMinor);
 
         return _purchases.CreatePurchase(request);

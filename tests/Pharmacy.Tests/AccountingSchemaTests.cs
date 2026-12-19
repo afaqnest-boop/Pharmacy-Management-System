@@ -1,4 +1,4 @@
-using Microsoft.Data.Sqlite;
+﻿using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Entities;
 using Pharmacy.Data.Database;
@@ -13,7 +13,9 @@ public sealed class AccountingSchemaTests
     {
         using var fx = new TestDatabaseFixture();
         using var conn = fx.Factory.OpenConnection();
-        Assert.Equal(26L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(29L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 28 AND Name = 'FinancialAccountsManagement';"));
+        Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 27 AND Name = 'FinancialAccounts';"));
         Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 26 AND Name = 'PurchaseReturnNavKey';"));
         Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 25 AND Name = 'CustomerDebtCollectionNavKey';"));
         Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 23 AND Name = 'CustomerOpeningDebts';"));
@@ -76,7 +78,8 @@ public sealed class AccountingSchemaTests
             new DatabaseInitializer(factory).Initialize();
 
             using var after = factory.OpenConnection();
-            Assert.Equal(26L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+            Assert.Equal(29L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+            Assert.Equal(4L, Scalar(after, "SELECT COUNT(*) FROM FinancialAccounts;"));
             Assert.Equal(checksumBefore, OperationalChecksum(after));
             Assert.Equal(0L, Scalar(after, "SELECT COUNT(*) FROM JournalEntries;"));
             Assert.Equal(5L, Scalar(after, "SELECT QuantityRemaining FROM MedicineBatches WHERE MedicineId = @Id;", med.Id));
@@ -165,10 +168,14 @@ public sealed class AccountingSchemaTests
             DROP TRIGGER IF EXISTS TR_CashVouchers_NoDelete;
             DROP TRIGGER IF EXISTS TR_CashReconciliations_NoDelete;
             DROP TRIGGER IF EXISTS TR_CashReconciliations_ApprovedLock;
+            DROP TRIGGER IF EXISTS TR_FinancialTransfers_NoUpdate;
+            DROP TRIGGER IF EXISTS TR_FinancialTransfers_NoDelete;
+            DROP TABLE IF EXISTS FinancialTransfers;
             DROP TABLE IF EXISTS CashReconciliations;
             DROP TABLE IF EXISTS CashVouchers;
             DROP TABLE IF EXISTS VoucherCategories;
             DROP TABLE IF EXISTS Cashboxes;
+            DROP TABLE IF EXISTS FinancialAccounts;
             DROP TABLE IF EXISTS JournalLines;
             DROP TABLE IF EXISTS JournalEntries;
             DROP TABLE IF EXISTS Accounts;

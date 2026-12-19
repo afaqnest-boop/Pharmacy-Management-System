@@ -75,10 +75,25 @@ public sealed class SidebarNavItem : Control
         var flags = TextFormatFlags.Right
                     | TextFormatFlags.VerticalCenter
                     | TextFormatFlags.SingleLine
-                    | TextFormatFlags.EndEllipsis
                     | TextFormatFlags.NoPadding
                     | TextFormatFlags.NoPrefix;
-        TextRenderer.DrawText(g, Label, textFont, textRect, fg, flags);
+        var oneLine = TextRenderer.MeasureText(g, Label, textFont, new Size(int.MaxValue, Height), flags).Width;
+        if (oneLine <= textRect.Width)
+        {
+            TextRenderer.DrawText(g, Label, textFont, textRect, fg, flags);
+            return;
+        }
+
+        // Too long for one line: wrap to two lines with a slightly smaller font instead of cutting.
+        using var wrapFont = AppTheme.FontBold(10f);
+        var wrapFlags = TextFormatFlags.Right
+                        | TextFormatFlags.WordBreak
+                        | TextFormatFlags.EndEllipsis
+                        | TextFormatFlags.NoPadding
+                        | TextFormatFlags.NoPrefix;
+        var wrappedH = Math.Min(Height - 4, TextRenderer.MeasureText(g, Label, wrapFont, new Size(textRect.Width, int.MaxValue), wrapFlags).Height);
+        var wrapRect = new Rectangle(textRect.X, Math.Max(2, (Height - wrappedH) / 2), textRect.Width, wrappedH);
+        TextRenderer.DrawText(g, Label, wrapFont, wrapRect, fg, wrapFlags);
     }
 
     internal static GraphicsPath Rounded(Rectangle bounds, int radius)
@@ -236,6 +251,27 @@ public sealed class MetricCard : Control
         TextRenderer.DrawText(g, Mark(Title), titleFont, new Rectangle(x, y, w, titleH), AppTheme.TextMuted, flags);
         TextRenderer.DrawText(g, Mark(ValueText), valueFont, new Rectangle(x, y + titleH, w, valueH), AppTheme.TextPrimary, flags);
         TextRenderer.DrawText(g, Mark(Hint), hintFont, new Rectangle(x, y + titleH + valueH, w, hintH), Accent, flags);
+
+        var measure = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+        var clipped = TextRenderer.MeasureText(g, Mark(Hint), hintFont, new Size(int.MaxValue, hintH), measure).Width > w
+                      || TextRenderer.MeasureText(g, Mark(Title), titleFont, new Size(int.MaxValue, titleH), measure).Width > w
+                      || TextRenderer.MeasureText(g, Mark(ValueText), valueFont, new Size(int.MaxValue, valueH), measure).Width > w;
+        var tip = clipped ? $"{Title}\n{ValueText}\n{Hint}".Trim() : "";
+        if (_tipText != tip)
+        {
+            _tipText = tip;
+            _tip.SetToolTip(this, tip);
+        }
+    }
+
+    private readonly ToolTip _tip = new() { ShowAlways = true };
+    private string _tipText = "";
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _tip.Dispose();
+        base.Dispose(disposing);
     }
 }
 
