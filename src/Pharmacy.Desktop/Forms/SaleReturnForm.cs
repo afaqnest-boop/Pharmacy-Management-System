@@ -5,6 +5,7 @@ using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
 using Pharmacy.Data.Repositories;
+using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -52,6 +53,8 @@ public sealed class SaleReturnForm : KryptonForm
     public bool RefundMethodRequired { get; private set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string? PostedReturnNumber { get; private set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public ReturnReceiptDocument? PostedReceipt { get; private set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string StatusMessage { get; private set; } = "";
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -348,12 +351,17 @@ public sealed class SaleReturnForm : KryptonForm
             var saved = _services.SalesCheckout.PostSaleReturn(request);
             _posted = true;
             PostedReturnNumber = saved.ReturnNumber;
+            PostedReceipt = BuildReceipt(saved);
             StatusMessage = $"تم تسجيل المرتجع {saved.ReturnNumber}";
             _lblPreview.Text = "\u200F" + StatusMessage;
             if (ConfirmForTests is null)
             {
                 AppTheme.ShowRtlMessage(this, StatusMessage, "مرتجع المبيعات",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
+                var print = AppTheme.ShowRtlMessage(this, "طباعة سند المرتجع؟", "سند مرتجع",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (print == DialogResult.Yes)
+                    ReceiptPrinter.PrintOrPreviewReturn(PostedReceipt, _services.CurrentSettings, previewOnly: false, this);
             }
 
             DialogResult = DialogResult.OK;
@@ -586,6 +594,16 @@ public sealed class SaleReturnForm : KryptonForm
             $"إلغاء الدين: {Money.Format(calculation.DebtReliefMinor, cur)}\n" +
             refund + "\n" +
             "يُلغى الدين أولاً، ويُرد فقط المبلغ المتبقي.";
+    }
+
+    private ReturnReceiptDocument BuildReceipt(SaleReturnRecord saved)
+    {
+        var sale = _workspace!.Sale;
+        return ReturnReceiptDocument.From(
+            saved,
+            sale.InvoiceNumber,
+            sale.CustomerName,
+            _services.CurrentUser?.FullName);
     }
 
     private void Notify(string text, string title, MessageBoxIcon icon)

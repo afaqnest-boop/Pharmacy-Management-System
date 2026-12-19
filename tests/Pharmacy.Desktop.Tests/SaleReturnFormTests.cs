@@ -211,7 +211,7 @@ public sealed class SaleReturnFormTests
             var walkIn = services.SalesCheckout.CompleteSale(new SaleCheckoutRequest
             {
                 CashierUserId = admin.Id,
-                PaidAmountMinor = 0,
+                PaidAmountMinor = 5000,
                 PaymentMethod = PaymentMethods.Card,
                 Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 1, UnitPriceMinor = 5000 }]
             });
@@ -377,6 +377,7 @@ public sealed class SaleReturnFormTests
                 Assert.Contains(PaidLabel(0, cur), detail.HeaderText);
                 Assert.Contains(NetLabel(open.NetTotalMinor, cur), detail.HeaderText);
                 Assert.Contains("غير مدفوعة", detail.HeaderText);
+                Assert.True(detail.HeaderTextIsFullyVisible);
             }
 
             using (var detail = new InvoiceDetailForm(services, partial.Id))
@@ -386,6 +387,7 @@ public sealed class SaleReturnFormTests
                 Assert.Contains(NetLabel(10_000, cur), detail.HeaderText);
                 Assert.Contains(PaidLabel(0, cur), detail.HeaderText);
                 Assert.Contains("غير مدفوعة", detail.HeaderText);
+                Assert.True(detail.HeaderTextIsFullyVisible);
             }
 
             using (var detail = new InvoiceDetailForm(services, cleared.Id))
@@ -396,6 +398,7 @@ public sealed class SaleReturnFormTests
                 Assert.Contains(PaidLabel(0, cur), detail.HeaderText);
                 Assert.Contains("غير مدفوعة", detail.HeaderText);
                 Assert.DoesNotContain("مدفوعة بالكامل", detail.HeaderText);
+                Assert.True(detail.HeaderTextIsFullyVisible);
             }
 
             AssertStoredSale(services, open.Id, 10_000);
@@ -419,7 +422,7 @@ public sealed class SaleReturnFormTests
             var sale = services.SalesCheckout.CompleteSale(new SaleCheckoutRequest
             {
                 CashierUserId = admin.Id,
-                PaidAmountMinor = 0,
+                PaidAmountMinor = 5000,
                 PaymentMethod = PaymentMethods.Card,
                 Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 1, UnitPriceMinor = 5000 }]
             });

@@ -220,6 +220,8 @@ public sealed class SyncRepository
     /// <summary>
     /// Applies pulled catalog deltas from Phase 2 cloud without re-enqueuing outbox events,
     /// using Last-Write-Wins (UpdatedAtUtc) conflict resolution.
+    /// Only Medicine, Supplier, and MedicinePackaging are applied.
+    /// Purchase returns, sale returns, stock, and payments are stored in the outbox but are not applied on pull.
     /// </summary>
     public void ApplyPulledEvents(IReadOnlyCollection<SyncPullEvent> events, string? nextCursor)
     {

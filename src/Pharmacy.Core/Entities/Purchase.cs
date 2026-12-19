@@ -17,6 +17,9 @@ public sealed class Purchase
     public long DiscountMinor { get; set; }
     public long PaidAmountMinor { get; set; }
     public long RemainingMinor => Math.Max(0, TotalCostMinor - PaidAmountMinor);
+    /// <summary>Debt cancelled by posted supplier returns. PaidAmountMinor is not reduced.</summary>
+    public long ReturnDebtCancelledMinor { get; set; }
+    public long CollectibleRemainingMinor => Math.Max(0, RemainingMinor - ReturnDebtCancelledMinor);
     public string PaymentStatus { get; set; } = PurchasePaymentStatuses.Unpaid;
     public string? ClientRequestId { get; set; }
     public string? Notes { get; set; }

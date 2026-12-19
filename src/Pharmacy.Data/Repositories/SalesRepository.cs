@@ -6,6 +6,7 @@ using Pharmacy.Core.Inventory;
 using Pharmacy.Core.Sales;
 using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
+using Pharmacy.Data.Accounting;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Security;
 
@@ -222,8 +223,8 @@ public sealed partial class SalesRepository
                 throw new ArgumentException("قيمة الخصم أكبر من إجمالي الفاتورة.");
 
             var netTotalMinor = subtotalMinor - request.DiscountMinor;
-            var payment = SalePaymentRules.ComputeCheckoutPayment(netTotalMinor, request.PaidAmountMinor, customerId is not null);
             var paymentMethod = string.IsNullOrWhiteSpace(request.PaymentMethod) ? PaymentMethods.Cash : request.PaymentMethod;
+            var payment = SalePaymentRules.ComputeCheckoutPayment(netTotalMinor, request.PaidAmountMinor, customerId is not null, paymentMethod);
 
             string? cashierName = null;
             using (var uCmd = conn.CreateCommand())
@@ -295,9 +296,10 @@ public sealed partial class SalesRepository
                 insSale.ExecuteNonQuery();
             }
 
+            SalePayment? checkoutPayment = null;
             if (payment.AppliedPaidMinor > 0)
             {
-                InsertPaymentWithAllocation(
+                checkoutPayment = InsertPaymentWithAllocation(
                     conn, tx,
                     customerId,
                     payment.AppliedPaidMinor,
@@ -355,6 +357,10 @@ public sealed partial class SalesRepository
 
             UserActivityRepository.Insert(conn, tx, request.CashierUserId, UserActivityActions.SaleCompleted,
                 $"فاتورة {sale.InvoiceNumber}");
+
+            AccountingPoster.PostSale(conn, tx, sale);
+            if (checkoutPayment is not null)
+                AccountingPoster.PostSalePayment(conn, tx, checkoutPayment);
 
             return sale;
         });
@@ -479,6 +485,11 @@ public sealed partial class SalesRepository
             if (customerId is not null && remainingMinor > 0)
                 AdjustCustomerBalance(conn, tx, customerId, -remainingMinor, now);
 
+            long voidCogs = 0;
+            foreach (var item in items)
+                voidCogs += item.Cost * item.Qty;
+            AccountingPoster.PostSaleVoid(conn, tx, saleId, invoiceNumber, customerId, remainingMinor, voidCogs, actor.Id, now);
+
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.SaleVoided,
                 $"فاتورة {invoiceNumber}: {trimmedReason}");
 
@@ -556,7 +567,12 @@ public sealed partial class SalesRepository
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "SELECT 1 FROM SaleReturns WHERE SaleId = @Id LIMIT 1;";
+        cmd.CommandText = """
+            SELECT 1 FROM SaleReturns WHERE SaleId = @Id
+            UNION ALL
+            SELECT 1 FROM QuickSaleReturnAllocations WHERE SaleId = @Id
+            LIMIT 1;
+            """;
         cmd.Parameters.AddWithValue("@Id", saleId);
         return cmd.ExecuteScalar() is not null;
     }
@@ -694,13 +710,43 @@ public sealed partial class SalesRepository
         customer.TotalSalesMinor = sales.Sum(s => s.NetTotalMinor);
         customer.TotalPaidMinor = sales.Sum(s => s.PaidAmountMinor);
         customer.SalesCount = sales.Count;
+        var openingDebt = LoadOpeningDebt(conn, customerId);
 
         return new CustomerAccount
         {
             Customer = customer,
             Sales = sales,
             OutstandingSales = sales.Where(s => s.CollectibleRemainingMinor > 0).ToList(),
-            Payments = GetPaymentsForCustomer(customerId)
+            Payments = GetPaymentsForCustomer(customerId),
+            OpeningDebt = openingDebt
+        };
+    }
+
+    private static CustomerOpeningDebt? LoadOpeningDebt(SqliteConnection conn, string customerId, SqliteTransaction? tx = null)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT Id, CustomerId, AmountMinor, PaidAmountMinor, ClientRequestId,
+                   RecordedByUserId, CreatedAtUtc, UpdatedAtUtc
+            FROM CustomerOpeningDebts
+            WHERE CustomerId = @Id
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("@Id", customerId);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read())
+            return null;
+        return new CustomerOpeningDebt
+        {
+            Id = r.GetString(0),
+            CustomerId = r.GetString(1),
+            AmountMinor = r.GetInt64(2),
+            PaidAmountMinor = r.GetInt64(3),
+            ClientRequestId = r.IsDBNull(4) ? null : r.GetString(4),
+            RecordedByUserId = r.GetString(5),
+            CreatedAtUtc = r.GetString(6),
+            UpdatedAtUtc = r.GetString(7)
         };
     }
 
@@ -717,11 +763,121 @@ public sealed partial class SalesRepository
 
         SalePaymentRules.ValidateAllocations(
             request.AmountMinor,
-            request.Allocations.Select(a => (a.SaleId, a.AmountMinor)).ToList());
+            request.Allocations.Select(a => ((string?)a.SaleId, a.OpeningDebtId, a.AmountMinor)).ToList());
 
         return _uow.ExecuteImmediate((conn, tx) =>
         {
             UserAccess.Require(conn, tx, request.RecordedByUserId, PharmacyOperation.CustomerWrite);
+            return PostPreparedCustomerPayment(conn, tx, request);
+        });
+    }
+
+    /// <summary>
+    /// Collects a lump sum against the customer's oldest collectible debt.
+    /// Allocations are calculated after the write lock is taken.
+    /// </summary>
+    public SalePayment CollectOutstandingDebt(
+        string customerId,
+        long amountMinor,
+        string paymentMethod,
+        string recordedByUserId,
+        string? notes = null,
+        string? clientRequestId = null)
+    {
+        if (string.IsNullOrWhiteSpace(customerId))
+            throw new ArgumentException("العميل مطلوب لتسجيل الدفعة.");
+        if (string.IsNullOrWhiteSpace(recordedByUserId))
+            throw new ArgumentException("المستخدم غير محدد.");
+        if (amountMinor <= 0)
+            throw new ArgumentException("مبلغ الدفعة يجب أن يكون أكبر من صفر.");
+
+        return _uow.ExecuteImmediate((conn, tx) =>
+        {
+            UserAccess.Require(conn, tx, recordedByUserId, PharmacyOperation.CustomerDebtCollect);
+            var requestId = string.IsNullOrWhiteSpace(clientRequestId) ? null : clientRequestId.Trim();
+            if (requestId is not null)
+            {
+                var existingId = FindPaymentIdByClientRequest(conn, tx, requestId);
+                if (existingId is not null)
+                    return LoadPaymentInTx(conn, tx, existingId)!;
+            }
+
+            var allocations = SalePaymentRules.AllocateOldestFirst(amountMinor, LoadCollectibleObligations(conn, tx, customerId));
+            return PostPreparedCustomerPayment(conn, tx, new CustomerPaymentRequest
+            {
+                CustomerId = customerId,
+                AmountMinor = amountMinor,
+                PaymentMethod = string.IsNullOrWhiteSpace(paymentMethod) ? PaymentMethods.Cash : paymentMethod,
+                RecordedByUserId = recordedByUserId,
+                Notes = notes,
+                ClientRequestId = requestId,
+                Allocations = allocations
+            });
+        });
+    }
+
+    private static List<SalePaymentRules.CollectibleObligation> LoadCollectibleObligations(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string customerId)
+    {
+        var list = new List<SalePaymentRules.CollectibleObligation>();
+        using (var debt = conn.CreateCommand())
+        {
+            debt.Transaction = tx;
+            debt.CommandText = """
+                SELECT Id, CreatedAtUtc, AmountMinor - PaidAmountMinor
+                FROM CustomerOpeningDebts
+                WHERE CustomerId = @CustomerId
+                  AND AmountMinor - PaidAmountMinor > 0;
+                """;
+            debt.Parameters.AddWithValue("@CustomerId", customerId);
+            using var reader = debt.ExecuteReader();
+            while (reader.Read())
+            {
+                list.Add(new SalePaymentRules.CollectibleObligation(
+                    null,
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    0,
+                    reader.GetInt64(2)));
+            }
+        }
+
+        using var sales = conn.CreateCommand();
+        sales.Transaction = tx;
+        sales.CommandText = $"""
+            SELECT Id, SaleDateUtc, rowid,
+                   NetTotalMinor - PaidAmountMinor - {SaleDebtCancelledSql("Sales.Id")}
+            FROM Sales
+            WHERE CustomerId = @CustomerId
+              AND Status = 'Completed'
+              AND NetTotalMinor - PaidAmountMinor - {SaleDebtCancelledSql("Sales.Id")} > 0
+            ORDER BY SaleDateUtc, rowid;
+            """;
+        sales.Parameters.AddWithValue("@CustomerId", customerId);
+        using var saleReader = sales.ExecuteReader();
+        while (saleReader.Read())
+        {
+            list.Add(new SalePaymentRules.CollectibleObligation(
+                saleReader.GetString(0),
+                null,
+                saleReader.GetString(1),
+                saleReader.GetInt64(2),
+                saleReader.GetInt64(3)));
+        }
+
+        return list;
+    }
+
+    private static SalePayment PostPreparedCustomerPayment(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CustomerPaymentRequest request)
+    {
+        SalePaymentRules.ValidateAllocations(
+            request.AmountMinor,
+            request.Allocations.Select(a => ((string?)a.SaleId, a.OpeningDebtId, a.AmountMinor)).ToList());
             var clientRequestId = string.IsNullOrWhiteSpace(request.ClientRequestId)
                 ? null
                 : request.ClientRequestId.Trim();
@@ -744,11 +900,30 @@ public sealed partial class SalesRepository
             var now = UtcClock.NowIso();
             foreach (var alloc in request.Allocations)
             {
+                if (!string.IsNullOrWhiteSpace(alloc.OpeningDebtId))
+                {
+                    using var debtCmd = conn.CreateCommand();
+                    debtCmd.Transaction = tx;
+                    debtCmd.CommandText = """
+                        SELECT CustomerId, AmountMinor, PaidAmountMinor
+                        FROM CustomerOpeningDebts WHERE Id = @Id;
+                        """;
+                    debtCmd.Parameters.AddWithValue("@Id", alloc.OpeningDebtId);
+                    using var debtReader = debtCmd.ExecuteReader();
+                    if (!debtReader.Read())
+                        throw new InvalidOperationException("الدين الافتتاحي غير موجود.");
+                    if (!string.Equals(debtReader.GetString(0), request.CustomerId, StringComparison.Ordinal))
+                        throw new InvalidOperationException("الدين الافتتاحي لا يخص هذا العميل.");
+                    var remaining = debtReader.GetInt64(1) - debtReader.GetInt64(2);
+                    SalePaymentRules.ValidateSubsequentPayment(alloc.AmountMinor, remaining);
+                    continue;
+                }
+
                 using var saleCmd = conn.CreateCommand();
                 saleCmd.Transaction = tx;
-                saleCmd.CommandText = """
+                saleCmd.CommandText = $"""
                     SELECT NetTotalMinor, PaidAmountMinor, CustomerId, Status,
-                           COALESCE((SELECT SUM(DebtCancelledMinor) FROM SaleReturns WHERE SaleId = Sales.Id), 0)
+                           {SaleDebtCancelledSql("Sales.Id")}
                     FROM Sales WHERE Id = @Id;
                     """;
                 saleCmd.Parameters.AddWithValue("@Id", alloc.SaleId);
@@ -775,10 +950,13 @@ public sealed partial class SalesRepository
                 request.RecordedByUserId,
                 request.Notes,
                 clientRequestId,
-                request.Allocations.Select(a => (a.SaleId, a.AmountMinor)).ToList(),
+                request.Allocations
+                    .Where(a => string.IsNullOrWhiteSpace(a.OpeningDebtId))
+                    .Select(a => (a.SaleId, a.AmountMinor))
+                    .ToList(),
                 now);
 
-            foreach (var alloc in request.Allocations)
+            foreach (var alloc in request.Allocations.Where(a => string.IsNullOrWhiteSpace(a.OpeningDebtId)))
             {
                 using var upd = conn.CreateCommand();
                 upd.Transaction = tx;
@@ -797,13 +975,52 @@ public sealed partial class SalesRepository
                 upd.ExecuteNonQuery();
             }
 
+            foreach (var alloc in request.Allocations.Where(a => !string.IsNullOrWhiteSpace(a.OpeningDebtId)))
+            {
+                var allocId = Guid.NewGuid().ToString("D");
+                using var insA = conn.CreateCommand();
+                insA.Transaction = tx;
+                insA.CommandText = """
+                    INSERT INTO CustomerOpeningDebtPaymentAllocations (Id, PaymentId, OpeningDebtId, AmountMinor)
+                    VALUES (@Id, @PaymentId, @DebtId, @Amount);
+                    """;
+                insA.Parameters.AddWithValue("@Id", allocId);
+                insA.Parameters.AddWithValue("@PaymentId", payment.Id);
+                insA.Parameters.AddWithValue("@DebtId", alloc.OpeningDebtId);
+                insA.Parameters.AddWithValue("@Amount", alloc.AmountMinor);
+                insA.ExecuteNonQuery();
+
+                using var updDebt = conn.CreateCommand();
+                updDebt.Transaction = tx;
+                updDebt.CommandText = """
+                    UPDATE CustomerOpeningDebts
+                    SET PaidAmountMinor = PaidAmountMinor + @Amount,
+                        UpdatedAtUtc = @Now
+                    WHERE Id = @Id;
+                    """;
+                updDebt.Parameters.AddWithValue("@Amount", alloc.AmountMinor);
+                updDebt.Parameters.AddWithValue("@Now", now);
+                updDebt.Parameters.AddWithValue("@Id", alloc.OpeningDebtId);
+                if (updDebt.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("تعذر تحديث الدين الافتتاحي.");
+
+                payment.Allocations.Add(new SalePaymentAllocation
+                {
+                    Id = allocId,
+                    PaymentId = payment.Id,
+                    OpeningDebtId = alloc.OpeningDebtId,
+                    SaleInvoiceNumber = "دين افتتاحي",
+                    AmountMinor = alloc.AmountMinor
+                });
+            }
+
             AdjustCustomerBalance(conn, tx, request.CustomerId, -request.AmountMinor, now);
 
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.SalePayment, payment.Id, SyncOperations.Append, payment);
             UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.CustomerPaymentRecorded,
                 payment.Id);
+            AccountingPoster.PostSalePayment(conn, tx, payment);
             return payment;
-        });
     }
 
     private static string? FindSaleIdByClientRequest(SqliteConnection conn, SqliteTransaction tx, string clientRequestId)
@@ -917,9 +1134,13 @@ public sealed partial class SalesRepository
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT a.Id, a.PaymentId, a.SaleId, s.InvoiceNumber, a.AmountMinor
+            SELECT a.Id, a.PaymentId, a.SaleId, NULL, s.InvoiceNumber, a.AmountMinor
             FROM SalePaymentAllocations a
             INNER JOIN Sales s ON s.Id = a.SaleId
+            WHERE a.PaymentId = @PaymentId
+            UNION ALL
+            SELECT a.Id, a.PaymentId, '', a.OpeningDebtId, 'دين افتتاحي', a.AmountMinor
+            FROM CustomerOpeningDebtPaymentAllocations a
             WHERE a.PaymentId = @PaymentId;
             """;
         cmd.Parameters.AddWithValue("@PaymentId", paymentId);
@@ -931,15 +1152,16 @@ public sealed partial class SalesRepository
             {
                 Id = r.GetString(0),
                 PaymentId = r.GetString(1),
-                SaleId = r.GetString(2),
-                SaleInvoiceNumber = r.GetString(3),
-                AmountMinor = r.GetInt64(4)
+                SaleId = r.IsDBNull(2) ? "" : r.GetString(2),
+                OpeningDebtId = r.IsDBNull(3) ? null : r.GetString(3),
+                SaleInvoiceNumber = r.IsDBNull(4) ? null : r.GetString(4),
+                AmountMinor = r.GetInt64(5)
             });
         }
         return list;
     }
 
-    private static void InsertPaymentWithAllocation(
+    private static SalePayment InsertPaymentWithAllocation(
         SqliteConnection conn,
         SqliteTransaction tx,
         string? customerId,
@@ -952,7 +1174,7 @@ public sealed partial class SalesRepository
         string saleId,
         string now)
     {
-        InsertPaymentWithAllocations(
+        return InsertPaymentWithAllocations(
             conn, tx, customerId, amountMinor, paymentMethod, paidAtUtc, recordedByUserId, notes, clientRequestId,
             [(saleId, amountMinor)], now);
     }

@@ -1,0 +1,69 @@
+using Pharmacy.Core.Entities;
+
+namespace Pharmacy.Core.Purchases;
+
+public sealed class PurchaseReturnRequest
+{
+    public string PurchaseId { get; set; } = string.Empty;
+    public string ActingUserId { get; set; } = string.Empty;
+    public string ClientRequestId { get; set; } = string.Empty;
+    public string Reason { get; set; } = string.Empty;
+    public string? RefundMethod { get; set; }
+    public List<PurchaseReturnQuantityRequest> Lines { get; set; } = [];
+}
+
+public sealed class PurchaseReturnRecord
+{
+    public string Id { get; set; } = string.Empty;
+    public string PurchaseId { get; set; } = string.Empty;
+    public string ReturnNumber { get; set; } = string.Empty;
+    public string? ClientRequestId { get; set; }
+    public string ReturnDateUtc { get; set; } = string.Empty;
+    public string CreatedAtUtc { get; set; } = string.Empty;
+    public string RecordedByUserId { get; set; } = string.Empty;
+    public string RecordedByFullName { get; set; } = string.Empty;
+    public string ReturnReason { get; set; } = string.Empty;
+    public long MerchandiseValueMinor { get; set; }
+    public long DebtCancelledMinor { get; set; }
+    public long RefundMinor { get; set; }
+    public string? RefundMethod { get; set; }
+    public List<PurchaseReturnRecordItem> Items { get; set; } = [];
+}
+
+public sealed class PurchaseReturnRecordItem
+{
+    public string Id { get; set; } = string.Empty;
+    public string PurchaseReturnId { get; set; } = string.Empty;
+    public string PurchaseItemId { get; set; } = string.Empty;
+    public int Quantity { get; set; }
+    public long ValueMinor { get; set; }
+    public string MedicineId { get; set; } = string.Empty;
+    public string MedicineArabicName { get; set; } = string.Empty;
+    public string? BatchId { get; set; }
+    public string? BatchNumber { get; set; }
+    public string? ExpiryDate { get; set; }
+    public long UnitCostMinor { get; set; }
+}
+
+public sealed class PurchaseReturnLineOption
+{
+    public string PurchaseItemId { get; set; } = string.Empty;
+    public string MedicineArabicName { get; set; } = string.Empty;
+    public string? BatchId { get; set; }
+    public string? BatchNumber { get; set; }
+    public string? ExpiryDate { get; set; }
+    public int PurchasedQuantity { get; set; }
+    public int PreviouslyReturnedQuantity { get; set; }
+    public long PreviouslyReturnedValueMinor { get; set; }
+    public int ReturnableQuantity { get; set; }
+    public bool ProvenanceEstablished { get; set; }
+    public long UnitCostMinor { get; set; }
+    public long LineTotalMinor { get; set; }
+}
+
+public sealed class PurchaseReturnWorkspace
+{
+    public Purchase Purchase { get; set; } = new();
+    public List<PurchaseReturnLineOption> Lines { get; set; } = [];
+    public List<PurchaseReturnRecord> Returns { get; set; } = [];
+}

@@ -7,7 +7,7 @@ using Pharmacy.Data.Security;
 
 namespace Pharmacy.Data.Database;
 
-public sealed class DatabaseInitializer
+public sealed partial class DatabaseInitializer
 {
     private readonly SqliteConnectionFactory _factory;
 
@@ -111,6 +111,56 @@ public sealed class DatabaseInitializer
         if (GetCurrentVersion(conn) < 16)
         {
             ApplyMigration16(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 17)
+        {
+            ApplyMigration17(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 18)
+        {
+            ApplyMigration18(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 19)
+        {
+            ApplyMigration19(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 20)
+        {
+            ApplyMigration20(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 21)
+        {
+            ApplyMigration21(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 22)
+        {
+            ApplyMigration22(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 23)
+        {
+            ApplyMigration23(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 24)
+        {
+            ApplyMigration24(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 25)
+        {
+            ApplyMigration25(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 26)
+        {
+            ApplyMigration26(conn);
         }
 
         SeedDefaultsIfNeeded(conn);
@@ -1097,6 +1147,168 @@ public sealed class DatabaseInitializer
         tx.Commit();
     }
 
+    /// <summary>Grants مرتجع سريع to accounts that already had نقطة البيع. Does not change posting rights.</summary>
+    private static void ApplyMigration22(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        try
+        {
+            if (ColumnExists(conn, tx, "Users", "AllowedTabs"))
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    SELECT Id, AllowedTabs, Role FROM Users
+                    WHERE AllowedTabs IS NOT NULL AND TRIM(AllowedTabs) <> '';
+                    """;
+                using var reader = cmd.ExecuteReader();
+                var updates = new List<(string Id, string Tabs)>();
+                while (reader.Read())
+                {
+                    var id = reader.GetString(0);
+                    var tabs = reader.IsDBNull(1) ? null : reader.GetString(1);
+                    var role = reader.IsDBNull(2) ? UserRoles.Cashier : reader.GetString(2);
+                    var set = AppNavKeys.Parse(tabs);
+                    if (set.Count == 0)
+                        continue;
+                    if ((role == UserRoles.Admin || set.Contains(AppNavKeys.Pos)) && set.Add(AppNavKeys.QuickReturn))
+                        updates.Add((id, AppNavKeys.Serialize(AppNavKeys.All.Select(x => x.Key).Where(set.Contains))));
+                }
+
+                reader.Close();
+                foreach (var (id, tabs) in updates)
+                {
+                    using var upd = conn.CreateCommand();
+                    upd.Transaction = tx;
+                    upd.CommandText = "UPDATE Users SET AllowedTabs = @Tabs WHERE Id = @Id;";
+                    upd.Parameters.AddWithValue("@Tabs", tabs);
+                    upd.Parameters.AddWithValue("@Id", id);
+                    upd.ExecuteNonQuery();
+                }
+            }
+
+            using var mig = conn.CreateCommand();
+            mig.Transaction = tx;
+            mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (22, 'QuickReturnNavKey', @Now);";
+            mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+            mig.ExecuteNonQuery();
+            tx.Commit();
+        }
+        catch
+        {
+            tx.Rollback();
+            throw;
+        }
+    }
+
+    /// <summary>Grants مرتجع للموردين to admins and accounts that already had المشتريات. Does not change posting rights.</summary>
+    private static void ApplyMigration26(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        try
+        {
+            if (ColumnExists(conn, tx, "Users", "AllowedTabs"))
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    SELECT Id, AllowedTabs, Role FROM Users
+                    WHERE AllowedTabs IS NOT NULL AND TRIM(AllowedTabs) <> '';
+                    """;
+                using var reader = cmd.ExecuteReader();
+                var updates = new List<(string Id, string Tabs)>();
+                while (reader.Read())
+                {
+                    var id = reader.GetString(0);
+                    var tabs = reader.IsDBNull(1) ? null : reader.GetString(1);
+                    var role = reader.IsDBNull(2) ? UserRoles.Cashier : reader.GetString(2);
+                    var set = AppNavKeys.Parse(tabs);
+                    if (set.Count == 0)
+                        continue;
+                    if ((role == UserRoles.Admin || set.Contains(AppNavKeys.Purchases)) && set.Add(AppNavKeys.PurchaseReturn))
+                        updates.Add((id, AppNavKeys.Serialize(AppNavKeys.All.Select(x => x.Key).Where(set.Contains))));
+                }
+
+                reader.Close();
+                foreach (var (id, tabs) in updates)
+                {
+                    using var upd = conn.CreateCommand();
+                    upd.Transaction = tx;
+                    upd.CommandText = "UPDATE Users SET AllowedTabs = @Tabs WHERE Id = @Id;";
+                    upd.Parameters.AddWithValue("@Tabs", tabs);
+                    upd.Parameters.AddWithValue("@Id", id);
+                    upd.ExecuteNonQuery();
+                }
+            }
+
+            using var mig = conn.CreateCommand();
+            mig.Transaction = tx;
+            mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (26, 'PurchaseReturnNavKey', @Now);";
+            mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+            mig.ExecuteNonQuery();
+            tx.Commit();
+        }
+        catch
+        {
+            tx.Rollback();
+            throw;
+        }
+    }
+
+    /// <summary>Grants تحصيل ديون العملاء to accounts that already had العملاء. Does not change invoice posting rights.</summary>
+    private static void ApplyMigration25(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        try
+        {
+            if (ColumnExists(conn, tx, "Users", "AllowedTabs"))
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    SELECT Id, AllowedTabs, Role FROM Users
+                    WHERE AllowedTabs IS NOT NULL AND TRIM(AllowedTabs) <> '';
+                    """;
+                using var reader = cmd.ExecuteReader();
+                var updates = new List<(string Id, string Tabs)>();
+                while (reader.Read())
+                {
+                    var id = reader.GetString(0);
+                    var tabs = reader.IsDBNull(1) ? null : reader.GetString(1);
+                    var role = reader.IsDBNull(2) ? UserRoles.Cashier : reader.GetString(2);
+                    var set = AppNavKeys.Parse(tabs);
+                    if (set.Count == 0)
+                        continue;
+                    if ((role == UserRoles.Admin || set.Contains(AppNavKeys.Customers)) && set.Add(AppNavKeys.DebtCollection))
+                        updates.Add((id, AppNavKeys.Serialize(AppNavKeys.All.Select(x => x.Key).Where(set.Contains))));
+                }
+
+                reader.Close();
+                foreach (var (id, tabs) in updates)
+                {
+                    using var upd = conn.CreateCommand();
+                    upd.Transaction = tx;
+                    upd.CommandText = "UPDATE Users SET AllowedTabs = @Tabs WHERE Id = @Id;";
+                    upd.Parameters.AddWithValue("@Tabs", tabs);
+                    upd.Parameters.AddWithValue("@Id", id);
+                    upd.ExecuteNonQuery();
+                }
+            }
+
+            using var mig = conn.CreateCommand();
+            mig.Transaction = tx;
+            mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (25, 'CustomerDebtCollectionNavKey', @Now);";
+            mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+            mig.ExecuteNonQuery();
+            tx.Commit();
+        }
+        catch
+        {
+            tx.Rollback();
+            throw;
+        }
+    }
+
     /// <summary>
     /// Persist the standalone Users nav key for accounts that already had Settings access.
     /// </summary>
@@ -1569,6 +1781,95 @@ public sealed class DatabaseInitializer
             using var mig = conn.CreateCommand();
             mig.Transaction = tx;
             mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (16, 'SaleReturns', @Now);";
+            mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+            mig.ExecuteNonQuery();
+            tx.Commit();
+        }
+        catch
+        {
+            tx.Rollback();
+            throw;
+        }
+    }
+
+    private static void ApplyMigration17(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        try
+        {
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = $"""
+                    CREATE TABLE PurchaseReturns (
+                        Id TEXT PRIMARY KEY,
+                        PurchaseId TEXT NOT NULL,
+                        ReturnNumber TEXT NOT NULL,
+                        ClientRequestId TEXT NULL,
+                        ReturnDateUtc TEXT NOT NULL,
+                        CreatedAtUtc TEXT NOT NULL,
+                        RecordedByUserId TEXT NOT NULL,
+                        ReturnReason TEXT NOT NULL,
+                        MerchandiseValueMinor INTEGER NOT NULL CHECK (MerchandiseValueMinor >= 0),
+                        DebtCancelledMinor INTEGER NOT NULL CHECK (DebtCancelledMinor >= 0),
+                        RefundMinor INTEGER NOT NULL CHECK (RefundMinor >= 0),
+                        RefundMethod TEXT NULL,
+                        CHECK (MerchandiseValueMinor = DebtCancelledMinor + RefundMinor),
+                        CHECK (RefundMethod IS NULL OR RefundMethod IN (
+                            '{PaymentMethods.Cash}', '{PaymentMethods.Card}',
+                            '{PaymentMethods.BankTransfer}', '{PaymentMethods.Other}')),
+                        CHECK (RefundMinor = 0 OR RefundMethod IS NOT NULL),
+                        FOREIGN KEY (PurchaseId) REFERENCES Purchases(Id),
+                        FOREIGN KEY (RecordedByUserId) REFERENCES Users(Id)
+                    );
+
+                    CREATE UNIQUE INDEX UX_PurchaseReturns_ReturnNumber
+                        ON PurchaseReturns(ReturnNumber);
+                    CREATE UNIQUE INDEX UX_PurchaseReturns_ClientRequestId
+                        ON PurchaseReturns(ClientRequestId)
+                        WHERE ClientRequestId IS NOT NULL;
+                    CREATE INDEX IX_PurchaseReturns_PurchaseId_ReturnDateUtc
+                        ON PurchaseReturns(PurchaseId, ReturnDateUtc);
+
+                    CREATE TABLE PurchaseReturnItems (
+                        Id TEXT PRIMARY KEY,
+                        PurchaseReturnId TEXT NOT NULL,
+                        PurchaseItemId TEXT NOT NULL,
+                        Quantity INTEGER NOT NULL CHECK (Quantity > 0),
+                        ValueMinor INTEGER NOT NULL CHECK (ValueMinor >= 0),
+                        MedicineId TEXT NOT NULL,
+                        MedicineArabicName TEXT NOT NULL,
+                        BatchId TEXT NULL,
+                        BatchNumber TEXT NULL,
+                        ExpiryDate TEXT NULL,
+                        UnitCostMinor INTEGER NOT NULL CHECK (UnitCostMinor >= 0),
+                        FOREIGN KEY (PurchaseReturnId) REFERENCES PurchaseReturns(Id),
+                        FOREIGN KEY (PurchaseItemId) REFERENCES PurchaseItems(Id),
+                        FOREIGN KEY (MedicineId) REFERENCES Medicines(Id),
+                        FOREIGN KEY (BatchId) REFERENCES MedicineBatches(Id)
+                    );
+
+                    CREATE INDEX IX_PurchaseReturnItems_PurchaseReturnId
+                        ON PurchaseReturnItems(PurchaseReturnId);
+                    CREATE INDEX IX_PurchaseReturnItems_PurchaseItemId
+                        ON PurchaseReturnItems(PurchaseItemId);
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+
+            foreach (var table in new[] { "PurchaseReturns", "PurchaseReturnItems" })
+            {
+                using var check = conn.CreateCommand();
+                check.Transaction = tx;
+                check.CommandText = $"PRAGMA foreign_key_check({table});";
+                using var problems = check.ExecuteReader();
+                if (problems.Read())
+                    throw new InvalidOperationException("فشل التحقق من علاقات مرتجعات المشتريات. تم التراجع عن الترحيل.");
+            }
+
+            using var mig = conn.CreateCommand();
+            mig.Transaction = tx;
+            mig.CommandText = "INSERT INTO SchemaMigrations (Version, Name, AppliedAtUtc) VALUES (17, 'PurchaseReturns', @Now);";
             mig.Parameters.AddWithValue("@Now", UtcClock.NowIso());
             mig.ExecuteNonQuery();
             tx.Commit();

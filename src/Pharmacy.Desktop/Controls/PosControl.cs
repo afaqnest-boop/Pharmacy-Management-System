@@ -1,6 +1,9 @@
+using System.ComponentModel;
+using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
 using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
@@ -53,9 +56,12 @@ public sealed class PosControl : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnClear;
     private readonly KryptonButton _btnCheckout;
     private readonly KryptonButton _btnSalesHistory;
+    private readonly Panel _historyRow;
     private readonly KryptonComboBox _cmbLineUnit = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly Label _lblLineUnit = new();
     private bool _suppressLineUnitEvents;
+    private bool _committingQty;
+    private bool _skipCellQtyCommit;
     private readonly TableLayoutPanel _totalsGrid;
     private readonly int _totalsRowCaption;
     private readonly int _totalsRowDiscount;
@@ -201,6 +207,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         FitActionButton(_btnMinus, actionBtnH, 48);
         FitActionButton(_btnRemove, actionBtnH, 72);
         FitActionButton(_btnClear, actionBtnH, 72);
+        _btnPlus.MouseDown += (_, _) => _skipCellQtyCommit = true;
+        _btnMinus.MouseDown += (_, _) => _skipCellQtyCommit = true;
         _btnPlus.Click += (_, _) => AdjustSelectedCartQty(+1);
         _btnMinus.Click += (_, _) => AdjustSelectedCartQty(-1);
         _btnRemove.Click += (_, _) => RemoveSelectedCartLine();
@@ -218,37 +226,48 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _lblLineUnit.Font = AppTheme.FontBold(10f);
         _lblLineUnit.ForeColor = AppTheme.TextMuted;
         _lblLineUnit.AutoSize = true;
-        _lblLineUnit.Margin = new Padding(10, 8, 4, 0);
         _lblLineUnit.RightToLeft = RightToLeft.No;
+        _lblLineUnit.TextAlign = ContentAlignment.MiddleRight;
+        _lblLineUnit.Margin = new Padding(8, 8, 4, 0);
+        _cmbLineUnit.Margin = new Padding(16, 2, 8, 0);
+        _btnPlus.Margin = new Padding(4, 2, 4, 0);
+        _btnMinus.Margin = new Padding(4, 2, 4, 0);
+        _btnRemove.Margin = new Padding(4, 2, 4, 0);
+        _btnClear.Margin = new Padding(4, 2, 4, 0);
 
-        var unitFieldH = Math.Max(actionBtnH, _cmbLineUnit.Height);
-        var toolRow = new FlowLayoutPanel
+        var toolHost = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false,
+            AutoScroll = false,
             RightToLeft = RightToLeft.No,
             BackColor = Color.White,
-            Height = unitFieldH + 12,
-            Padding = new Padding(0, 4, 0, 4),
-            AutoScroll = true
+            Height = actionBtnH + 16,
+            Padding = new Padding(8, 4, 8, 4)
         };
-        // Selected-line unit first (rightmost in RTL flow), then qty tools.
-        toolRow.Controls.Add(_cmbLineUnit);
-        toolRow.Controls.Add(_lblLineUnit);
-        toolRow.Controls.Add(_btnPlus);
-        toolRow.Controls.Add(_btnMinus);
-        toolRow.Controls.Add(_btnRemove);
-        toolRow.Controls.Add(_btnClear);
-
+        var actionGap = new Panel { Width = 24, Height = 8, Margin = new Padding(0), BackColor = Color.White };
+        toolHost.Controls.Add(_lblLineUnit);
+        toolHost.Controls.Add(_cmbLineUnit);
+        toolHost.Controls.Add(_btnPlus);
+        toolHost.Controls.Add(_btnMinus);
+        toolHost.Controls.Add(actionGap);
+        toolHost.Controls.Add(_btnRemove);
+        toolHost.Controls.Add(_btnClear);
         var cartHead = new Panel
         {
             Dock = DockStyle.Top,
-            Height = cartHeader.Height + toolRow.Height + 4,
+            Height = cartHeader.Height + toolHost.Height + 1,
             BackColor = Color.White
         };
-        cartHead.Controls.Add(toolRow);
+        cartHead.Controls.Add(toolHost);
         cartHead.Controls.Add(cartHeader);
+        cartHead.Controls.Add(new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 1,
+            BackColor = AppTheme.BorderColor
+        });
 
         _gridCart = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_gridCart);
@@ -257,7 +276,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         ApplyGridRtlAlignment(_gridCart);
         _gridCart.MultiSelect = false;
         _gridCart.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-        _gridCart.EditMode = DataGridViewEditMode.EditOnEnter;
+        _gridCart.EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2;
         _gridCart.Columns.Add("LineId", "LineId");
         _gridCart.Columns["LineId"]!.Visible = false;
         _gridCart.Columns.Add("Name", "الصنف");
@@ -276,13 +295,15 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _gridCart.Columns.Add("Total", "الإجمالي");
         _gridCart.Columns["Name"]!.FillWeight = 30;
         _gridCart.Columns["Unit"]!.FillWeight = 16;
-        _gridCart.Columns["Qty"]!.FillWeight = 10;
+        _gridCart.Columns["Qty"]!.FillWeight = 14;
+        _gridCart.Columns["Qty"]!.MinimumWidth = 84;
         _gridCart.Columns["BaseEq"]!.FillWeight = 12;
         _gridCart.Columns["UnitPrice"]!.FillWeight = 16;
         _gridCart.Columns["Total"]!.FillWeight = 16;
         _gridCart.Columns["Name"]!.ReadOnly = true;
         _gridCart.Columns["Unit"]!.ReadOnly = false;
-        _gridCart.Columns["Qty"]!.ReadOnly = true;
+        _gridCart.Columns["Qty"]!.ReadOnly = false;
+        _gridCart.Columns["Qty"]!.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
         _gridCart.Columns["BaseEq"]!.ReadOnly = true;
         _gridCart.Columns["UnitPrice"]!.ReadOnly = true;
         _gridCart.Columns["Total"]!.ReadOnly = true;
@@ -296,7 +317,21 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         {
             // FullRowSelect often needs an explicit begin-edit on the unit cell.
             if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
-            if (_gridCart.Columns[e.ColumnIndex].Name != "Unit") return;
+            var columnName = _gridCart.Columns[e.ColumnIndex].Name;
+            if (columnName == "Qty")
+            {
+                _gridCart.CurrentCell = _gridCart.Rows[e.RowIndex].Cells["Qty"];
+                if (IsHandleCreated)
+                    BeginInvoke(() =>
+                    {
+                        if (_gridCart.IsDisposed || _gridCart.CurrentCell?.OwningColumn?.Name != "Qty")
+                            return;
+                        if (!_gridCart.IsCurrentCellInEditMode)
+                            _gridCart.BeginEdit(true);
+                    });
+                return;
+            }
+            if (columnName != "Unit") return;
             _gridCart.CurrentCell = _gridCart.Rows[e.RowIndex].Cells["Unit"];
             _gridCart.BeginEdit(true);
         };
@@ -306,6 +341,34 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 _gridCart.CommitEdit(DataGridViewDataErrorContexts.Commit);
         };
         _gridCart.DataError += (_, e) => e.ThrowException = false;
+        _gridCart.EditingControlShowing += (_, e) =>
+        {
+            if (_gridCart.CurrentCell?.OwningColumn?.Name != "Qty")
+                return;
+            if (e.Control is not TextBox box)
+                return;
+            box.TextAlign = HorizontalAlignment.Center;
+            box.KeyDown -= QuantityEditorKeyDown;
+            box.KeyDown += QuantityEditorKeyDown;
+            if (IsHandleCreated)
+                BeginInvoke(() =>
+                {
+                    if (!box.IsDisposed)
+                        box.SelectAll();
+                });
+        };
+        _gridCart.CellEndEdit += (_, e) =>
+        {
+            if (_committingQty || _skipCellQtyCommit || e.RowIndex < 0 || e.ColumnIndex < 0)
+                return;
+            if (_gridCart.Columns[e.ColumnIndex].Name != "Qty")
+                return;
+            var lineId = _gridCart.Rows[e.RowIndex].Cells["LineId"].Value?.ToString();
+            var text = Convert.ToString(_gridCart.Rows[e.RowIndex].Cells["Qty"].Value);
+            if (!IsHandleCreated)
+                return;
+            BeginInvoke(() => ApplyEditedQuantity(lineId, text, reopenOnError: false));
+        };
 
         _lblCartEmpty = EmptyHint("السلة فارغة — امسح باركود أو اضغط نتيجة البحث");
         var cartBody = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
@@ -380,16 +443,26 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _btnSalesHistory = new KryptonButton
         {
             Text = "سجل المبيعات",
-            Dock = DockStyle.Bottom
+            Dock = DockStyle.Right
         };
         AppTheme.StyleSecondaryButton(_btnSalesHistory, 10.5f);
         _btnSalesHistory.Height = AppTheme.InputHeight(10.5f);
         _btnSalesHistory.Click += (_, _) => OpenSalesHistory();
 
-        checkoutBox.Controls.Add(_btnSalesHistory);
+        _historyRow = new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = AppTheme.InputHeight(10.5f),
+            BackColor = Color.White,
+            Padding = new Padding(0, 0, 0, 0)
+        };
+        _btnSalesHistory.Width = 160;
+        _historyRow.Controls.Add(_btnSalesHistory);
+
+        checkoutBox.Controls.Add(_historyRow);
         checkoutBox.Controls.Add(_btnCheckout);
         checkoutBox.Controls.Add(_totalsGrid);
-        checkoutBox.Height = _totalsGrid.Height + _btnSalesHistory.Height + _btnCheckout.Height + checkoutBox.Padding.Vertical + 12;
+        checkoutBox.Height = _totalsGrid.Height + _historyRow.Height + _btnCheckout.Height + checkoutBox.Padding.Vertical + 12;
 
         cartCard.Controls.Add(cartBody);
         cartCard.Controls.Add(checkoutBox);
@@ -405,6 +478,40 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         UpdateActionState();
     }
 
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int SelectedLineQuantity => SelectedCartLine()?.PackagingQty ?? 0;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int SelectedLineBaseQuantity => SelectedCartLine()?.BaseQty ?? 0;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool QuantityInputFocused =>
+        _gridCart.IsCurrentCellInEditMode
+        && _gridCart.CurrentCell?.OwningColumn?.Name == "Qty"
+        && (_gridCart.EditingControl?.ContainsFocus ?? false);
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string QuantityText
+    {
+        get => _gridCart.EditingControl is TextBox editor && _gridCart.CurrentCell?.OwningColumn?.Name == "Qty"
+            ? editor.Text
+            : SelectedCartLine()?.PackagingQty.ToString(CultureInfo.InvariantCulture) ?? "";
+        set
+        {
+            if (!QuantityInputFocused)
+                FocusManualQuantity();
+            if (_gridCart.EditingControl is TextBox editor)
+                editor.Text = value ?? "";
+        }
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int QuantitySelectionLength =>
+        _gridCart.EditingControl is TextBox editor ? editor.SelectionLength : 0;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string StatusText => _lblScanFeedback.Text;
+
     public void FocusBarcodeInput()
     {
         _txtQuick.Focus();
@@ -419,14 +526,29 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             return true;
         }
 
+        if (keyData == Keys.F4)
+        {
+            FocusManualQuantity();
+            return true;
+        }
+
+        if (keyData == Keys.Enter && QuantityInputFocused)
+        {
+            CommitTypedQuantity();
+            return true;
+        }
+
         if (keyData == Keys.F9)
         {
+            if (QuantityInputFocused && !CommitTypedQuantity())
+                return true;
             if (_btnCheckout.Enabled)
                 ProcessCheckout();
             return true;
         }
 
         if (keyData == Keys.Delete
+            && !QuantityInputFocused
             && !_txtQuick.ContainsFocus
             && !_numDiscount.ContainsFocus
             && !_txtDiscountReason.ContainsFocus
@@ -627,32 +749,192 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         return list;
     }
 
-    private void AdjustSelectedCartQty(int delta)
+    private void FocusManualQuantity()
     {
-        var line = SelectedCartLine();
-        if (line is null) return;
-
-        var newQty = line.PackagingQty + delta;
-        if (newQty <= 0)
+        if (_cart.Count == 0 || _gridCart.Rows.Count == 0)
+            return;
+        if (SelectedCartLine() is null)
+            _gridCart.Rows[0].Selected = true;
+        var row = _gridCart.SelectedRows.Count > 0 ? _gridCart.SelectedRows[0] : _gridCart.Rows[0];
+        _gridCart.CurrentCell = row.Cells["Qty"];
+        _gridCart.BeginEdit(true);
+        if (_gridCart.EditingControl is TextBox editor && IsHandleCreated)
         {
-            AppTheme.ShowRtlMessage(this,
-                "لا يمكن تقليل الكمية عن 1. استخدم «حذف» لإزالة السطر من السلة.",
-                "الكمية",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+            BeginInvoke(() =>
+            {
+                if (editor.IsDisposed)
+                    return;
+                editor.Focus();
+                editor.SelectAll();
+            });
+        }
+    }
+
+    private void QuantityEditorKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyCode != Keys.Enter)
+            return;
+        e.Handled = true;
+        e.SuppressKeyPress = true;
+        CommitTypedQuantity();
+    }
+
+    private bool CommitTypedQuantity()
+    {
+        if (_committingQty)
+            return true;
+        var line = SelectedCartLine();
+        if (line is null)
+            return false;
+
+        _committingQty = true;
+        try
+        {
+            if (!TryParseQuantityText(out var qty))
+            {
+                RejectQuantity(line.LineId, "أدخل كمية صحيحة أكبر من صفر.");
+                return false;
+            }
+
+            CloseQuantityEditor();
+            if (!SetCartQty(line, qty))
+            {
+                FocusManualQuantity();
+                return false;
+            }
+
+            FocusBarcodeInput();
+            return true;
+        }
+        finally
+        {
+            _committingQty = false;
+        }
+    }
+
+    private void ApplyEditedQuantity(string? lineId, string? text, bool reopenOnError)
+    {
+        if (_committingQty)
+            return;
+        var line = _cart.FirstOrDefault(c => c.LineId == lineId);
+        if (line is null)
+            return;
+        if (!int.TryParse(text?.Trim(), NumberStyles.None, CultureInfo.CurrentCulture, out var qty)
+            && !int.TryParse(text?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out qty))
+        {
+            RejectQuantity(line.LineId, "أدخل كمية صحيحة أكبر من صفر.");
             return;
         }
 
-        var nextBase = newQty * line.PackagingFactor;
+        if (!SetCartQty(line, qty) && reopenOnError)
+            FocusManualQuantity();
+        else if (line.PackagingQty != qty)
+            RenderCart(line.LineId);
+    }
+
+    private void CloseQuantityEditor()
+    {
+        if (!_gridCart.IsCurrentCellInEditMode)
+            return;
+        _gridCart.CancelEdit();
+        _gridCart.EndEdit();
+    }
+
+    private void AdjustSelectedCartQty(int delta)
+    {
+        var line = SelectedCartLine();
+        if (line is null)
+            return;
+        try
+        {
+            if (!TryReadQuantity(line, out var typed))
+            {
+                RejectQuantity(line.LineId, "أدخل كمية صحيحة أكبر من صفر.");
+                return;
+            }
+
+            CloseQuantityEditor();
+            if (!SetCartQty(line, typed + delta))
+                FocusManualQuantity();
+        }
+        finally
+        {
+            _skipCellQtyCommit = false;
+        }
+    }
+
+    private bool TryReadQuantity(CartLine line, out int qty)
+    {
+        if (QuantityInputFocused)
+            return TryParseQuantityText(out qty);
+
+        var cellText = SelectedQuantityCellText();
+        if (!string.IsNullOrWhiteSpace(cellText))
+        {
+            var trimmed = cellText.Trim();
+            if (int.TryParse(trimmed, NumberStyles.None, CultureInfo.CurrentCulture, out qty)
+                || int.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out qty))
+                return true;
+            return false;
+        }
+
+        qty = line.PackagingQty;
+        return true;
+    }
+
+    private string? SelectedQuantityCellText()
+    {
+        if (_gridCart.SelectedRows.Count == 0)
+            return null;
+        return Convert.ToString(_gridCart.SelectedRows[0].Cells["Qty"].Value);
+    }
+
+    private bool TryParseQuantityText(out int qty)
+    {
+        var text = QuantityText.Trim();
+        if (int.TryParse(text, NumberStyles.None, CultureInfo.CurrentCulture, out qty))
+            return true;
+        return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out qty);
+    }
+
+    private void RejectQuantity(string lineId, string message)
+    {
+        SetFeedback(message, AppTheme.Warning);
+        CloseQuantityEditor();
+        RenderCart(lineId);
+        FocusManualQuantity();
+    }
+
+    private bool SetCartQty(CartLine line, int newQty)
+    {
+        if (newQty == line.PackagingQty)
+            return true;
+        if (newQty <= 0)
+        {
+            SetFeedback("لا يمكن تقليل الكمية عن 1. استخدم «حذف» لإزالة السطر من السلة.", AppTheme.Warning);
+            return false;
+        }
+
+        int nextBase;
+        try
+        {
+            nextBase = PackagingUnitRules.ToBaseQuantity(newQty, Math.Max(1, line.PackagingFactor));
+        }
+        catch (ArgumentException ex)
+        {
+            SetFeedback(ex.Message, AppTheme.Warning);
+            return false;
+        }
+
         if (nextBase > line.AvailableStockBase)
         {
-            AppTheme.ShowRtlMessage(this, $"الكمية المطلوبة أكبر من المخزون القابل للبيع. المتاح غير منتهي الصلاحية: {line.AvailableStockBase} حبة.",
-                "كمية غير كافية", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
+            SetFeedback($"الكمية المطلوبة أكبر من المخزون القابل للبيع. المتاح غير منتهي الصلاحية: {line.AvailableStockBase} حبة.", AppTheme.Warning);
+            return false;
         }
 
         line.PackagingQty = newQty;
         RenderCart(line.LineId);
+        return true;
     }
 
     private void RemoveSelectedCartLine()
@@ -743,6 +1025,10 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 if (row.Cells["LineId"].Value?.ToString() == selectLineId)
                 {
                     row.Selected = true;
+                    if (row.Cells["Qty"] is DataGridViewCell qtyCell && !qtyCell.ReadOnly)
+                        _gridCart.CurrentCell = qtyCell;
+                    else
+                        _gridCart.CurrentCell = row.Cells["Name"];
                     break;
                 }
             }
@@ -924,7 +1210,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         for (var i = 0; i < _totalsGrid.RowStyles.Count; i++)
             h += (int)_totalsGrid.RowStyles[i].Height;
         _totalsGrid.Height = h + 8;
-        checkoutBox.Height = _totalsGrid.Height + _btnSalesHistory.Height + _btnCheckout.Height + checkoutBox.Padding.Vertical + 12;
+        checkoutBox.Height = _totalsGrid.Height + _historyRow.Height + _btnCheckout.Height + checkoutBox.Padding.Vertical + 12;
     }
 
     private void UpdateActionState()
@@ -1128,8 +1414,11 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         grid.StateCommon.HeaderColumn.Content.TextH = PaletteRelativeAlign.Near;
         grid.CellFormatting += (_, e) =>
         {
-            if (e.RowIndex >= 0)
-                e.CellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            if (e.RowIndex < 0)
+                return;
+            e.CellStyle.Alignment = grid.Columns[e.ColumnIndex].Name == "Qty"
+                ? DataGridViewContentAlignment.MiddleCenter
+                : DataGridViewContentAlignment.MiddleLeft;
         };
     }
 

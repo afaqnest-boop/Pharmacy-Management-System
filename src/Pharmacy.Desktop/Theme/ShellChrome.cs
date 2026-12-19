@@ -94,6 +94,80 @@ public sealed class SidebarNavItem : Control
     }
 }
 
+/// <summary>Clickable sidebar section header with an expand/collapse chevron.</summary>
+public sealed class SidebarNavSection : Control
+{
+    public const int HeaderHeight = 32;
+    private bool _hot;
+    private bool _expanded;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string Title { get; set; } = "";
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool Expanded
+    {
+        get => _expanded;
+        set
+        {
+            if (_expanded == value) return;
+            _expanded = value;
+            Invalidate();
+        }
+    }
+
+    public SidebarNavSection()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        RightToLeft = RightToLeft.No;
+        Height = HeaderHeight;
+        Cursor = Cursors.Hand;
+        Margin = new Padding(0, 10, 0, 2);
+        AccessibleRole = AccessibleRole.ButtonDropDown;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _hot = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hot = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+        if (_hot)
+        {
+            using var bg = new SolidBrush(AppTheme.SidebarHover);
+            using var path = SidebarNavItem.Rounded(new Rectangle(6, 2, Math.Max(8, Width - 12), Height - 4), 8);
+            g.FillPath(bg, path);
+        }
+
+        using var iconFont = new Font("Segoe MDL2 Assets", 9f);
+        using var textFont = AppTheme.FontBold(9.5f);
+        var fg = _hot ? Color.White : AppTheme.SidebarMuted;
+        using var brush = new SolidBrush(fg);
+
+        var chevron = Expanded ? "\uE70D" : "\uE76B";
+        var chevronRect = new Rectangle(8, 0, 22, Height);
+        using var iconFormat = new StringFormat
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
+            FormatFlags = StringFormatFlags.NoWrap
+        };
+        g.DrawString(chevron, iconFont, brush, chevronRect, iconFormat);
+
+        var textRect = new Rectangle(32, 0, Math.Max(8, Width - 44), Height);
+        var flags = TextFormatFlags.Right
+                    | TextFormatFlags.VerticalCenter
+                    | TextFormatFlags.SingleLine
+                    | TextFormatFlags.EndEllipsis
+                    | TextFormatFlags.NoPadding
+                    | TextFormatFlags.NoPrefix;
+        TextRenderer.DrawText(g, Title, textFont, textRect, fg, flags);
+    }
+}
+
 public sealed class MetricCard : Control
 {
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]

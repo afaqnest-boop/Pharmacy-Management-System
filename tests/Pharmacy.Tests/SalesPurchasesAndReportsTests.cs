@@ -91,9 +91,9 @@ public sealed class SalesPurchasesAndReportsTests
         Assert.Equal("EXP-LATE", batches[0].BatchNumber);
         Assert.Equal(3, batches[0].QuantityRemaining);
 
-        // Supplier + Medicine + MedicinePackaging + Purchase + Sale
+        // Supplier + Medicine + MedicinePackaging + Purchase + Sale, plus one journal per posted source.
         var (pending, dead, _) = fx.SyncRepo.GetOutboxCounts();
-        Assert.Equal(5, pending);
+        Assert.Equal(8, pending);
         Assert.Equal(0, dead);
 
         // Insufficient stock must reject and rollback cleanly
@@ -104,7 +104,7 @@ public sealed class SalesPurchasesAndReportsTests
                 Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 10, UnitPriceMinor = 12000 }]
             }));
 
-        Assert.Equal(5, fx.SyncRepo.GetOutboxCounts().PendingCount);
+        Assert.Equal(8, fx.SyncRepo.GetOutboxCounts().PendingCount);
     }
 
     [Fact]
@@ -126,8 +126,10 @@ public sealed class SalesPurchasesAndReportsTests
         var day2 = DateTime.Today;
 
         // Purchase 10 units on day1 (cost 300)
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد التقارير" });
         fx.Purchases.CreatePurchase(new PurchaseCreateRequest
         {
+            SupplierId = supplier.Id,
             RecordedByUserId = admin.Id,
             PurchaseDateUtcOverride = day1.AddHours(10).ToUniversalTime(),
             Items =
@@ -147,6 +149,7 @@ public sealed class SalesPurchasesAndReportsTests
         fx.Sales.CompleteSale(new SaleCheckoutRequest
         {
             CashierUserId = admin.Id,
+            PaidAmountMinor = Money.FromDecimal(100m),
             SaleDateUtcOverride = day1.AddHours(14).ToUniversalTime(),
             Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 2, UnitPriceMinor = Money.FromDecimal(50m) }]
         });
@@ -155,6 +158,7 @@ public sealed class SalesPurchasesAndReportsTests
         fx.Sales.CompleteSale(new SaleCheckoutRequest
         {
             CashierUserId = admin.Id,
+            PaidAmountMinor = Money.FromDecimal(200m),
             SaleDateUtcOverride = day2.AddHours(11).ToUniversalTime(),
             Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 4, UnitPriceMinor = Money.FromDecimal(50m) }]
         });

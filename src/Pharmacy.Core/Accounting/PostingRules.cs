@@ -1,0 +1,295 @@
+using Pharmacy.Core.Entities;
+
+namespace Pharmacy.Core.Accounting;
+
+/// <summary>Pure double-entry templates. Money stays in integer minor units.</summary>
+public static class PostingRules
+{
+    public static List<JournalLineDraft> Sale(
+        long subtotalMinor,
+        long discountMinor,
+        long netMinor,
+        long cogsMinor,
+        string? customerId)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.Receivables, netMinor, 0, partyType: customerId is null ? null : "Customer", partyId: customerId, memo: "صافي الفاتورة");
+        Add(lines, AccountCodes.SalesDiscount, discountMinor, 0, memo: "خصم مبيعات");
+        Add(lines, AccountCodes.Sales, 0, subtotalMinor, memo: "مبيعات أدوية");
+        Add(lines, AccountCodes.Cogs, cogsMinor, 0, memo: "تكلفة البضاعة");
+        Add(lines, AccountCodes.Inventory, 0, cogsMinor, memo: "صرف مخزون");
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> SalePayment(long amountMinor, string method, string? customerId)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.ForPaymentMethod(method), amountMinor, 0, method, customerId is null ? null : "Customer", customerId, "تحصيل بيع");
+        Add(lines, AccountCodes.Receivables, 0, amountMinor, method, customerId is null ? null : "Customer", customerId, "تخفيض ذمم العملاء");
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> Reverse(IReadOnlyList<JournalLineDraft> original)
+    {
+        return original.Select(line => new JournalLineDraft
+        {
+            AccountCode = line.AccountCode,
+            DebitMinor = line.CreditMinor,
+            CreditMinor = line.DebitMinor,
+            PaymentMethod = line.PaymentMethod,
+            PartyType = line.PartyType,
+            PartyId = line.PartyId,
+            Memo = line.Memo
+        }).ToList();
+    }
+
+    public static List<JournalLineDraft> PreCutoverVoid(long netMinor, long cogsMinor, string? customerId)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.PriorPeriod, netMinor, 0, memo: "إلغاء فاتورة سابقة للقطع");
+        Add(lines, AccountCodes.Receivables, 0, netMinor, partyType: customerId is null ? null : "Customer", partyId: customerId);
+        Add(lines, AccountCodes.Inventory, cogsMinor, 0, memo: "إعادة مخزون");
+        Add(lines, AccountCodes.PriorPeriod, 0, cogsMinor, memo: "عكس تكلفة فترة سابقة");
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> SaleReturn(
+        long merchandiseMinor,
+        long debtCancelledMinor,
+        long refundMinor,
+        string? refundMethod,
+        long cogsReversedMinor,
+        string? customerId)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.SalesReturns, merchandiseMinor, 0, memo: "مردودات مبيعات");
+        Add(lines, AccountCodes.Receivables, 0, debtCancelledMinor, partyType: customerId is null ? null : "Customer", partyId: customerId, memo: "إلغاء دين");
+        if (refundMinor > 0)
+        {
+            var method = refundMethod ?? PaymentMethods.Other;
+            Add(lines, AccountCodes.ForPaymentMethod(method), 0, refundMinor, method, memo: "رد مبلغ للعميل");
+        }
+
+        Add(lines, AccountCodes.Inventory, cogsReversedMinor, 0, memo: "إعادة مخزون قابل للبيع");
+        Add(lines, AccountCodes.Cogs, 0, cogsReversedMinor, memo: "عكس تكلفة");
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> QuickSaleReturn(
+        long merchandiseMinor,
+        long debtCancelledMinor,
+        long refundMinor,
+        string? refundMethod,
+        long cogsReversedMinor,
+        string? customerId)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.SalesReturns, merchandiseMinor, 0, memo: "مردودات مبيعات");
+        Add(
+            lines,
+            AccountCodes.Receivables,
+            0,
+            debtCancelledMinor,
+            partyType: customerId is null ? null : "Customer",
+            partyId: customerId,
+            memo: "خصم من دين العميل");
+        if (refundMinor > 0)
+        {
+            var method = refundMethod ?? PaymentMethods.Other;
+            Add(lines, AccountCodes.ForPaymentMethod(method), 0, refundMinor, method, memo: "رد مبلغ للعميل");
+        }
+
+        Add(lines, AccountCodes.Inventory, cogsReversedMinor, 0, memo: "إعادة مخزون قابل للبيع");
+        Add(lines, AccountCodes.Cogs, 0, cogsReversedMinor, memo: "عكس تكلفة");
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> Purchase(long subtotalMinor, long discountMinor, long netMinor, string? supplierId)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.Inventory, subtotalMinor, 0, memo: "استلام مخزون");
+        Add(lines, AccountCodes.Payables, 0, netMinor, partyType: supplierId is null ? null : "Supplier", partyId: supplierId, memo: "ذمم موردين");
+        Add(lines, AccountCodes.PurchaseDiscount, 0, discountMinor, memo: "خصم مكتسب");
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> PurchasePayment(long amountMinor, string method, string? supplierId)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.Payables, amountMinor, 0, method, supplierId is null ? null : "Supplier", supplierId, "سداد مورد");
+        Add(lines, AccountCodes.ForPaymentMethod(method), 0, amountMinor, method, memo: "خروج مبلغ للمورد");
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> PurchaseReturn(
+        long merchandiseMinor,
+        long debtCancelledMinor,
+        long refundMinor,
+        string? refundMethod,
+        long stockCostMinor,
+        string? supplierId)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.Payables, debtCancelledMinor, 0, partyType: supplierId is null ? null : "Supplier", partyId: supplierId, memo: "إلغاء دين مورد");
+        if (refundMinor > 0)
+        {
+            var method = refundMethod ?? PaymentMethods.Other;
+            Add(lines, AccountCodes.ForPaymentMethod(method), refundMinor, 0, method, memo: "استرداد من المورد");
+        }
+
+        Add(lines, AccountCodes.Inventory, 0, stockCostMinor, memo: "إخراج مخزون مرتجع");
+        var settled = JournalValidator.Add(debtCancelledMinor, refundMinor);
+        var difference = stockCostMinor - settled;
+        if (difference > 0)
+            Add(lines, AccountCodes.PurchaseDiscount, difference, 0, memo: "فرق خصم مرتجع مشتريات");
+        else if (difference < 0)
+            Add(lines, AccountCodes.PurchaseDiscount, 0, -difference, memo: "فرق خصم مرتجع مشتريات");
+
+        _ = merchandiseMinor;
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> StockChange(int quantityDelta, long unitCostMinor, string movementType)
+    {
+        var value = JournalValidator.Multiply(unitCostMinor, Math.Abs(quantityDelta));
+        var lines = new List<JournalLineDraft>();
+        if (value == 0 || quantityDelta == 0)
+            return lines;
+
+        if (quantityDelta > 0)
+        {
+            Add(lines, AccountCodes.Inventory, value, 0, memo: "زيادة مخزون");
+            Add(lines, AccountCodes.InventoryGain, 0, value, memo: "أرباح فروقات المخزون");
+        }
+        else
+        {
+            var expense = movementType == StockMovementTypes.ExpiredWriteOff
+                ? AccountCodes.UnsellableLoss
+                : AccountCodes.InventoryShortage;
+            Add(lines, expense, value, 0, memo: "نقص مخزون");
+            Add(lines, AccountCodes.Inventory, 0, value, memo: "صرف مخزون");
+        }
+
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> ReceiptVoucher(long amountMinor, string method, string incomeAccountCode)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.ForPaymentMethod(method), amountMinor, 0, method, memo: "سند قبض");
+        Add(lines, incomeAccountCode, 0, amountMinor, method, memo: "إيراد سند قبض");
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> PaymentVoucher(long amountMinor, string method, string expenseAccountCode)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, expenseAccountCode, amountMinor, 0, method, memo: "سند صرف");
+        Add(lines, AccountCodes.ForPaymentMethod(method), 0, amountMinor, method, memo: "خروج من وسيلة الدفع");
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> Transfer(long amountMinor, bool cashToBank)
+    {
+        var lines = new List<JournalLineDraft>();
+        if (cashToBank)
+        {
+            Add(lines, AccountCodes.Bank, amountMinor, 0, PaymentMethods.BankTransfer, memo: "إيداع بنكي");
+            Add(lines, AccountCodes.Cash, 0, amountMinor, PaymentMethods.Cash, memo: "خروج من الصندوق");
+        }
+        else
+        {
+            Add(lines, AccountCodes.Cash, amountMinor, 0, PaymentMethods.Cash, memo: "سحب إلى الصندوق");
+            Add(lines, AccountCodes.Bank, 0, amountMinor, PaymentMethods.BankTransfer, memo: "خروج من البنك");
+        }
+
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> Reconciliation(long differenceMinor)
+    {
+        var lines = new List<JournalLineDraft>();
+        if (differenceMinor < 0)
+        {
+            var shortage = -differenceMinor;
+            Add(lines, AccountCodes.CashShort, shortage, 0, PaymentMethods.Cash, memo: "عجز الصندوق");
+            Add(lines, AccountCodes.Cash, 0, shortage, PaymentMethods.Cash, memo: "تسوية عجز");
+        }
+        else if (differenceMinor > 0)
+        {
+            Add(lines, AccountCodes.Cash, differenceMinor, 0, PaymentMethods.Cash, memo: "تسوية زيادة");
+            Add(lines, AccountCodes.CashOver, 0, differenceMinor, PaymentMethods.Cash, memo: "زيادة الصندوق");
+        }
+
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> CustomerOpeningDebt(long amountMinor, string customerId)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.Receivables, amountMinor, 0, partyType: "Customer", partyId: customerId, memo: "دين افتتاحي للعميل");
+        Add(lines, AccountCodes.OpeningEquity, 0, amountMinor, memo: "دين افتتاحي للعميل");
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> Opening(
+        long cashMinor,
+        long receivablesMinor,
+        long inventoryMinor,
+        long payablesMinor)
+    {
+        var lines = new List<JournalLineDraft>();
+        AddSignedAsset(lines, AccountCodes.Cash, cashMinor, PaymentMethods.Cash);
+        AddSignedAsset(lines, AccountCodes.Receivables, receivablesMinor, null);
+        AddSignedAsset(lines, AccountCodes.Inventory, inventoryMinor, null);
+        if (payablesMinor > 0)
+            Add(lines, AccountCodes.Payables, 0, payablesMinor, memo: "ذمم موردين افتتاحية");
+        else if (payablesMinor < 0)
+            Add(lines, AccountCodes.Payables, -payablesMinor, 0, memo: "ذمم موردين افتتاحية");
+
+        long debit = lines.Sum(l => l.DebitMinor);
+        long credit = lines.Sum(l => l.CreditMinor);
+        var plug = debit - credit;
+        if (plug > 0)
+            Add(lines, AccountCodes.OpeningEquity, 0, plug, memo: "رصيد افتتاحي");
+        else if (plug < 0)
+            Add(lines, AccountCodes.OpeningEquity, -plug, 0, memo: "رصيد افتتاحي");
+
+        return Compact(lines);
+    }
+
+    private static void AddSignedAsset(List<JournalLineDraft> lines, string account, long amount, string? method)
+    {
+        if (amount > 0)
+            Add(lines, account, amount, 0, method, memo: "رصيد افتتاحي");
+        else if (amount < 0)
+            Add(lines, account, 0, -amount, method, memo: "رصيد افتتاحي");
+    }
+
+    private static void Add(
+        List<JournalLineDraft> lines,
+        string account,
+        long debit,
+        long credit,
+        string? method = null,
+        string? partyType = null,
+        string? partyId = null,
+        string? memo = null)
+    {
+        if (debit == 0 && credit == 0)
+            return;
+        lines.Add(new JournalLineDraft
+        {
+            AccountCode = account,
+            DebitMinor = debit,
+            CreditMinor = credit,
+            PaymentMethod = method,
+            PartyType = partyType,
+            PartyId = partyId,
+            Memo = memo
+        });
+    }
+
+    private static List<JournalLineDraft> Compact(List<JournalLineDraft> lines) =>
+        lines.Where(l => l.DebitMinor > 0 || l.CreditMinor > 0).ToList();
+}

@@ -29,7 +29,8 @@ public sealed class PurchaseReceivingService
             (i.MedicineId, i.Quantity, i.UnitCostMinor, i.UnitSalePriceMinor, i.ExpiryDate)).ToList());
 
         var subtotal = request.Items.Sum(i => i.UnitCostMinor * (long)i.Quantity);
-        _ = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, request.PaidAmountMinor);
+        var totals = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, request.PaidAmountMinor);
+        PurchaseReceivingRules.ValidateSupplierForBalance(request.SupplierId, totals.RemainingMinor);
 
         return _purchases.CreatePurchase(request);
     }

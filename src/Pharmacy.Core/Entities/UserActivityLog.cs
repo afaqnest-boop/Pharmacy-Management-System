@@ -11,15 +11,26 @@ public static class UserActivityActions
     public const string UserDeactivated = "UserDeactivated";
     public const string SaleVoided = "SaleVoided";
     public const string SaleReturnRecorded = "SaleReturnRecorded";
+    public const string QuickSaleReturnRecorded = "QuickSaleReturnRecorded";
     public const string MedicineSaved = "MedicineSaved";
     public const string StockAdjusted = "StockAdjusted";
     public const string PurchaseReceived = "PurchaseReceived";
+    public const string PurchaseReturnRecorded = "PurchaseReturnRecorded";
     public const string SupplierPaymentRecorded = "SupplierPaymentRecorded";
     public const string CustomerPaymentRecorded = "CustomerPaymentRecorded";
+    public const string CustomerOpeningDebtRecorded = "CustomerOpeningDebtRecorded";
     public const string CountStarted = "CountStarted";
     public const string CountAccepted = "CountAccepted";
     public const string CountCompleted = "CountCompleted";
     public const string CountCancelled = "CountCancelled";
+    public const string CashboxOpened = "CashboxOpened";
+    public const string CashReceiptRecorded = "CashReceiptRecorded";
+    public const string CashPaymentRecorded = "CashPaymentRecorded";
+    public const string CashTransferRecorded = "CashTransferRecorded";
+    public const string CashVoucherReversed = "CashVoucherReversed";
+    public const string CashCountRecorded = "CashCountRecorded";
+    public const string CashReconciliationApproved = "CashReconciliationApproved";
+    public const string DayClosed = "DayClosed";
 }
 
 public sealed class UserActivityLog

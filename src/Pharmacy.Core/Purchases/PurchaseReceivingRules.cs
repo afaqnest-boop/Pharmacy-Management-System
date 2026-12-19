@@ -21,6 +21,15 @@ public readonly record struct PurchaseTotals(
 
 public static class PurchaseReceivingRules
 {
+    public const string SupplierRequiredForBalanceMessage =
+        "اختر مورداً عندما يتبقى مبلغ على فاتورة المشتريات. الدين لا يُسجَّل بدون مورد.";
+
+    public static void ValidateSupplierForBalance(string? supplierId, long remainingMinor)
+    {
+        if (remainingMinor > 0 && string.IsNullOrWhiteSpace(supplierId))
+            throw new ArgumentException(SupplierRequiredForBalanceMessage);
+    }
+
     public static void ValidateItems(IReadOnlyList<(string MedicineId, int Quantity, long UnitCostMinor, long UnitSalePriceMinor, string ExpiryDate)> items)
     {
         if (items.Count == 0)

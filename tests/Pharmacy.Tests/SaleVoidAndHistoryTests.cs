@@ -66,6 +66,7 @@ public sealed class SaleVoidAndHistoryTests
         var cash = fx.Sales.CompleteSale(new SaleCheckoutRequest
         {
             CashierUserId = admin.Id,
+            PaidAmountMinor = 1000,
             Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 1, UnitPriceMinor = 1000 }]
         });
         Assert.True(cash.PaidAmountMinor > 0);

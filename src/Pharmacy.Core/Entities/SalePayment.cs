@@ -21,6 +21,7 @@ public sealed class SalePaymentAllocation
     public string Id { get; set; } = Guid.NewGuid().ToString("D");
     public string PaymentId { get; set; } = string.Empty;
     public string SaleId { get; set; } = string.Empty;
+    public string? OpeningDebtId { get; set; }
     public string? SaleInvoiceNumber { get; set; }
     public long AmountMinor { get; set; }
 }
@@ -40,5 +41,6 @@ public sealed class CustomerPaymentRequest
 public sealed class CustomerPaymentAllocationRequest
 {
     public string SaleId { get; set; } = string.Empty;
+    public string? OpeningDebtId { get; set; }
     public long AmountMinor { get; set; }
 }

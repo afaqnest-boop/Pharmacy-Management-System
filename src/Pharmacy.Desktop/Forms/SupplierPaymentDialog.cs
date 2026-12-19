@@ -49,7 +49,7 @@ public sealed class SupplierPaymentDialog : KryptonForm
         _body.RightToLeft = RightToLeft.No;
 
         _lblSummary.Text =
-            $"\u200Fالمورد: {supplier.Name}\nالمتبقي على الفاتورة {purchase.InvoiceNumber}: {Money.Format(purchase.RemainingMinor, cur)}";
+            $"\u200Fالمورد: {supplier.Name}\nالمتبقي على الفاتورة {purchase.InvoiceNumber}: {Money.Format(purchase.CollectibleRemainingMinor, cur)}";
         _lblSummary.Font = AppTheme.FontBold(10f);
         _lblSummary.ForeColor = AppTheme.TextPrimary;
         _lblSummary.AutoSize = false;
@@ -63,9 +63,20 @@ public sealed class SupplierPaymentDialog : KryptonForm
         StyleFieldLabel(_lblNotes, "\u200Fمرجع / ملاحظات (اختياري)");
 
         _numAmount.DecimalPlaces = 2;
-        _numAmount.Maximum = Math.Max(0.01m, Money.ToDecimal(purchase.RemainingMinor));
-        _numAmount.Minimum = 0.01m;
-        _numAmount.Value = Money.ToDecimal(purchase.RemainingMinor);
+        var due = Money.ToDecimal(purchase.CollectibleRemainingMinor);
+        if (due <= 0)
+        {
+            _numAmount.Minimum = 0;
+            _numAmount.Maximum = 0;
+            _numAmount.Value = 0;
+            _numAmount.Enabled = false;
+        }
+        else
+        {
+            _numAmount.Maximum = due;
+            _numAmount.Minimum = 0.01m;
+            _numAmount.Value = due;
+        }
         AppTheme.StyleNumeric(_numAmount, 12f);
 
         _cmbMethod.DropDownStyle = ComboBoxStyle.DropDownList;

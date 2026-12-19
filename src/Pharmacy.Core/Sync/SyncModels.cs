@@ -21,11 +21,17 @@ public static class SyncAggregateTypes
     public const string MedicineBatch = "MedicineBatch";
     public const string Supplier = "Supplier";
     public const string Customer = "Customer";
+    public const string CustomerOpeningDebt = "CustomerOpeningDebt";
     public const string Sale = "Sale";
     public const string SaleReturn = "SaleReturn";
+    public const string QuickSaleReturn = "QuickSaleReturn";
     public const string SalePayment = "SalePayment";
     public const string Purchase = "Purchase";
+    public const string PurchaseReturn = "PurchaseReturn";
     public const string PurchasePayment = "PurchasePayment";
+    public const string JournalEntry = "JournalEntry";
+    public const string CashVoucher = "CashVoucher";
+    public const string CashReconciliation = "CashReconciliation";
     public const string StockMovement = "StockMovement";
     public const string MedicinePackaging = "MedicinePackaging";
     public const string User = "User";

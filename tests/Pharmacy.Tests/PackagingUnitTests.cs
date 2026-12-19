@@ -38,8 +38,10 @@ public sealed class PackagingUnitTests
         units.ReplaceForMedicine(med.Id, [(PackagingUnitNames.Pack, 10), (PackagingUnitNames.Carton, 100)], fx.Admin.Id);
 
         // Receive 2 باكت @ 1000 minor each → 20 حبة @ 100 minor/base
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد العبوة" });
         fx.Purchases.CreatePurchase(new PurchaseCreateRequest
         {
+            SupplierId = supplier.Id,
             RecordedByUserId = admin.Id,
             ClientRequestId = Guid.NewGuid().ToString("D"),
             Items =

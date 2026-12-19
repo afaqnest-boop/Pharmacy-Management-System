@@ -18,6 +18,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
     private readonly KryptonDataGridView _gridBatches;
     private readonly Label _lblBatchesTitle;
     private readonly KryptonButton _btnEdit;
+    private readonly KryptonButton _btnQty;
     private readonly KryptonButton _btnBatch;
     private readonly KryptonButton _btnDelete;
     private List<Medicine> _allMedicines = [];
@@ -77,6 +78,11 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         FitActionButton(_btnEdit, actionBtnH, 90);
         _btnEdit.Click += (_, _) => EditSelectedMedicine();
 
+        _btnQty = new KryptonButton { Text = "تعديل الكمية", Margin = new Padding(actionGap, 0, 0, 0), Visible = isAdmin, Enabled = false };
+        AppTheme.StyleSecondaryButton(_btnQty, 9.5f);
+        FitActionButton(_btnQty, actionBtnH, 120);
+        _btnQty.Click += (_, _) => OpenQuantityDialog();
+
         _btnBatch = new KryptonButton { Text = "+ تشغيلة", Margin = new Padding(actionGap, 0, 0, 0), Visible = isAdmin, Enabled = false };
         AppTheme.StyleSuccessButton(_btnBatch, 9.5f);
         FitActionButton(_btnBatch, actionBtnH, 110);
@@ -94,10 +100,12 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         {
             AlignButtonToFields(btnAdd, actionBtnH);
             AlignButtonToFields(_btnEdit, actionBtnH);
+            AlignButtonToFields(_btnQty, actionBtnH);
             AlignButtonToFields(_btnBatch, actionBtnH);
             AlignButtonToFields(_btnDelete, actionBtnH);
             topFlow.Controls.Add(btnAdd);
             topFlow.Controls.Add(_btnEdit);
+            topFlow.Controls.Add(_btnQty);
             topFlow.Controls.Add(_btnBatch);
             topFlow.Controls.Add(_btnDelete);
         }
@@ -150,7 +158,17 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             UpdateActionButtons();
             LoadBatchesForSelected();
         };
-        if (isAdmin) _gridMedicines.CellDoubleClick += (_, _) => EditSelectedMedicine();
+        if (isAdmin)
+        {
+            _gridMedicines.CellDoubleClick += (_, e) =>
+            {
+                if (e.RowIndex < 0) return;
+                if (_gridMedicines.Columns[e.ColumnIndex].Name == "Stock")
+                    OpenQuantityDialog();
+                else
+                    EditSelectedMedicine();
+            };
+        }
         medCard.Controls.Add(_gridMedicines);
 
         var batchCard = AppTheme.CreateCardPanel(new Padding(12));
@@ -176,6 +194,8 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         _gridBatches = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_gridBatches);
         ApplyGridRtlAlignment(_gridBatches);
+        _gridBatches.Columns.Add("Id", "Id");
+        _gridBatches.Columns["Id"]!.Visible = false;
         _gridBatches.Columns.Add("BatchNumber", "رقم التشغيلة");
         _gridBatches.Columns.Add("ExpiryDate", "تاريخ الانتهاء");
         _gridBatches.Columns.Add("Quantity", "الكمية المتبقية");
@@ -186,6 +206,14 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
             col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
         }
+        _gridBatches.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+        _gridBatches.MultiSelect = false;
+        if (isAdmin)
+            _gridBatches.CellDoubleClick += (_, e) =>
+            {
+                if (e.RowIndex < 0) return;
+                OpenQuantityDialog(_gridBatches.Rows[e.RowIndex].Cells["Id"].Value?.ToString());
+            };
 
         batchCard.Controls.Add(_gridBatches);
         batchCard.Controls.Add(_lblBatchesTitle);
@@ -281,6 +309,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
     {
         var has = GetSelectedMedicine() is not null;
         _btnEdit.Enabled = has;
+        _btnQty.Enabled = has;
         _btnBatch.Enabled = has;
         _btnDelete.Enabled = has;
     }
@@ -319,7 +348,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             ? $"\u200Fتشغيلات: {med.ArabicName} — المتاح {med.TotalQuantity} حبة"
             : $"\u200Fتشغيلات: {med.ArabicName} — المتاح {med.TotalQuantity} حبة ({packHint})";
         var cur = _services.CurrentSettings.CurrencySymbol;
-        var batches = _services.Medicines.GetBatchesForMedicine(med.Id, includeEmpty: false);
+        var batches = _services.Medicines.GetBatchesForMedicine(med.Id, includeEmpty: true);
 
         foreach (var b in batches)
         {
@@ -333,6 +362,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             }
 
             var idx = _gridBatches.Rows.Add(
+                b.Id,
                 b.BatchNumber,
                 b.ExpiryDate,
                 b.QuantityRemaining,
@@ -358,6 +388,25 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
     private void OpenMedicineDialog(Medicine? existing)
     {
         using var dlg = new MedicineEditorForm(_services, existing);
+        AppTheme.PolishText(dlg);
+        if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
+        {
+            _services.SyncCoordinator.NotifyLocalChange();
+            RefreshData();
+        }
+    }
+
+    private void OpenQuantityDialog(string? batchId = null)
+    {
+        var med = GetSelectedMedicine();
+        if (med is null)
+        {
+            AppTheme.ShowRtlMessage(this, "يرجى اختيار دواء أولاً.", "تنبيه",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        using var dlg = new MedicineQuantityForm(_services, med, batchId);
         AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
         {

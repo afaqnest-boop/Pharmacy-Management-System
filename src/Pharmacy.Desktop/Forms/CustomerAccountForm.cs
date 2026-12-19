@@ -37,7 +37,7 @@ public sealed class CustomerAccountForm : KryptonForm
         _lblSummary = new Label
         {
             Dock = DockStyle.Top,
-            Height = 84,
+            Height = 108,
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextPrimary,
             Padding = new Padding(16, 10, 16, 10),
@@ -195,7 +195,10 @@ public sealed class CustomerAccountForm : KryptonForm
             (string.IsNullOrWhiteSpace(c.Phone) ? "" : $"  |  هاتف: {c.Phone}") +
             $"\nإجمالي المبيعات: {Money.Format(c.TotalSalesMinor, cur)}" +
             $"  ·  المدفوع: {Money.Format(c.TotalPaidMinor, cur)}" +
-            $"  ·  المستحق: {Money.Format(c.BalanceMinor, cur)}";
+            $"  ·  المستحق: {Money.Format(c.BalanceMinor, cur)}" +
+            (_account.OpeningDebt is { RemainingMinor: > 0 } opening
+                ? $"\nالدين الافتتاحي المتبقي: {Money.Format(opening.RemainingMinor, cur)}"
+                : "");
 
         _gridSales.Rows.Clear();
         foreach (var s in _account.Sales)
@@ -211,6 +214,19 @@ public sealed class CustomerAccountForm : KryptonForm
         }
 
         _gridOutstanding.Rows.Clear();
+        var openingDebt = _account.OpeningDebt;
+        if (openingDebt is not null && openingDebt.RemainingMinor > 0)
+        {
+            _gridOutstanding.Rows.Add(
+                openingDebt.Id,
+                "دين افتتاحي",
+                UtcClock.FormatLocalDateTime(openingDebt.CreatedAtUtc),
+                Money.Format(openingDebt.AmountMinor, cur),
+                Money.Format(openingDebt.PaidAmountMinor, cur),
+                Money.Format(openingDebt.RemainingMinor, cur),
+                SalePaymentRules.DescribePaymentStatus(openingDebt.PaymentStatus));
+            _gridOutstanding.Rows[^1].Tag = "opening";
+        }
         foreach (var s in _account.OutstandingSales)
         {
             _gridOutstanding.Rows.Add(
@@ -221,6 +237,7 @@ public sealed class CustomerAccountForm : KryptonForm
                 Money.Format(s.PaidAmountMinor, cur),
                 Money.Format(s.CollectibleRemainingMinor, cur),
                 SalePaymentRules.DescribePaymentStatus(s.PaymentStatus));
+            _gridOutstanding.Rows[^1].Tag = "sale";
         }
 
         _gridPayments.Rows.Clear();
@@ -266,16 +283,32 @@ public sealed class CustomerAccountForm : KryptonForm
             return;
         }
 
-        var saleId = _gridOutstanding.SelectedRows[0].Cells["Id"].Value?.ToString();
-        var sale = _account.OutstandingSales.FirstOrDefault(s => s.Id == saleId);
-        if (sale is null) return;
-
-        using var dlg = new CustomerPaymentDialog(_services, _account.Customer, sale);
-        AppTheme.PolishText(dlg);
-        if (dlg.ShowDialog(this) == DialogResult.OK)
+        var row = _gridOutstanding.SelectedRows[0];
+        var selectedId = row.Cells["Id"].Value?.ToString();
+        var kind = row.Tag as string;
+        CustomerPaymentDialog dlg;
+        if (kind == "opening")
         {
-            _services.SyncCoordinator.NotifyLocalChange();
-            LoadAccount();
+            var opening = _account.OpeningDebt;
+            if (opening is null || !string.Equals(opening.Id, selectedId, StringComparison.Ordinal))
+                return;
+            dlg = new CustomerPaymentDialog(_services, _account.Customer, opening);
+        }
+        else
+        {
+            var sale = _account.OutstandingSales.FirstOrDefault(s => s.Id == selectedId);
+            if (sale is null) return;
+            dlg = new CustomerPaymentDialog(_services, _account.Customer, sale);
+        }
+
+        using (dlg)
+        {
+            AppTheme.PolishText(dlg);
+            if (dlg.ShowDialog(this) == DialogResult.OK)
+            {
+                _services.SyncCoordinator.NotifyLocalChange();
+                LoadAccount();
+            }
         }
     }
 }

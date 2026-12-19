@@ -11,7 +11,8 @@ public sealed class CustomerPaymentDialog : KryptonForm
 {
     private readonly AppServices _services;
     private readonly Customer _customer;
-    private readonly Sale _sale;
+    private readonly Sale? _sale;
+    private readonly CustomerOpeningDebt? _openingDebt;
     private readonly Label _lblSummary = new();
     private readonly Label _lblAmount = new();
     private readonly Label _lblMethod = new();
@@ -33,7 +34,19 @@ public sealed class CustomerPaymentDialog : KryptonForm
         _services = services;
         _customer = customer;
         _sale = sale;
+        Build(services, sale.CollectibleRemainingMinor, $"المتبقي على الفاتورة {sale.InvoiceNumber}");
+    }
 
+    public CustomerPaymentDialog(AppServices services, Customer customer, CustomerOpeningDebt openingDebt)
+    {
+        _services = services;
+        _customer = customer;
+        _openingDebt = openingDebt;
+        Build(services, openingDebt.RemainingMinor, "المتبقي من الدين الافتتاحي");
+    }
+
+    private void Build(AppServices services, long due, string dueCaption)
+    {
         Text = "تسجيل دفعة من العميل";
         Size = new Size(480, 480);
         MinimumSize = new Size(460, 440);
@@ -52,9 +65,8 @@ public sealed class CustomerPaymentDialog : KryptonForm
         _body.Padding = new Padding(28, 16, 28, 12);
         _body.RightToLeft = RightToLeft.No;
 
-        var due = sale.CollectibleRemainingMinor;
         _lblSummary.Text =
-            $"\u200Fالعميل: {customer.Name}\nالمتبقي على الفاتورة {sale.InvoiceNumber}: {Money.Format(due, cur)}";
+            $"\u200Fالعميل: {_customer.Name}\n{dueCaption}: {Money.Format(due, cur)}";
         _lblSummary.Font = AppTheme.FontBold(10f);
         _lblSummary.ForeColor = AppTheme.TextPrimary;
         _lblSummary.AutoSize = false;
@@ -233,14 +245,30 @@ public sealed class CustomerPaymentDialog : KryptonForm
                 _ => PaymentMethods.Cash
             };
 
-            _services.CustomerAccounts.CollectPaymentForSale(
-                _customer.Id,
-                _sale.Id,
-                Money.FromDecimal(_numAmount.Value),
-                method,
-                _services.RequireUserId(),
-                string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim(),
-                _clientRequestId);
+            var notes = string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim();
+            var amount = Money.FromDecimal(_numAmount.Value);
+            if (_openingDebt is not null)
+            {
+                _services.CustomerAccounts.CollectPaymentForOpeningDebt(
+                    _customer.Id,
+                    _openingDebt.Id,
+                    amount,
+                    method,
+                    _services.RequireUserId(),
+                    notes,
+                    _clientRequestId);
+            }
+            else
+            {
+                _services.CustomerAccounts.CollectPaymentForSale(
+                    _customer.Id,
+                    _sale!.Id,
+                    amount,
+                    method,
+                    _services.RequireUserId(),
+                    notes,
+                    _clientRequestId);
+            }
 
             DialogResult = DialogResult.OK;
             Close();

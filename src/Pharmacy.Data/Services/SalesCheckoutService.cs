@@ -31,7 +31,8 @@ public sealed class SalesCheckoutService
         _ = SalePaymentRules.ComputeCheckoutPayment(
             estimatedNet,
             request.PaidAmountMinor,
-            !string.IsNullOrWhiteSpace(request.CustomerId));
+            !string.IsNullOrWhiteSpace(request.CustomerId),
+            request.PaymentMethod);
 
         return _sales.CompleteSale(request);
     }
@@ -53,4 +54,16 @@ public sealed class SalesCheckoutService
 
     public bool HasPostedReturn(string saleId) =>
         _sales.HasPostedReturn(saleId);
+
+    public List<QuickSaleReturnMedicineOption> SearchQuickReturnMedicines(string? query) =>
+        _sales.SearchQuickReturnMedicines(query);
+
+    public QuickSaleReturnMedicineOption? FindQuickReturnMedicineByBarcode(string barcode) =>
+        _sales.FindQuickReturnMedicineByBarcode(barcode);
+
+    public QuickSaleReturnCalculation PreviewQuickSaleReturn(QuickSaleReturnRequest request) =>
+        _sales.PreviewQuickSaleReturn(request);
+
+    public QuickSaleReturnRecord PostQuickSaleReturn(QuickSaleReturnRequest request) =>
+        _sales.PostQuickSaleReturn(request);
 }

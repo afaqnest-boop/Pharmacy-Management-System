@@ -28,6 +28,7 @@ public sealed class CheckoutDialogInitTests
                 dialog = new CheckoutDialog(services, net, 0, net, "ر.ي");
                 Assert.Equal(DialogResult.None, dialog.DialogResult);
                 Assert.Null(dialog.CustomerId);
+                Assert.Equal(0, dialog.CustomerMatchCount);
                 Assert.Equal(net, dialog.PaidAmountMinor);
             }
             catch (Exception ex)
@@ -121,5 +122,57 @@ public sealed class CheckoutDialogInitTests
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { if (File.Exists(dbPath)) File.Delete(dbPath); } catch { }
         }
+    }
+
+    [Fact]
+    public void CheckoutDialog_SearchesCustomersByName_InsteadOfListingEveryone()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            AppServices? services = null;
+            CheckoutDialog? dialog = null;
+            try
+            {
+                services = new AppServices(Path.Combine(Path.GetTempPath(), $"pharmacy_checkout_search_{Guid.NewGuid():N}.db"));
+                var admin = services.Users.Authenticate("admin", "1234")!;
+                services.CurrentUser = admin;
+                var ahmed = services.Customers.Save(new Customer { Name = "Ahmed Senan", Phone = "777111" }, admin.Id);
+                services.Customers.Save(new Customer { Name = "سارة علي", Phone = "777222" }, admin.Id);
+
+                dialog = new CheckoutDialog(services, 8000, 0, 8000, "ر.ي");
+                Assert.Null(dialog.CustomerId);
+                dialog.SearchCustomersForTests("");
+                Assert.Equal(0, dialog.CustomerMatchCount);
+
+                dialog.SearchCustomersForTests("Ahmed");
+                Assert.Equal(1, dialog.CustomerMatchCount);
+                dialog.SelectCustomerMatchForTests(0);
+                Assert.Equal(ahmed.Id, dialog.CustomerId);
+                Assert.Equal("Ahmed Senan", dialog.CustomerName);
+                Assert.Equal(0, dialog.CustomerMatchCount);
+
+                dialog.SearchCustomersForTests("سارة");
+                Assert.Null(dialog.CustomerId);
+                Assert.Equal(1, dialog.CustomerMatchCount);
+
+                dialog.ClearCustomerForTests();
+                Assert.Null(dialog.CustomerId);
+                Assert.Equal(0, dialog.CustomerMatchCount);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                dialog?.Dispose();
+                services?.Dispose();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
     }
 }

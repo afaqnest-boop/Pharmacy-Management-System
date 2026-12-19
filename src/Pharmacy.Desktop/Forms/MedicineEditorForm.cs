@@ -1,3 +1,4 @@
+using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
@@ -7,7 +8,7 @@ using Pharmacy.Desktop.Theme;
 namespace Pharmacy.Desktop.Forms;
 
 /// <summary>
-/// Catalog registration/edit dialog. Does not create stock, purchases, or supplier balances.
+/// Catalog registration/edit dialog. A new medicine can also receive opening stock.
 /// </summary>
 public sealed class MedicineEditorForm : KryptonForm
 {
@@ -30,6 +31,12 @@ public sealed class MedicineEditorForm : KryptonForm
     private readonly Label _lblCartonFactor = new();
     private readonly Label _lblPackHint = new();
     private readonly Label _lblHint = new();
+    private readonly Label _lblOpeningQty = new();
+    private readonly Label _lblBatch = new();
+    private readonly Label _lblExpiry = new();
+    private readonly KryptonNumericUpDown _numOpeningQty = new();
+    private readonly KryptonTextBox _txtBatch = new();
+    private readonly KryptonDateTimePicker _dtExpiry = new();
     private readonly KryptonTextBox _txtBarcode = new();
     private readonly KryptonTextBox _txtArabicName = new();
     private readonly KryptonTextBox _txtScientific = new();
@@ -86,8 +93,13 @@ public sealed class MedicineEditorForm : KryptonForm
         StyleFieldLabel(_lblPackHint,
             "\u200Fالمخزون يُحفظ دائماً بالحبة. الباكت/الكرتون يحوّلان مباشرة إلى حبة (بدون تداخل).",
             muted: true);
+        StyleFieldLabel(_lblOpeningQty, "\u200Fالكمية الافتتاحية بالحبة");
+        StyleFieldLabel(_lblBatch, "\u200Fرقم التشغيلة");
+        StyleFieldLabel(_lblExpiry, "\u200Fتاريخ الانتهاء");
         StyleFieldLabel(_lblHint,
-            "\u200Fالتسجيل يضيف الدواء للكتالوج فقط — الكمية تُضاف لاحقاً من المشتريات.",
+            existing is null
+                ? "\u200Fأدخل الكمية الافتتاحية مع الدواء. اتركها صفراً إذا سيُضاف المخزون لاحقاً من المشتريات."
+                : "\u200Fتعديل بيانات الكتالوج. لتغيير الكمية استخدم زر تعديل الكمية في المخزون.",
             muted: true);
 
         AppTheme.StyleTextBox(_txtArabicName);
@@ -101,6 +113,17 @@ public sealed class MedicineEditorForm : KryptonForm
             txt.RightToLeft = RightToLeft.Yes;
             AppTheme.ProtectInputBorders(txt);
         }
+
+        // Barcode scanners send Enter after the code. That must stay in the field
+        // and must not save the medicine before the rest of the form is filled.
+        _txtBarcode.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter)
+                return;
+            e.SuppressKeyPress = true;
+            e.Handled = true;
+            SelectNextControl(_txtBarcode, true, true, true, true);
+        };
 
         _numPurchasePrice.DecimalPlaces = 2;
         _numPurchasePrice.Maximum = 1_000_000m;
@@ -117,6 +140,17 @@ public sealed class MedicineEditorForm : KryptonForm
         _numCartonFactor.Maximum = 100_000;
         _numCartonFactor.Minimum = 0;
         AppTheme.StyleNumeric(_numCartonFactor);
+
+        _numOpeningQty.Minimum = 0;
+        _numOpeningQty.Maximum = 100_000;
+        _numOpeningQty.DecimalPlaces = 0;
+        AppTheme.StyleNumeric(_numOpeningQty);
+        AppTheme.StyleTextBox(_txtBatch);
+        _txtBatch.RightToLeft = RightToLeft.Yes;
+        AppTheme.ProtectInputBorders(_txtBatch);
+        _txtBatch.Text = $"B-{DateTime.Today:yyyyMM}";
+        AppTheme.StyleDate(_dtExpiry);
+        _dtExpiry.Value = DateTime.Today.AddYears(1);
 
         if (existing is not null)
         {
@@ -151,11 +185,20 @@ public sealed class MedicineEditorForm : KryptonForm
                      _lblPurchase, _numPurchasePrice, _lblSale, _numSalePrice,
                      _lblReorder, _numReorder,
                      _lblPackFactor, _numPackFactor, _lblCartonFactor, _numCartonFactor,
-                     _lblPackHint, _lblHint
+                     _lblPackHint, _lblOpeningQty, _numOpeningQty, _lblBatch, _txtBatch,
+                     _lblExpiry, _dtExpiry, _lblHint
                  })
         {
             _body.Controls.Add(c);
         }
+
+        var adding = existing is null;
+        _lblOpeningQty.Visible = adding;
+        _numOpeningQty.Visible = adding;
+        _lblBatch.Visible = adding;
+        _txtBatch.Visible = adding;
+        _lblExpiry.Visible = adding;
+        _dtExpiry.Visible = adding;
 
         _body.Resize += (_, _) => LayoutBody();
 
@@ -179,7 +222,6 @@ public sealed class MedicineEditorForm : KryptonForm
         var host = AppTheme.ClientHost(this);
         host.Controls.Add(_body);
         host.Controls.Add(_footer);
-        AcceptButton = _btnSave;
         CancelButton = _btnCancel;
 
         Shown += (_, _) =>
@@ -229,9 +271,11 @@ public sealed class MedicineEditorForm : KryptonForm
         const int gapRows = 16;
         var inputH = Math.Max(AppTheme.InputHeight(), 40);
 
+        var adding = _existing is null;
         foreach (Control c in _body.Controls)
         {
-            c.Visible = true;
+            var openingField = c == _lblOpeningQty || c == _numOpeningQty || c == _lblBatch || c == _txtBatch || c == _lblExpiry || c == _dtExpiry;
+            c.Visible = !openingField || adding;
             c.BringToFront();
         }
 
@@ -263,6 +307,15 @@ public sealed class MedicineEditorForm : KryptonForm
         _lblPackHint.SetBounds(pad.Left, y, contentW, 44);
         _lblPackHint.TextAlign = ContentAlignment.TopRight;
         y += 48;
+
+        if (adding)
+        {
+            PlacePair(_lblOpeningQty, _numOpeningQty, _lblBatch, _txtBatch);
+            _lblExpiry.SetBounds(xPrimary, y, colW, labelH);
+            y += labelH + gapLabelField;
+            _dtExpiry.SetBounds(xPrimary, y, colW, Math.Max(inputH, _dtExpiry.Height));
+            y += Math.Max(inputH, _dtExpiry.Height) + gapRows;
+        }
 
         _lblHint.SetBounds(pad.Left, y, contentW, 52);
         _lblHint.TextAlign = ContentAlignment.TopRight;
@@ -310,7 +363,7 @@ public sealed class MedicineEditorForm : KryptonForm
     {
         try
         {
-            var med = _existing ?? new Medicine();
+            var med = _existing ?? SavedMedicine ?? new Medicine();
             med.ArabicName = _txtArabicName.Text.Trim();
             med.Barcode = string.IsNullOrWhiteSpace(_txtBarcode.Text) ? null : _txtBarcode.Text.Trim();
             med.ScientificName = string.IsNullOrWhiteSpace(_txtScientific.Text) ? null : _txtScientific.Text.Trim();
@@ -332,12 +385,36 @@ public sealed class MedicineEditorForm : KryptonForm
                 extras.Add((PackagingUnitNames.Carton, (int)_numCartonFactor.Value));
             _services.MedicineUnits.ReplaceForMedicine(SavedMedicine.Id, extras, userId);
 
+            if (_existing is null)
+            {
+                var openingQty = (int)_numOpeningQty.Value;
+                if (openingQty > 0)
+                {
+                    var batch = _txtBatch.Text.Trim();
+                    if (string.IsNullOrWhiteSpace(batch))
+                        throw new ArgumentException("أدخل رقم التشغيلة للكمية الافتتاحية.");
+
+                    _services.Medicines.AddOrAdjustBatch(
+                        SavedMedicine.Id,
+                        batch,
+                        _dtExpiry.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        openingQty,
+                        SavedMedicine.DefaultPurchasePriceMinor,
+                        StockMovementTypes.Adjustment,
+                        "كمية افتتاحية عند إضافة الدواء",
+                        userId);
+                }
+            }
+
             DialogResult = DialogResult.OK;
             Close();
         }
         catch (Exception ex)
         {
-            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر حفظ الدواء",
+            var message = ex.Message;
+            if (_existing is null && SavedMedicine is not null)
+                message += "\nتم حفظ الدواء. أعد الحفظ لإضافة الكمية، أو استخدم تعديل الكمية من المخزون.";
+            AppTheme.ShowRtlMessage(this, message, "تعذر حفظ الدواء",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }

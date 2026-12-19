@@ -3,6 +3,7 @@ using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
+using Pharmacy.Data.Accounting;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Security;
 
@@ -95,10 +96,22 @@ public sealed class CustomerRepository
     {
         if (string.IsNullOrWhiteSpace(customer.Name))
             throw new ArgumentException("اسم العميل مطلوب.");
+        if (customer.OpeningDebtMinor < 0)
+            throw new ArgumentException("الدين الافتتاحي لا يمكن أن يكون سالباً.");
 
-        return _uow.Execute((conn, tx) =>
+        return _uow.ExecuteImmediate((conn, tx) =>
         {
             UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.CustomerWrite);
+            var clientRequestId = string.IsNullOrWhiteSpace(customer.ClientRequestId)
+                ? null
+                : customer.ClientRequestId.Trim();
+            if (clientRequestId is not null)
+            {
+                var existingCustomerId = FindCustomerIdByRegistrationRequest(conn, tx, clientRequestId);
+                if (existingCustomerId is not null)
+                    return LoadForSave(conn, tx, existingCustomerId);
+            }
+
             var now = UtcClock.NowIso();
             if (string.IsNullOrWhiteSpace(customer.Id))
                 customer.Id = Guid.NewGuid().ToString("D");
@@ -114,16 +127,26 @@ public sealed class CustomerRepository
                 customer.RowVersion = 1;
                 customer.CreatedAtUtc = now;
                 customer.UpdatedAtUtc = now;
-                customer.BalanceMinor = 0;
+                customer.BalanceMinor = customer.OpeningDebtMinor;
 
                 using var ins = conn.CreateCommand();
                 ins.Transaction = tx;
                 ins.CommandText = """
-                    INSERT INTO Customers (Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc)
-                    VALUES (@Id, @Name, @Phone, @Address, @Notes, 0, 1, @Now, @Now);
+                    INSERT INTO Customers (Id, Name, Phone, Address, Notes, BalanceMinor, ClientRequestId, RowVersion, CreatedAtUtc, UpdatedAtUtc)
+                    VALUES (@Id, @Name, @Phone, @Address, @Notes, @Balance, @ClientRequestId, 1, @Now, @Now);
                     """;
                 Bind(ins, customer, now);
+                ins.Parameters.AddWithValue("@Balance", customer.OpeningDebtMinor);
+                ins.Parameters.AddWithValue("@ClientRequestId", (object?)clientRequestId ?? DBNull.Value);
                 ins.ExecuteNonQuery();
+                customer.ClientRequestId = clientRequestId;
+
+                if (customer.OpeningDebtMinor > 0)
+                {
+                    if (string.IsNullOrWhiteSpace(actingUserId))
+                        throw new InvalidOperationException("المستخدم غير محدد.");
+                    RecordOpeningDebt(conn, tx, customer, actingUserId, clientRequestId, now);
+                }
             }
             else
             {
@@ -146,11 +169,144 @@ public sealed class CustomerRepository
                 upd.Parameters.AddWithValue("@RowVersion", customer.RowVersion);
                 if (upd.ExecuteNonQuery() != 1)
                     throw new InvalidOperationException("تعذر تحديث بيانات العميل.");
+
+                var existingOpening = LoadOpeningDebtAmount(conn, tx, customer.Id);
+                if (existingOpening is null && customer.OpeningDebtMinor > 0)
+                {
+                    if (string.IsNullOrWhiteSpace(actingUserId))
+                        throw new InvalidOperationException("المستخدم غير محدد.");
+                    RecordOpeningDebt(conn, tx, customer, actingUserId, clientRequestId, now);
+                    using var balAdd = conn.CreateCommand();
+                    balAdd.Transaction = tx;
+                    balAdd.CommandText = """
+                        UPDATE Customers
+                        SET BalanceMinor = BalanceMinor + @Amount,
+                            UpdatedAtUtc = @Now
+                        WHERE Id = @Id AND DeletedAtUtc IS NULL;
+                        """;
+                    balAdd.Parameters.AddWithValue("@Amount", customer.OpeningDebtMinor);
+                    balAdd.Parameters.AddWithValue("@Now", now);
+                    balAdd.Parameters.AddWithValue("@Id", customer.Id);
+                    if (balAdd.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException("تعذر تحديث رصيد العميل.");
+                }
+
+                using var bal = conn.CreateCommand();
+                bal.Transaction = tx;
+                bal.CommandText = "SELECT BalanceMinor FROM Customers WHERE Id = @Id;";
+                bal.Parameters.AddWithValue("@Id", customer.Id);
+                customer.BalanceMinor = Convert.ToInt64(bal.ExecuteScalar());
+                customer.OpeningDebtMinor = existingOpening ?? (customer.OpeningDebtMinor > 0 ? customer.OpeningDebtMinor : 0);
             }
 
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Customer, customer.Id, SyncOperations.Upsert, customer);
             return customer;
         });
+    }
+
+    private static string? FindCustomerIdByRegistrationRequest(SqliteConnection conn, SqliteTransaction tx, string clientRequestId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT Id FROM Customers WHERE ClientRequestId = @Id
+            UNION
+            SELECT CustomerId FROM CustomerOpeningDebts WHERE ClientRequestId = @Id
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("@Id", clientRequestId);
+        return cmd.ExecuteScalar()?.ToString();
+    }
+
+    private static Customer LoadForSave(SqliteConnection conn, SqliteTransaction tx, string customerId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc
+            FROM Customers WHERE Id = @Id LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("@Id", customerId);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read())
+            throw new InvalidOperationException("العميل غير موجود.");
+        return new Customer
+        {
+            Id = r.GetString(0),
+            Name = r.GetString(1),
+            Phone = r.IsDBNull(2) ? null : r.GetString(2),
+            Address = r.IsDBNull(3) ? null : r.GetString(3),
+            Notes = r.IsDBNull(4) ? null : r.GetString(4),
+            BalanceMinor = r.GetInt64(5),
+            RowVersion = r.GetInt64(6),
+            CreatedAtUtc = r.GetString(7),
+            UpdatedAtUtc = r.GetString(8),
+            DeletedAtUtc = r.IsDBNull(9) ? null : r.GetString(9)
+        };
+    }
+
+    private static long? LoadOpeningDebtAmount(SqliteConnection conn, SqliteTransaction tx, string customerId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT AmountMinor FROM CustomerOpeningDebts WHERE CustomerId = @Id LIMIT 1;";
+        cmd.Parameters.AddWithValue("@Id", customerId);
+        var value = cmd.ExecuteScalar();
+        return value is null or DBNull ? null : Convert.ToInt64(value);
+    }
+
+    private static void RecordOpeningDebt(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Customer customer,
+        string actingUserId,
+        string? clientRequestId,
+        string now)
+    {
+        var debt = InsertOpeningDebt(conn, tx, customer, actingUserId, clientRequestId, now);
+        AccountingPoster.PostCustomerOpeningDebt(conn, tx, debt, actingUserId);
+        UserActivityRepository.Insert(conn, tx, actingUserId, UserActivityActions.CustomerOpeningDebtRecorded,
+            $"{customer.Name}: {customer.OpeningDebtMinor}");
+        SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.CustomerOpeningDebt, debt.Id, SyncOperations.Append, debt);
+    }
+
+    private static CustomerOpeningDebt InsertOpeningDebt(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Customer customer,
+        string actingUserId,
+        string? clientRequestId,
+        string now)
+    {
+        var debt = new CustomerOpeningDebt
+        {
+            Id = Guid.NewGuid().ToString("D"),
+            CustomerId = customer.Id,
+            AmountMinor = customer.OpeningDebtMinor,
+            PaidAmountMinor = 0,
+            ClientRequestId = clientRequestId,
+            RecordedByUserId = actingUserId,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+        using var ins = conn.CreateCommand();
+        ins.Transaction = tx;
+        ins.CommandText = """
+            INSERT INTO CustomerOpeningDebts (
+                Id, CustomerId, AmountMinor, PaidAmountMinor, ClientRequestId,
+                RecordedByUserId, CreatedAtUtc, UpdatedAtUtc)
+            VALUES (
+                @Id, @CustomerId, @Amount, 0, @ClientRequestId,
+                @UserId, @Now, @Now);
+            """;
+        ins.Parameters.AddWithValue("@Id", debt.Id);
+        ins.Parameters.AddWithValue("@CustomerId", debt.CustomerId);
+        ins.Parameters.AddWithValue("@Amount", debt.AmountMinor);
+        ins.Parameters.AddWithValue("@ClientRequestId", (object?)clientRequestId ?? DBNull.Value);
+        ins.Parameters.AddWithValue("@UserId", actingUserId);
+        ins.Parameters.AddWithValue("@Now", now);
+        ins.ExecuteNonQuery();
+        return debt;
     }
 
     public void SoftDelete(string customerId, string? actingUserId = null)

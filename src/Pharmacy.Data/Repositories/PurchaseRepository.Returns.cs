@@ -1,0 +1,531 @@
+using Microsoft.Data.Sqlite;
+using Pharmacy.Core.Common;
+using Pharmacy.Core.Entities;
+using Pharmacy.Core.Purchases;
+using Pharmacy.Core.Security;
+using Pharmacy.Core.Sync;
+using Pharmacy.Data.Accounting;
+using Pharmacy.Data.Database;
+using Pharmacy.Data.Security;
+
+namespace Pharmacy.Data.Repositories;
+
+public sealed partial class PurchaseRepository
+{
+    public const string ReturnClientRequestRequiredMessage = "أدخل معرف طلب المرتجع.";
+    public const string ReturnReasonRequiredMessage = "أدخل سبب المرتجع.";
+    public const string ReturnPurchaseNotFoundMessage = "فاتورة المشتريات غير موجودة.";
+    public const string ReturnNoSupplierMessage = "لا يمكن إرجاع مشتريات غير مرتبطة بمورد.";
+    public const string ReturnBatchMissingMessage = "لا يمكن إرجاع هذا الصنف لأن التشغيلة لم تعد موجودة.";
+    public const string ReturnFaultMessage = "تعذر إكمال مرتجع المشتريات. تم التراجع عن العملية.";
+
+    /// <summary>Test-only fault before commit. Production leaves this null. Values: stock, activity, outbox.</summary>
+    public static string? ReturnPostingFaultForTests { get; set; }
+
+    public PurchaseReturnRecord PostPurchaseReturn(PurchaseReturnRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.PurchaseId))
+            throw new InvalidOperationException(ReturnPurchaseNotFoundMessage);
+        if (string.IsNullOrWhiteSpace(request.ClientRequestId))
+            throw new ArgumentException(ReturnClientRequestRequiredMessage);
+        if (string.IsNullOrWhiteSpace(request.Reason))
+            throw new ArgumentException(ReturnReasonRequiredMessage);
+        if (request.Lines.Count == 0)
+            throw new ArgumentException(PurchaseReturnRules.QuantityRequiredMessage);
+
+        var clientRequestId = request.ClientRequestId.Trim();
+        var reason = request.Reason.Trim();
+
+        return _uow.ExecuteImmediate((conn, tx) =>
+        {
+            var actor = UserAccess.Require(conn, tx, request.ActingUserId, PharmacyOperation.PurchaseReturn);
+            var existingId = FindPurchaseReturnId(conn, tx, clientRequestId);
+            if (existingId is not null)
+                return LoadPurchaseReturn(conn, tx, existingId)!;
+
+            var purchase = TryLoadPurchaseHeader(conn, tx, request.PurchaseId.Trim())
+                ?? throw new InvalidOperationException(ReturnPurchaseNotFoundMessage);
+            if (string.IsNullOrWhiteSpace(purchase.SupplierId))
+                throw new InvalidOperationException(ReturnNoSupplierMessage);
+
+            var lines = LoadReturnLines(conn, tx, purchase.Id);
+            var prior = LoadPriorReturnMoney(conn, tx, purchase.Id);
+            var calculation = PurchaseReturnRules.Calculate(
+                new PurchaseReturnInvoiceState
+                {
+                    NetTotalMinor = purchase.TotalCostMinor,
+                    PaidAmountMinor = purchase.PaidAmountMinor,
+                    PreviouslyCancelledDebtMinor = prior.Debt,
+                    PreviouslyRefundedMinor = prior.Refund,
+                    Lines = lines.Select(line => line.State).ToList()
+                },
+                request.Lines,
+                request.RefundMethod);
+
+            var returnId = Guid.NewGuid().ToString("D");
+            var now = UtcClock.NowIso();
+            var year = UtcClock.ParseUtc(now).Year;
+            var (_, _, deviceCode) = SqliteUnitOfWork.GetSyncIdentity(conn, tx);
+            var seq = SqliteUnitOfWork.NextSequence(conn, tx, $"PurchaseReturn_{year}");
+            var items = new List<PurchaseReturnRecordItem>();
+            foreach (var portion in calculation.Portions)
+            {
+                var line = lines.Single(item => item.State.PurchaseItemId == portion.PurchaseItemId);
+                items.Add(new PurchaseReturnRecordItem
+                {
+                    Id = Guid.NewGuid().ToString("D"),
+                    PurchaseReturnId = returnId,
+                    PurchaseItemId = portion.PurchaseItemId,
+                    Quantity = portion.Quantity,
+                    ValueMinor = portion.ValueMinor,
+                    MedicineId = line.MedicineId,
+                    MedicineArabicName = line.MedicineArabicName,
+                    BatchId = line.BatchId,
+                    BatchNumber = line.BatchNumber,
+                    ExpiryDate = line.ExpiryDate,
+                    UnitCostMinor = portion.UnitCostMinor
+                });
+            }
+
+            var record = new PurchaseReturnRecord
+            {
+                Id = returnId,
+                PurchaseId = purchase.Id,
+                ReturnNumber = $"PRT-{deviceCode}-{year}-{seq:D6}",
+                ClientRequestId = clientRequestId,
+                ReturnDateUtc = now,
+                CreatedAtUtc = now,
+                RecordedByUserId = actor.Id,
+                ReturnReason = reason,
+                MerchandiseValueMinor = calculation.MerchandiseValueMinor,
+                DebtCancelledMinor = calculation.DebtReliefMinor,
+                RefundMinor = calculation.RefundMinor,
+                RefundMethod = calculation.RefundMethod,
+                RecordedByFullName = actor.FullName,
+                Items = items
+            };
+
+            InsertPurchaseReturn(conn, tx, record);
+            ThrowIfPurchaseReturnFault("stock");
+            foreach (var item in items)
+                ApplyPurchaseReturnStock(conn, tx, purchase.PharmacyId, purchase.DeviceId, record, item, now);
+            if (record.DebtCancelledMinor > 0)
+                AdjustSupplierBalance(conn, tx, purchase.SupplierId, -record.DebtCancelledMinor, now);
+
+            ThrowIfPurchaseReturnFault("activity");
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.PurchaseReturnRecorded,
+                $"مرتجع مشتريات {record.ReturnNumber} للفاتورة {purchase.InvoiceNumber}: {reason}");
+
+            ThrowIfPurchaseReturnFault("outbox");
+            SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.PurchaseReturn, record.Id, SyncOperations.Append, record);
+            AccountingPoster.PostPurchaseReturn(conn, tx, record, purchase.SupplierId);
+            return record;
+        });
+    }
+
+    public PurchaseReturnWorkspace? GetPurchaseReturnWorkspace(string purchaseId)
+    {
+        using var conn = _factory.OpenConnection();
+        using var tx = conn.BeginTransaction();
+        var purchase = TryLoadPurchaseHeader(conn, tx, purchaseId);
+        if (purchase is null) return null;
+        purchase.Items = LoadItems(conn, tx, purchase.Id);
+        var prior = LoadPriorReturnMoney(conn, tx, purchase.Id);
+        purchase.ReturnDebtCancelledMinor = prior.Debt;
+        var lines = LoadReturnLines(conn, tx, purchase.Id);
+        var returns = ListPurchaseReturns(conn, tx, purchase.Id);
+        tx.Commit();
+        return new PurchaseReturnWorkspace
+        {
+            Purchase = purchase,
+            Lines = lines.Select(line => new PurchaseReturnLineOption
+            {
+                PurchaseItemId = line.State.PurchaseItemId,
+                MedicineArabicName = line.MedicineArabicName,
+                BatchId = line.BatchId,
+                BatchNumber = line.BatchNumber,
+                ExpiryDate = line.ExpiryDate,
+                PurchasedQuantity = line.State.PurchasedQuantity,
+                PreviouslyReturnedQuantity = line.State.PreviouslyReturnedQuantity,
+                PreviouslyReturnedValueMinor = line.State.PreviouslyReturnedValueMinor,
+                ReturnableQuantity = line.State.ProvenanceEstablished
+                    ? Math.Min(
+                        line.State.PurchasedQuantity - line.State.PreviouslyReturnedQuantity,
+                        line.State.BatchQuantityRemaining)
+                    : 0,
+                ProvenanceEstablished = line.State.ProvenanceEstablished,
+                UnitCostMinor = line.State.UnitCostMinor,
+                LineTotalMinor = line.State.LineTotalMinor
+            }).ToList(),
+            Returns = returns
+        };
+    }
+
+    private static void ThrowIfPurchaseReturnFault(string point)
+    {
+        if (string.Equals(ReturnPostingFaultForTests, point, StringComparison.Ordinal))
+            throw new InvalidOperationException(ReturnFaultMessage);
+    }
+
+    private static void ApplyPurchaseReturnStock(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string pharmacyId,
+        string deviceId,
+        PurchaseReturnRecord record,
+        PurchaseReturnRecordItem item,
+        string now)
+    {
+        if (string.IsNullOrWhiteSpace(item.BatchId))
+            throw new InvalidOperationException(ReturnBatchMissingMessage);
+
+        using var upd = conn.CreateCommand();
+        upd.Transaction = tx;
+        upd.CommandText = """
+            UPDATE MedicineBatches
+            SET QuantityRemaining = QuantityRemaining - @Qty,
+                RowVersion = RowVersion + 1,
+                UpdatedAtUtc = @Now
+            WHERE Id = @Id AND QuantityRemaining >= @Qty;
+            """;
+        upd.Parameters.AddWithValue("@Qty", item.Quantity);
+        upd.Parameters.AddWithValue("@Now", now);
+        upd.Parameters.AddWithValue("@Id", item.BatchId);
+        if (upd.ExecuteNonQuery() != 1)
+            throw new InvalidOperationException(PurchaseReturnRules.ExceedsReturnableMessage);
+
+        StockLedger.Insert(conn, tx, new StockMovement
+        {
+            Id = Guid.NewGuid().ToString("D"),
+            PharmacyId = pharmacyId,
+            DeviceId = deviceId,
+            MedicineId = item.MedicineId,
+            BatchId = item.BatchId,
+            MovementType = StockMovementTypes.PurchaseReturnOut,
+            QuantityDelta = -item.Quantity,
+            UnitCostMinor = item.UnitCostMinor,
+            ReferenceType = "PurchaseReturn",
+            ReferenceId = record.Id,
+            Notes = $"مرتجع مشتريات {record.ReturnNumber}",
+            OccurredAtUtc = now
+        });
+    }
+
+    private sealed class ReturnLineRow
+    {
+        public PurchaseReturnLineState State { get; init; } = new();
+        public string MedicineId { get; init; } = string.Empty;
+        public string MedicineArabicName { get; init; } = string.Empty;
+        public string? BatchId { get; init; }
+        public string? BatchNumber { get; init; }
+        public string? ExpiryDate { get; init; }
+    }
+
+    private static List<ReturnLineRow> LoadReturnLines(SqliteConnection conn, SqliteTransaction tx, string purchaseId)
+    {
+        var prior = new Dictionary<string, (int Qty, long Value)>(StringComparer.Ordinal);
+        using (var priorCmd = conn.CreateCommand())
+        {
+            priorCmd.Transaction = tx;
+            priorCmd.CommandText = """
+                SELECT i.PurchaseItemId, COALESCE(SUM(i.Quantity), 0), COALESCE(SUM(i.ValueMinor), 0)
+                FROM PurchaseReturnItems i
+                INNER JOIN PurchaseReturns r ON r.Id = i.PurchaseReturnId
+                WHERE r.PurchaseId = @PurchaseId
+                GROUP BY i.PurchaseItemId;
+                """;
+            priorCmd.Parameters.AddWithValue("@PurchaseId", purchaseId);
+            using var reader = priorCmd.ExecuteReader();
+            while (reader.Read())
+                prior[reader.GetString(0)] = (reader.GetInt32(1), reader.GetInt64(2));
+        }
+
+        var pending = new List<(string Id, string MedicineId, string Name, string? BatchId, string? BatchNumber, string? Expiry, int Qty, long Cost, long LineTotal, int BatchQty, int ReturnedQty, long ReturnedValue)>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                SELECT pi.Id, pi.MedicineId, m.ArabicName, pi.BatchId, pi.BatchNumber, pi.ExpiryDate,
+                       pi.Quantity, pi.UnitCostMinor, pi.LineTotalMinor,
+                       b.QuantityRemaining
+                FROM PurchaseItems pi
+                INNER JOIN Medicines m ON m.Id = pi.MedicineId
+                LEFT JOIN MedicineBatches b ON b.Id = pi.BatchId
+                WHERE pi.PurchaseId = @PurchaseId
+                ORDER BY pi.rowid ASC;
+                """;
+            cmd.Parameters.AddWithValue("@PurchaseId", purchaseId);
+            using var lineReader = cmd.ExecuteReader();
+            while (lineReader.Read())
+            {
+                var id = lineReader.GetString(0);
+                prior.TryGetValue(id, out var returned);
+                pending.Add((
+                    id,
+                    lineReader.GetString(1),
+                    lineReader.GetString(2),
+                    lineReader.IsDBNull(3) ? null : lineReader.GetString(3),
+                    lineReader.IsDBNull(4) ? null : lineReader.GetString(4),
+                    lineReader.IsDBNull(5) ? null : lineReader.GetString(5),
+                    lineReader.GetInt32(6),
+                    lineReader.GetInt64(7),
+                    lineReader.GetInt64(8),
+                    lineReader.IsDBNull(9) ? 0 : lineReader.GetInt32(9),
+                    returned.Qty,
+                    returned.Value));
+            }
+        }
+
+        var rows = new List<ReturnLineRow>();
+        foreach (var line in pending)
+        {
+            var provenance = !string.IsNullOrWhiteSpace(line.BatchId) && BatchProvenanceIsSolePurchase(conn, tx, line.BatchId);
+            rows.Add(new ReturnLineRow
+            {
+                MedicineId = line.MedicineId,
+                MedicineArabicName = line.Name,
+                BatchId = line.BatchId,
+                BatchNumber = line.BatchNumber,
+                ExpiryDate = line.Expiry,
+                State = new PurchaseReturnLineState
+                {
+                    PurchaseItemId = line.Id,
+                    PurchasedQuantity = line.Qty,
+                    UnitCostMinor = line.Cost,
+                    LineTotalMinor = line.LineTotal,
+                    PreviouslyReturnedQuantity = line.ReturnedQty,
+                    PreviouslyReturnedValueMinor = line.ReturnedValue,
+                    ProvenanceEstablished = provenance,
+                    BatchQuantityRemaining = provenance ? line.BatchQty : 0
+                }
+            });
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// A batch is returnable only when every purchase line on it is this one line's batch
+    /// and no later positive movement added units that did not come from that purchase
+    /// or from a customer return of goods sold out of it.
+    /// </summary>
+    private static bool BatchProvenanceIsSolePurchase(SqliteConnection conn, SqliteTransaction tx, string batchId)
+    {
+        using (var countCmd = conn.CreateCommand())
+        {
+            countCmd.Transaction = tx;
+            countCmd.CommandText = "SELECT COUNT(*) FROM PurchaseItems WHERE BatchId = @BatchId;";
+            countCmd.Parameters.AddWithValue("@BatchId", batchId);
+            if (Convert.ToInt32(countCmd.ExecuteScalar()) != 1)
+                return false;
+        }
+
+        using var inflow = conn.CreateCommand();
+        inflow.Transaction = tx;
+        inflow.CommandText = """
+            SELECT COALESCE(SUM(QuantityDelta), 0)
+            FROM StockMovements
+            WHERE BatchId = @BatchId
+              AND QuantityDelta > 0
+              AND MovementType NOT IN (@PurchaseIn, @SaleReturnIn);
+            """;
+        inflow.Parameters.AddWithValue("@BatchId", batchId);
+        inflow.Parameters.AddWithValue("@PurchaseIn", StockMovementTypes.PurchaseIn);
+        inflow.Parameters.AddWithValue("@SaleReturnIn", StockMovementTypes.SaleReturnIn);
+        return Convert.ToInt64(inflow.ExecuteScalar()) == 0;
+    }
+
+    private static (long Debt, long Refund) LoadPriorReturnMoney(SqliteConnection conn, SqliteTransaction tx, string purchaseId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT COALESCE(SUM(DebtCancelledMinor), 0), COALESCE(SUM(RefundMinor), 0)
+            FROM PurchaseReturns
+            WHERE PurchaseId = @PurchaseId;
+            """;
+        cmd.Parameters.AddWithValue("@PurchaseId", purchaseId);
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? (reader.GetInt64(0), reader.GetInt64(1)) : (0, 0);
+    }
+
+    private static string? FindPurchaseReturnId(SqliteConnection conn, SqliteTransaction tx, string clientRequestId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT Id FROM PurchaseReturns WHERE ClientRequestId = @Id LIMIT 1;";
+        cmd.Parameters.AddWithValue("@Id", clientRequestId);
+        return cmd.ExecuteScalar()?.ToString();
+    }
+
+    private static void InsertPurchaseReturn(SqliteConnection conn, SqliteTransaction tx, PurchaseReturnRecord record)
+    {
+        using (var header = conn.CreateCommand())
+        {
+            header.Transaction = tx;
+            header.CommandText = """
+                INSERT INTO PurchaseReturns (
+                    Id, PurchaseId, ReturnNumber, ClientRequestId, ReturnDateUtc, CreatedAtUtc,
+                    RecordedByUserId, ReturnReason, MerchandiseValueMinor, DebtCancelledMinor,
+                    RefundMinor, RefundMethod
+                ) VALUES (
+                    @Id, @PurchaseId, @ReturnNumber, @ClientRequestId, @ReturnDateUtc, @CreatedAtUtc,
+                    @RecordedByUserId, @ReturnReason, @MerchandiseValueMinor, @DebtCancelledMinor,
+                    @RefundMinor, @RefundMethod
+                );
+                """;
+            header.Parameters.AddWithValue("@Id", record.Id);
+            header.Parameters.AddWithValue("@PurchaseId", record.PurchaseId);
+            header.Parameters.AddWithValue("@ReturnNumber", record.ReturnNumber);
+            header.Parameters.AddWithValue("@ClientRequestId", (object?)record.ClientRequestId ?? DBNull.Value);
+            header.Parameters.AddWithValue("@ReturnDateUtc", record.ReturnDateUtc);
+            header.Parameters.AddWithValue("@CreatedAtUtc", record.CreatedAtUtc);
+            header.Parameters.AddWithValue("@RecordedByUserId", record.RecordedByUserId);
+            header.Parameters.AddWithValue("@ReturnReason", record.ReturnReason);
+            header.Parameters.AddWithValue("@MerchandiseValueMinor", record.MerchandiseValueMinor);
+            header.Parameters.AddWithValue("@DebtCancelledMinor", record.DebtCancelledMinor);
+            header.Parameters.AddWithValue("@RefundMinor", record.RefundMinor);
+            header.Parameters.AddWithValue("@RefundMethod", (object?)record.RefundMethod ?? DBNull.Value);
+            header.ExecuteNonQuery();
+        }
+
+        foreach (var item in record.Items)
+        {
+            using var row = conn.CreateCommand();
+            row.Transaction = tx;
+            row.CommandText = """
+                INSERT INTO PurchaseReturnItems (
+                    Id, PurchaseReturnId, PurchaseItemId, Quantity, ValueMinor,
+                    MedicineId, MedicineArabicName, BatchId, BatchNumber, ExpiryDate, UnitCostMinor
+                ) VALUES (
+                    @Id, @PurchaseReturnId, @PurchaseItemId, @Quantity, @ValueMinor,
+                    @MedicineId, @MedicineArabicName, @BatchId, @BatchNumber, @ExpiryDate, @UnitCostMinor
+                );
+                """;
+            row.Parameters.AddWithValue("@Id", item.Id);
+            row.Parameters.AddWithValue("@PurchaseReturnId", record.Id);
+            row.Parameters.AddWithValue("@PurchaseItemId", item.PurchaseItemId);
+            row.Parameters.AddWithValue("@Quantity", item.Quantity);
+            row.Parameters.AddWithValue("@ValueMinor", item.ValueMinor);
+            row.Parameters.AddWithValue("@MedicineId", item.MedicineId);
+            row.Parameters.AddWithValue("@MedicineArabicName", item.MedicineArabicName);
+            row.Parameters.AddWithValue("@BatchId", (object?)item.BatchId ?? DBNull.Value);
+            row.Parameters.AddWithValue("@BatchNumber", (object?)item.BatchNumber ?? DBNull.Value);
+            row.Parameters.AddWithValue("@ExpiryDate", (object?)item.ExpiryDate ?? DBNull.Value);
+            row.Parameters.AddWithValue("@UnitCostMinor", item.UnitCostMinor);
+            row.ExecuteNonQuery();
+        }
+    }
+
+    private static PurchaseReturnRecord? LoadPurchaseReturn(SqliteConnection conn, SqliteTransaction tx, string returnId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT r.Id, r.PurchaseId, r.ReturnNumber, r.ClientRequestId, r.ReturnDateUtc, r.CreatedAtUtc,
+                   r.RecordedByUserId, r.ReturnReason, r.MerchandiseValueMinor, r.DebtCancelledMinor,
+                   r.RefundMinor, r.RefundMethod, COALESCE(u.FullName, '')
+            FROM PurchaseReturns r
+            LEFT JOIN Users u ON u.Id = r.RecordedByUserId
+            WHERE r.Id = @Id;
+            """;
+        cmd.Parameters.AddWithValue("@Id", returnId);
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read()) return null;
+        var record = new PurchaseReturnRecord
+        {
+            Id = reader.GetString(0),
+            PurchaseId = reader.GetString(1),
+            ReturnNumber = reader.GetString(2),
+            ClientRequestId = reader.IsDBNull(3) ? null : reader.GetString(3),
+            ReturnDateUtc = reader.GetString(4),
+            CreatedAtUtc = reader.GetString(5),
+            RecordedByUserId = reader.GetString(6),
+            ReturnReason = reader.GetString(7),
+            MerchandiseValueMinor = reader.GetInt64(8),
+            DebtCancelledMinor = reader.GetInt64(9),
+            RefundMinor = reader.GetInt64(10),
+            RefundMethod = reader.IsDBNull(11) ? null : reader.GetString(11),
+            RecordedByFullName = reader.GetString(12)
+        };
+        reader.Close();
+        record.Items = LoadPurchaseReturnItems(conn, tx, record.Id);
+        return record;
+    }
+
+    private static List<PurchaseReturnRecordItem> LoadPurchaseReturnItems(SqliteConnection conn, SqliteTransaction tx, string returnId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT Id, PurchaseReturnId, PurchaseItemId, Quantity, ValueMinor,
+                   MedicineId, MedicineArabicName, BatchId, BatchNumber, ExpiryDate, UnitCostMinor
+            FROM PurchaseReturnItems
+            WHERE PurchaseReturnId = @Id
+            ORDER BY rowid ASC;
+            """;
+        cmd.Parameters.AddWithValue("@Id", returnId);
+        var items = new List<PurchaseReturnRecordItem>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            items.Add(new PurchaseReturnRecordItem
+            {
+                Id = reader.GetString(0),
+                PurchaseReturnId = reader.GetString(1),
+                PurchaseItemId = reader.GetString(2),
+                Quantity = reader.GetInt32(3),
+                ValueMinor = reader.GetInt64(4),
+                MedicineId = reader.GetString(5),
+                MedicineArabicName = reader.GetString(6),
+                BatchId = reader.IsDBNull(7) ? null : reader.GetString(7),
+                BatchNumber = reader.IsDBNull(8) ? null : reader.GetString(8),
+                ExpiryDate = reader.IsDBNull(9) ? null : reader.GetString(9),
+                UnitCostMinor = reader.GetInt64(10)
+            });
+        }
+
+        return items;
+    }
+
+    private static List<PurchaseReturnRecord> ListPurchaseReturns(SqliteConnection conn, SqliteTransaction tx, string purchaseId)
+    {
+        var ids = new List<string>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                SELECT Id FROM PurchaseReturns
+                WHERE PurchaseId = @PurchaseId
+                ORDER BY ReturnDateUtc, rowid;
+                """;
+            cmd.Parameters.AddWithValue("@PurchaseId", purchaseId);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                ids.Add(reader.GetString(0));
+        }
+
+        return ids.Select(id => LoadPurchaseReturn(conn, tx, id)!).ToList();
+    }
+
+    private static void AttachCancelledDebt(SqliteConnection conn, IReadOnlyList<Purchase> purchases)
+    {
+        if (purchases.Count == 0) return;
+        var map = new Dictionary<string, long>(StringComparer.Ordinal);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT PurchaseId, COALESCE(SUM(DebtCancelledMinor), 0)
+            FROM PurchaseReturns
+            GROUP BY PurchaseId;
+            """;
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+            map[reader.GetString(0)] = reader.GetInt64(1);
+        foreach (var purchase in purchases)
+        {
+            if (map.TryGetValue(purchase.Id, out var debt))
+                purchase.ReturnDebtCancelledMinor = debt;
+        }
+    }
+}
