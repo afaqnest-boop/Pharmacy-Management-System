@@ -1,0 +1,306 @@
+using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
+using Pharmacy.Core.Common;
+using Pharmacy.Core.Sales;
+using Pharmacy.Data.Services;
+using Pharmacy.Desktop.Forms;
+using Pharmacy.Desktop.Services;
+using Pharmacy.Desktop.Theme;
+
+namespace Pharmacy.Desktop.Controls;
+
+/// <summary>Financial accounts with ledger-based balances, per-account history, and admin management.</summary>
+public sealed class FinancialAccountsPanel : UserControl
+{
+    private static readonly Color InactiveText = Color.FromArgb(148, 163, 184);
+
+    private readonly AppServices _services;
+    private readonly KryptonDataGridView _accountsGrid = new();
+    private readonly KryptonDataGridView _historyGrid = new();
+    private readonly Label _accountsSummary = new();
+    private readonly Label _historyTitle = new();
+    private readonly KryptonButton _btnNew = new() { Text = "حساب جديد" };
+    private readonly KryptonButton _btnEdit = new() { Text = "تعديل" };
+    private readonly KryptonButton _btnDeactivate = new() { Text = "إيقاف" };
+    private readonly KryptonButton _btnTransfer = new() { Text = "تحويل بين الحسابات" };
+    private readonly KryptonCheckBox _chkInactive = new() { Text = "إظهار الموقوفة" };
+    private readonly ToolTip _tips = new();
+    private List<FinancialAccount> _accounts = [];
+    private bool _loading;
+
+    /// <summary>Raised after a transfer is posted from this panel.</summary>
+    public event EventHandler? TransferPosted;
+
+    public FinancialAccountsPanel(AppServices services)
+    {
+        _services = services;
+        BackColor = AppTheme.CanvasBg;
+        RightToLeft = RightToLeft.No;
+
+        ConfigureGrid(_accountsGrid);
+        _accountsGrid.SelectionChanged += (_, _) =>
+        {
+            UpdateButtons();
+            LoadHistory();
+        };
+        _accountsGrid.CellFormatting += FormatInactiveRow;
+        ConfigureGrid(_historyGrid);
+
+        foreach (var btn in new[] { _btnNew, _btnEdit, _btnDeactivate, _btnTransfer })
+            AppTheme.StyleToolbarButton(btn);
+        AppTheme.StyleToolbarButton(_btnNew, emphasize: true);
+        AppTheme.StyleCheck(_chkInactive, 10f);
+        _chkInactive.AutoSize = true;
+        _chkInactive.Margin = new Padding(12, 6, 5, 0);
+        _btnNew.Click += (_, _) => CreateAccount();
+        _btnEdit.Click += (_, _) => EditAccount();
+        _btnDeactivate.Click += (_, _) => DeactivateAccount();
+        _btnTransfer.Click += (_, _) => TransferFromSelected();
+        _chkInactive.CheckedChanged += (_, _) => RefreshData();
+
+        var toolbar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = _btnNew.Height + 10,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            BackColor = Color.White,
+            Padding = new Padding(0, 2, 0, 4),
+            RightToLeft = RightToLeft.No
+        };
+        toolbar.Controls.AddRange([_btnNew, _btnEdit, _btnDeactivate, _btnTransfer, _chkInactive]);
+
+        var accountsCard = BuildSection(_accountsSummary, _accountsGrid, toolbar);
+        var historyCard = BuildSection(_historyTitle, _historyGrid, null);
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = AppTheme.CanvasBg,
+            RightToLeft = RightToLeft.No
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 42));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 58));
+        accountsCard.Margin = new Padding(0, 0, 0, 6);
+        historyCard.Margin = new Padding(0, 6, 0, 0);
+        layout.Controls.Add(accountsCard, 0, 0);
+        layout.Controls.Add(historyCard, 0, 1);
+        Controls.Add(layout);
+    }
+
+    public void RefreshData()
+    {
+        var user = _services.CurrentUser;
+        if (user is null)
+            return;
+
+        var selectedId = SelectedAccount()?.Id;
+        var cur = _services.CurrentSettings.CurrencySymbol;
+        _accounts = _services.FinancialAccounts.List(user, includeInactive: _chkInactive.Checked);
+
+        _loading = true;
+        try
+        {
+            _accountsGrid.DataSource = _accounts.Select(a => new
+            {
+                الحساب = a.NameAr,
+                النوع = FinancialAccountKinds.DisplayName(a.Kind),
+                الرمز = FinancialAccountRules.DisplayCode(a.AccountCode),
+                الرصيد_الحالي = Money.Format(a.BalanceMinor, cur),
+                الحالة = a.IsActive ? "نشط" : "موقوف",
+                الافتراضي_لطريقة = a.DefaultPaymentMethod is null ? "—" : SalePaymentRules.DescribePaymentMethod(a.DefaultPaymentMethod)
+            }).ToList();
+
+            var index = selectedId is null ? 0 : Math.Max(0, _accounts.FindIndex(a => a.Id == selectedId));
+            if (index < _accountsGrid.Rows.Count)
+            {
+                _accountsGrid.ClearSelection();
+                _accountsGrid.Rows[index].Selected = true;
+                _accountsGrid.CurrentCell = _accountsGrid.Rows[index].Cells[0];
+            }
+        }
+        finally
+        {
+            _loading = false;
+        }
+
+        _accountsSummary.Text = "\u200Fالأرصدة محسوبة من دفتر اليومية · " + _accounts.Count + " حسابات · اختر حساباً لعرض حركاته";
+        UpdateButtons();
+        LoadHistory();
+    }
+
+    private void UpdateButtons()
+    {
+        var canManage = FinancialAccountService.CanManage(_services.CurrentUser);
+        var selected = SelectedAccount();
+        _btnNew.Enabled = canManage;
+        _btnEdit.Enabled = canManage && selected is not null;
+        _btnDeactivate.Enabled = canManage && selected is { IsSystem: false, IsActive: true };
+        _btnTransfer.Enabled = FinancialTransferService.CanTransfer(_services.CurrentUser);
+        _tips.SetToolTip(_btnDeactivate, selected switch
+        {
+            null => string.Empty,
+            { IsSystem: true } => "حسابات النظام الأساسية لا يمكن إيقافها.",
+            { IsActive: false } => "الحساب موقوف مسبقاً.",
+            _ => "يُشترط أن يكون الرصيد صفراً وألا يكون الحساب افتراضياً أو مرتبطاً بصندوق."
+        });
+    }
+
+    private void CreateAccount()
+    {
+        var user = _services.CurrentUser;
+        if (user is null)
+            return;
+        using var form = FinancialAccountEditorForm.ForCreate(
+            _accounts.Count == 0 ? _services.FinancialAccounts.List(user) : _accounts,
+            _services.CurrentSettings.CurrencySymbol,
+            user.Id,
+            _services.FinancialAccounts.Create);
+        if (form.ShowDialog(FindForm()) == DialogResult.OK)
+            RefreshAndSelect(form.Result?.Id);
+    }
+
+    private void EditAccount()
+    {
+        var user = _services.CurrentUser;
+        var account = SelectedAccount();
+        if (user is null || account is null)
+            return;
+        using var form = FinancialAccountEditorForm.ForEdit(
+            account,
+            _accounts,
+            _services.CurrentSettings.CurrencySymbol,
+            user.Id,
+            _services.FinancialAccounts.Update);
+        if (form.ShowDialog(FindForm()) == DialogResult.OK)
+            RefreshAndSelect(account.Id);
+    }
+
+    private void DeactivateAccount()
+    {
+        var user = _services.CurrentUser;
+        var account = SelectedAccount();
+        if (user is null || account is null)
+            return;
+
+        var cur = _services.CurrentSettings.CurrencySymbol;
+        var reason = FinancialAccountRules.DeactivationBlockReason(account, cur);
+        if (reason is not null)
+        {
+            AppTheme.ShowRtlMessage(FindForm(), reason, "لا يمكن إيقاف الحساب", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var answer = AppTheme.ShowRtlMessage(FindForm(),
+            $"إيقاف الحساب «{account.NameAr}»؟{Environment.NewLine}لن يُحذف أي قيد، وسيبقى الحساب ظاهراً في ميزان المراجعة وكشف الحساب.",
+            "تأكيد الإيقاف", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (answer != DialogResult.Yes)
+            return;
+
+        try
+        {
+            _services.FinancialAccounts.Deactivate(new FinancialAccountDeactivateRequest
+            {
+                Id = account.Id,
+                ExpectedRowVersion = account.RowVersion,
+                ActingUserId = user.Id
+            });
+            _chkInactive.Checked = true;
+        }
+        catch (InvalidOperationException ex)
+        {
+            AppTheme.ShowRtlMessage(FindForm(), ex.Message, "لا يمكن إيقاف الحساب", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        RefreshAndSelect(account.Id);
+    }
+
+    private void TransferFromSelected()
+    {
+        var source = SelectedAccount();
+        if (FinancialTransfersPanel.ShowTransferDialog(FindForm(), _services, source is { IsActive: true } ? source.Id : null) is null)
+            return;
+        RefreshAndSelect(source?.Id);
+        TransferPosted?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void RefreshAndSelect(string? id)
+    {
+        RefreshData();
+        var index = id is null ? -1 : _accounts.FindIndex(a => a.Id == id);
+        if (index >= 0 && index < _accountsGrid.Rows.Count)
+            _accountsGrid.CurrentCell = _accountsGrid.Rows[index].Cells[0];
+    }
+
+    private void FormatInactiveRow(object? sender, DataGridViewCellFormattingEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.RowIndex >= _accounts.Count || _accounts[e.RowIndex].IsActive || e.CellStyle is null)
+            return;
+        e.CellStyle.ForeColor = InactiveText;
+        e.CellStyle.SelectionForeColor = Color.FromArgb(226, 232, 240);
+    }
+
+    private void LoadHistory()
+    {
+        if (_loading)
+            return;
+        var user = _services.CurrentUser;
+        var account = SelectedAccount();
+        if (user is null || account is null)
+        {
+            _historyGrid.DataSource = null;
+            _historyTitle.Text = "\u200Fكشف الحساب";
+            return;
+        }
+
+        var cur = _services.CurrentSettings.CurrencySymbol;
+        var lines = _services.FinancialAccounts.GetHistory(user, account.Id);
+        _historyGrid.DataSource = lines.Select(r => new
+        {
+            التاريخ = UtcClock.FormatLocalDateTime(r.EntryDateUtc),
+            القيد = r.EntryNumber,
+            البيان = r.Description,
+            مدين = Money.Format(r.DebitMinor, cur),
+            دائن = Money.Format(r.CreditMinor, cur),
+            الرصيد = Money.Format(r.RunningBalanceMinor, cur),
+            الموظف = r.ResponsibleName
+        }).ToList();
+        _historyTitle.Text = "\u200Fكشف حساب: " + account.NameAr + " (" + FinancialAccountRules.DisplayCode(account.AccountCode) + ")"
+            + (account.IsActive ? "" : " · موقوف") + " · " + lines.Count + " حركة";
+    }
+
+    private FinancialAccount? SelectedAccount()
+    {
+        var row = _accountsGrid.CurrentRow?.Index ?? -1;
+        return row >= 0 && row < _accounts.Count ? _accounts[row] : null;
+    }
+
+    private static void ConfigureGrid(KryptonDataGridView grid)
+    {
+        AppTheme.StyleDataGrid(grid);
+        grid.Dock = DockStyle.Fill;
+        grid.ReadOnly = true;
+        grid.MultiSelect = false;
+        grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+        grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+    }
+
+    private static Control BuildSection(Label title, Control body, Control? toolbar)
+    {
+        var card = AppTheme.CreateCardPanel(new Padding(8));
+        card.Dock = DockStyle.Fill;
+        title.Dock = DockStyle.Top;
+        title.Height = 32;
+        title.TextAlign = ContentAlignment.MiddleRight;
+        title.Font = AppTheme.FontBold(10.5f);
+        title.ForeColor = AppTheme.TextPrimary;
+        card.Controls.Add(body);
+        if (toolbar is not null)
+            card.Controls.Add(toolbar);
+        card.Controls.Add(title);
+        return card;
+    }
+}

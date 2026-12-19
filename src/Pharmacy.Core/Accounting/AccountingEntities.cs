@@ -12,6 +12,151 @@ public sealed class Account
     public bool IsActive { get; set; } = true;
 }
 
+public static class FinancialAccountKinds
+{
+    public const string Cash = "Cash";
+    public const string Bank = "Bank";
+    public const string Card = "Card";
+    public const string Wallet = "Wallet";
+    public const string Other = "Other";
+
+    public static string DisplayName(string kind) => kind switch
+    {
+        Cash => "نقدي",
+        Bank => "بنك",
+        Card => "بطاقات",
+        Wallet => "محفظة إلكترونية",
+        _ => "أخرى"
+    };
+}
+
+/// <summary>
+/// Descriptive record for a money-holding ledger account (cash, bank, card clearing…).
+/// The balance always comes from <c>JournalLines</c>; nothing is cached here.
+/// </summary>
+public sealed class FinancialAccount
+{
+    public string Id { get; set; } = string.Empty;
+    public string AccountId { get; set; } = string.Empty;
+    public string AccountCode { get; set; } = string.Empty;
+    public string NameAr { get; set; } = string.Empty;
+    public string Kind { get; set; } = FinancialAccountKinds.Other;
+    public string? BankName { get; set; }
+    public string? AccountNumber { get; set; }
+    /// <summary>Payment method posted to this account when none is chosen explicitly (one account per method).</summary>
+    public string? DefaultPaymentMethod { get; set; }
+    public bool AllowNegativeBalance { get; set; }
+    public bool IsSystem { get; set; }
+    public bool IsActive { get; set; } = true;
+    public long BalanceMinor { get; set; }
+    public string? Notes { get; set; }
+    public string? OpeningJournalEntryId { get; set; }
+    public string? ClientRequestId { get; set; }
+    public long RowVersion { get; set; } = 1;
+    public string? CreatedByUserId { get; set; }
+    public string? UpdatedByUserId { get; set; }
+    public string? DeactivatedAtUtc { get; set; }
+    public string? DeactivatedByUserId { get; set; }
+    /// <summary>True when the main cashbox (or any cashbox) is bound to this ledger account.</summary>
+    public bool IsLinkedToCashbox { get; set; }
+}
+
+public sealed class FinancialAccountCreateRequest
+{
+    public string NameAr { get; set; } = string.Empty;
+    public string Kind { get; set; } = FinancialAccountKinds.Bank;
+    public string? BankName { get; set; }
+    public string? AccountNumber { get; set; }
+    public string? Notes { get; set; }
+    /// <summary>Signed: negative only when <see cref="AllowNegativeBalance"/> is set.</summary>
+    public long OpeningBalanceMinor { get; set; }
+    public bool AllowNegativeBalance { get; set; }
+    public string ClientRequestId { get; set; } = string.Empty;
+    public string ActingUserId { get; set; } = string.Empty;
+}
+
+public sealed class FinancialAccountUpdateRequest
+{
+    public string Id { get; set; } = string.Empty;
+    public string NameAr { get; set; } = string.Empty;
+    public string? BankName { get; set; }
+    public string? AccountNumber { get; set; }
+    public string? Notes { get; set; }
+    public long ExpectedRowVersion { get; set; }
+    public string ActingUserId { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Immutable transfer between two financial accounts. A reversal is its own row that points
+/// back at the original through <see cref="ReversesTransferId"/>.
+/// </summary>
+public sealed class FinancialTransfer
+{
+    public string Id { get; set; } = string.Empty;
+    public string TransferNumber { get; set; } = string.Empty;
+    public string FromFinancialAccountId { get; set; } = string.Empty;
+    public string ToFinancialAccountId { get; set; } = string.Empty;
+    public string FromAccountId { get; set; } = string.Empty;
+    public string ToAccountId { get; set; } = string.Empty;
+    public string FromAccountName { get; set; } = string.Empty;
+    public string ToAccountName { get; set; } = string.Empty;
+    public string FromAccountCode { get; set; } = string.Empty;
+    public string ToAccountCode { get; set; } = string.Empty;
+    public long AmountMinor { get; set; }
+    public string TransferDateUtc { get; set; } = string.Empty;
+    public string BusinessDate { get; set; } = string.Empty;
+    public string? Reference { get; set; }
+    public string? Notes { get; set; }
+    public string ResponsibleUserId { get; set; } = string.Empty;
+    public string ResponsibleFullName { get; set; } = string.Empty;
+    public string ClientRequestId { get; set; } = string.Empty;
+    public string? JournalEntryId { get; set; }
+    public string? ReversesTransferId { get; set; }
+    public string? ReversesTransferNumber { get; set; }
+    public string? ReversalReason { get; set; }
+    public string? ReversedByTransferId { get; set; }
+    public string? ReversedByTransferNumber { get; set; }
+    public string CreatedAtUtc { get; set; } = string.Empty;
+
+    public bool IsReversal => ReversesTransferId is not null;
+    public bool IsReversed => ReversedByTransferId is not null;
+}
+
+public sealed class FinancialTransferRequest
+{
+    public string FromFinancialAccountId { get; set; } = string.Empty;
+    public string ToFinancialAccountId { get; set; } = string.Empty;
+    public long AmountMinor { get; set; }
+    /// <summary>Local business date; null means today.</summary>
+    public DateTime? TransferDate { get; set; }
+    public string? Reference { get; set; }
+    public string? Notes { get; set; }
+    public string ClientRequestId { get; set; } = string.Empty;
+    public string ActingUserId { get; set; } = string.Empty;
+}
+
+public sealed class FinancialTransferReverseRequest
+{
+    public string TransferId { get; set; } = string.Empty;
+    public string Reason { get; set; } = string.Empty;
+    public string ClientRequestId { get; set; } = string.Empty;
+    public string ActingUserId { get; set; } = string.Empty;
+}
+
+public sealed class FinancialTransferDateBounds
+{
+    public DateTime MinDate { get; set; }
+    public DateTime MaxDate { get; set; }
+    public bool AccountingEnabled { get; set; }
+}
+
+public sealed class FinancialAccountDeactivateRequest
+{
+    public string Id { get; set; } = string.Empty;
+    public long ExpectedRowVersion { get; set; }
+    public string ActingUserId { get; set; } = string.Empty;
+}
+
 public sealed class JournalLineDraft
 {
     public string AccountCode { get; set; } = string.Empty;

@@ -48,6 +48,16 @@ public sealed class PurchaseItem
     public int PackagingFactor { get; set; } = 1;
 }
 
+public enum PurchasePaymentMode
+{
+    /// <summary>Pay <see cref="PurchaseCreateRequest.PaidAmountMinor"/> (existing behavior).</summary>
+    ManualAmount = 0,
+    /// <summary>Pay the whole net total as calculated on receive.</summary>
+    PayFullAmount = 1,
+    /// <summary>Pay nothing now; the whole net total becomes supplier debt.</summary>
+    SupplierDebt = 2
+}
+
 public sealed class PurchaseCreateRequest
 {
     public string? SupplierId { get; set; }
@@ -56,7 +66,10 @@ public sealed class PurchaseCreateRequest
     public string RecordedByUserId { get; set; } = string.Empty;
     public DateTime? PurchaseDateUtcOverride { get; set; }
     public long DiscountMinor { get; set; }
+    /// <summary>Used only when <see cref="PaymentMode"/> is <see cref="PurchasePaymentMode.ManualAmount"/>.</summary>
     public long PaidAmountMinor { get; set; }
+    /// <summary>How the amount paid at receive is decided; resolved against the authoritative net total.</summary>
+    public PurchasePaymentMode PaymentMode { get; set; } = PurchasePaymentMode.ManualAmount;
     /// <summary>Method for the initial amount paid at receive. Defaults to Cash.</summary>
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
     /// <summary>Optional idempotency key to prevent duplicate stock increases on double-submit.</summary>

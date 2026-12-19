@@ -418,7 +418,19 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         historySplit.Controls.Add(suppliersCard, 1, 0);
         tabHistory.Controls.Add(historySplit);
 
-        tabs.AddPage("فاتورة جديدة", tabNew);
+        // On shorter windows the form cards + draft grid do not fit: let the whole tab scroll
+        // vertically instead of squeezing the grid and footer to nothing.
+        const int draftMinH = 360;
+        var tabNewScroll = new Panel
+        {
+            Dock = DockStyle.Fill,
+            AutoScroll = true,
+            BackColor = AppTheme.CanvasBg,
+            RightToLeft = RightToLeft.No
+        };
+        tabNewScroll.AutoScrollMinSize = new Size(0, formStackH + draftMinH + tabNew.Padding.Vertical + 8);
+        tabNewScroll.Controls.Add(tabNew);
+        tabs.AddPage("فاتورة جديدة", tabNewScroll);
         tabs.AddPage("السجل والموردون", tabHistory);
         Controls.Add(tabs);
     }
@@ -753,7 +765,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 Money.Format(item.UnitSalePriceMinor, cur),
                 Money.Format(item.LineTotalMinor, cur));
         }
-        _lblDraftTotal.Text = $"\u200Fإجمالي فاتورة المشتريات: {Money.Format(_draftItems.Sum(i => i.LineTotalMinor), cur)}";
+        _lblDraftTotal.Text = $"\u200Fإجمالي فاتورة المشتريات: {Money.Format(DraftSubtotal(), cur)}";
         AppTheme.FitArabicGridColumns(_gridDraft, maxColWidth: 300);
         UpdatePaymentSummary();
         UpdateDraftActionButtons();
@@ -762,7 +774,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private void UpdatePaymentSummary()
     {
         var cur = _services.CurrentSettings.CurrencySymbol;
-        var subtotal = _draftItems.Sum(i => i.LineTotalMinor);
+        var subtotal = DraftSubtotal();
         try
         {
             var totals = PurchaseReceivingRules.ComputeTotals(
@@ -782,6 +794,20 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         }
     }
 
+    /// <summary>Same subtotal the repository stores (per-base normalization), so totals shown here match the saved invoice.</summary>
+    private long DraftSubtotal()
+    {
+        try
+        {
+            return PurchaseReceivingRules.ComputeSubtotal(
+                _draftItems.Select(d => (d.Quantity, d.UnitCostMinor, d.PackagingFactor)));
+        }
+        catch (ArgumentException)
+        {
+            return _draftItems.Sum(i => i.LineTotalMinor);
+        }
+    }
+
     private void SavePurchaseInvoice()
     {
         if (_saving) return;
@@ -793,18 +819,45 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             return;
         }
 
+        var supplier = _cmbSupplier.SelectedIndex > 0 && _cmbSupplier.SelectedIndex <= _suppliers.Count
+            ? _suppliers[_cmbSupplier.SelectedIndex - 1]
+            : null;
+        var subtotal = DraftSubtotal();
+        var discount = Money.FromDecimal(_numDiscount.Value);
+        var manualPaid = Money.FromDecimal(_numPaid.Value);
+        try
+        {
+            PurchaseReceivingRules.ComputeTotals(subtotal, discount, 0);
+        }
+        catch (ArgumentException ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تنبيه", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        PurchasePaymentMode paymentMode;
+        using (var decision = new PurchasePaymentDecisionForm(
+                   subtotal, discount, manualPaid, supplier?.Name,
+                   _cmbPaymentMethod.SelectedItem?.ToString() ?? "نقدي",
+                   _services.CurrentSettings.CurrencySymbol))
+        {
+            AppTheme.PolishText(decision);
+            // Cancel / Esc: nothing saved and the idempotency key stays the same.
+            if (decision.ShowDialog(FindForm()) != DialogResult.OK || decision.SelectedMode is not { } mode)
+                return;
+            paymentMode = mode;
+        }
+
         try
         {
             _saving = true;
             _btnSavePurchase.Enabled = false;
 
-            string? supplierId = _cmbSupplier.SelectedIndex > 0 && _cmbSupplier.SelectedIndex <= _suppliers.Count
-                ? _suppliers[_cmbSupplier.SelectedIndex - 1].Id
-                : null;
+            var supplierId = supplier?.Id;
             var previewTotals = PurchaseReceivingRules.ComputeTotals(
-                _draftItems.Sum(d => d.UnitCostMinor * (long)d.Quantity),
-                Money.FromDecimal(_numDiscount.Value),
-                Money.FromDecimal(_numPaid.Value));
+                subtotal,
+                discount,
+                PurchaseReceivingRules.ResolvePaidAmount(paymentMode, subtotal, discount, manualPaid));
             PurchaseReceivingRules.ValidateSupplierForBalance(supplierId, previewTotals.RemainingMinor);
 
             var paymentMethod = _cmbPaymentMethod.SelectedIndex switch
@@ -821,8 +874,9 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 SupplierInvoiceRef = _txtSupplierRef.Text.Trim(),
                 Notes = _txtNotes.Text.Trim(),
                 RecordedByUserId = _services.RequireUserId(),
-                DiscountMinor = Money.FromDecimal(_numDiscount.Value),
-                PaidAmountMinor = Money.FromDecimal(_numPaid.Value),
+                DiscountMinor = discount,
+                PaidAmountMinor = manualPaid,
+                PaymentMode = paymentMode,
                 PaymentMethod = paymentMethod,
                 ClientRequestId = _clientRequestId,
                 Items = _draftItems.Select(d => new PurchaseCreateItemRequest

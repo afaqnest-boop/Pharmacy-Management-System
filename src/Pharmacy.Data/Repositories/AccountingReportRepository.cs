@@ -249,6 +249,7 @@ public sealed class AccountingReportRepository
         CheckMissing(conn, report, "PurchaseReturns", "PurchaseReturn", "SELECT Id FROM PurchaseReturns WHERE ReturnDateUtc >= @Cutover");
         CheckMissingAnyPurpose(conn, report, "Sales", "SaleVoid", "SELECT Id FROM Sales WHERE Status = 'Voided' AND VoidedAtUtc >= @Cutover");
         CheckMissingAnyPurpose(conn, report, "CashVouchers", "CashVoucher", "SELECT Id FROM CashVouchers");
+        CheckMissingAnyPurpose(conn, report, "FinancialTransfers", JournalSourceTypes.FinancialTransfer, "SELECT Id FROM FinancialTransfers");
         CheckMissing(conn, report, "StockMovements", "StockMovement",
             "SELECT Id FROM StockMovements WHERE OccurredAtUtc >= @Cutover AND QuantityDelta <> 0 AND UnitCostMinor <> 0 AND ReferenceType IN ('Manual','InventoryCount')");
 
@@ -389,12 +390,15 @@ public sealed class AccountingReportRepository
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT a.Code, a.NameAr,
-                   COALESCE(SUM(l.DebitMinor), 0),
-                   COALESCE(SUM(l.CreditMinor), 0)
+                   COALESCE(SUM(x.DebitMinor), 0),
+                   COALESCE(SUM(x.CreditMinor), 0)
             FROM Accounts a
-            LEFT JOIN JournalLines l ON l.AccountId = a.Id
-            LEFT JOIN JournalEntries e ON e.Id = l.JournalEntryId
-                AND e.BusinessDate >= @From AND e.BusinessDate <= @To
+            LEFT JOIN (
+                SELECT l.AccountId, l.DebitMinor, l.CreditMinor
+                FROM JournalLines l
+                INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
+                WHERE e.BusinessDate >= @From AND e.BusinessDate <= @To
+            ) x ON x.AccountId = a.Id
             WHERE a.Code IN (@Card, @Bank, @Other)
             GROUP BY a.Id, a.Code, a.NameAr
             ORDER BY a.Code;

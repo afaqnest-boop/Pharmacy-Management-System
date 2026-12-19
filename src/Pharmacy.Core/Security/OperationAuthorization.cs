@@ -26,7 +26,10 @@ public enum PharmacyOperation
     CashCountWrite,
     CashReconciliationApprove,
     CashboxOpen,
-    AccountingReports
+    AccountingReports,
+    FinancialAccountsView,
+    FinancialAccountsManage,
+    FinancialAccountsTransfer
 }
 
 /// <summary>
@@ -69,6 +72,9 @@ public static class OperationAuthorization
             PharmacyOperation.CashReconciliationApprove => admin && tabs.Contains(AppNavKeys.Cashbox),
             PharmacyOperation.CashboxOpen => admin,
             PharmacyOperation.AccountingReports => admin && tabs.Contains(AppNavKeys.Accounting),
+            PharmacyOperation.FinancialAccountsView => admin && tabs.Contains(AppNavKeys.Accounting),
+            PharmacyOperation.FinancialAccountsManage => admin && tabs.Contains(AppNavKeys.Accounting),
+            PharmacyOperation.FinancialAccountsTransfer => admin && tabs.Contains(AppNavKeys.Accounting),
             _ => false
         };
 

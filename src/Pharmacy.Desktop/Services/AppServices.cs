@@ -32,6 +32,8 @@ public sealed class AppServices : IDisposable
     public CashboxRepository CashboxRepo { get; }
     public AccountingReportRepository AccountingReports { get; }
     public CashboxService Cashbox { get; }
+    public FinancialAccountService FinancialAccounts { get; }
+    public FinancialTransferService FinancialTransfers { get; }
     public SyncRepository SyncRepo { get; }
 
     public ConnectivityMonitor Connectivity { get; }
@@ -80,6 +82,8 @@ public sealed class AppServices : IDisposable
         CashboxRepo = new CashboxRepository(ConnectionFactory, UnitOfWork);
         AccountingReports = new AccountingReportRepository(ConnectionFactory);
         Cashbox = new CashboxService(CashboxRepo, AccountingReports);
+        FinancialAccounts = new FinancialAccountService(new FinancialAccountRepository(ConnectionFactory, UnitOfWork), AccountingReports);
+        FinancialTransfers = new FinancialTransferService(new FinancialTransferRepository(ConnectionFactory, UnitOfWork));
         SyncRepo = new SyncRepository(ConnectionFactory, UnitOfWork);
 
         CurrentSettings = Settings.GetSettings();
