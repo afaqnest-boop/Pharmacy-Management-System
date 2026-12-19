@@ -4,6 +4,7 @@ using Pharmacy.Core.Entities;
 using Pharmacy.Core.Inventory;
 using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
+using Pharmacy.Data.Accounting;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Security;
 
@@ -355,7 +356,7 @@ public sealed class InventoryCountRepository
                 if (delta == 0)
                     continue;
 
-                ApplyBatchDelta(conn, tx, pharmacyId, deviceId, line, delta, finalQty, sessionId, now);
+                ApplyBatchDelta(conn, tx, pharmacyId, deviceId, line, delta, finalQty, sessionId, now, completedByUserId);
             }
 
             UserActivityRepository.Insert(conn, tx, completedByUserId, UserActivityActions.CountCompleted, sessionId);
@@ -385,7 +386,8 @@ public sealed class InventoryCountRepository
         int delta,
         int finalQty,
         string sessionId,
-        string now)
+        string now,
+        string userId)
     {
         if (delta == 0 || string.IsNullOrWhiteSpace(line.BatchId))
             return;
@@ -421,6 +423,7 @@ public sealed class InventoryCountRepository
             OccurredAtUtc = now
         };
         StockLedger.Insert(conn, tx, movement);
+        AccountingPoster.PostStockMovement(conn, tx, movement, userId);
         if (movement.QuantityDelta == 0)
             return;
 

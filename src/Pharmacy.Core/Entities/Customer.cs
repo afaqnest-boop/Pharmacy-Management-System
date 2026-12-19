@@ -9,6 +9,10 @@ public sealed class Customer
     public string? Notes { get; set; }
     /// <summary>Cached outstanding AR balance (minor units). Updated transactionally with sales/payments.</summary>
     public long BalanceMinor { get; set; }
+    /// <summary>Used only when registering a new customer. Ignored on edit.</summary>
+    public long OpeningDebtMinor { get; set; }
+    /// <summary>Optional idempotency key for a new-customer registration that records opening debt.</summary>
+    public string? ClientRequestId { get; set; }
     public long RowVersion { get; set; } = 1;
     public string CreatedAtUtc { get; set; } = string.Empty;
     public string UpdatedAtUtc { get; set; } = string.Empty;
@@ -33,4 +37,5 @@ public sealed class CustomerAccount
     public IReadOnlyList<Sale> Sales { get; set; } = [];
     public IReadOnlyList<Sale> OutstandingSales { get; set; } = [];
     public IReadOnlyList<SalePayment> Payments { get; set; } = [];
+    public CustomerOpeningDebt? OpeningDebt { get; set; }
 }

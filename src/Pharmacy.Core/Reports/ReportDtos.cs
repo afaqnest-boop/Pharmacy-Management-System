@@ -4,6 +4,11 @@ public sealed class DashboardSummary
 {
     public long TodaySalesMinor { get; set; }
     public int TodaySalesCount { get; set; }
+    public int TodayReturnCount { get; set; }
+    public long TodayMerchandiseCreditMinor { get; set; }
+    public long TodayRefundMinor { get; set; }
+    public long TodayDebtCancelledMinor { get; set; }
+    public long TodayUnsellableLossMinor { get; set; }
     public long TodayPurchasesMinor { get; set; }
     public int TodayPurchasesCount { get; set; }
     public long TodayProfitMinor { get; set; }
@@ -64,6 +69,10 @@ public sealed class PurchasesReportSummary
     public int TotalUnitsPurchased { get; set; }
     public long TotalPurchasesMinor { get; set; }
     public long TotalDiscountsMinor { get; set; }
+    public int ReturnCount { get; set; }
+    public long MerchandiseCreditMinor { get; set; }
+    public long DebtCancelledMinor { get; set; }
+    public long RefundMinor { get; set; }
     public List<PurchaseReportRow> Rows { get; set; } = [];
 }
 
@@ -76,6 +85,13 @@ public sealed class DailyFinancialPoint
     public long ProfitMinor { get; set; }
     public int SalesCount { get; set; }
     public int PurchasesCount { get; set; }
+    public int PurchaseReturnCount { get; set; }
+    public long PurchaseReturnCreditMinor { get; set; }
+    public int ReturnCount { get; set; }
+    public long MerchandiseCreditMinor { get; set; }
+    public long DebtCancelledMinor { get; set; }
+    public long RefundMinor { get; set; }
+    public long UnsellableLossMinor { get; set; }
 }
 
 public sealed class TopSellingMedicineRow
@@ -96,11 +112,27 @@ public sealed class FinancialPeriodSummary
     public long TotalPurchasesMinor { get; set; }
     public long TotalPurchaseDiscountsMinor { get; set; }
     public int PurchaseInvoiceCount { get; set; }
+    public int PurchaseReturnCount { get; set; }
+    public long PurchaseReturnCreditMinor { get; set; }
     public long CostOfGoodsSoldMinor { get; set; }
     public long GrossProfitMinor => TotalSalesMinor - CostOfGoodsSoldMinor;
     public long NetCashFlowMinor => TotalSalesMinor - TotalPurchasesMinor;
+    public int ReturnCount { get; set; }
+    public long MerchandiseCreditMinor { get; set; }
+    public long DebtCancelledMinor { get; set; }
+    public long RefundMinor { get; set; }
+    public long CogsReversedMinor { get; set; }
+    /// <summary>Shown beside gross profit. Not subtracted again; this cost stays inside COGS.</summary>
+    public long UnsellableLossMinor { get; set; }
+    public List<ReportRefundTotal> RefundsByMethod { get; set; } = [];
     public List<DailyFinancialPoint> DailyBreakdown { get; set; } = [];
     public List<TopSellingMedicineRow> TopMedicines { get; set; } = [];
+}
+
+public sealed class ReportRefundTotal
+{
+    public string Method { get; set; } = string.Empty;
+    public long AmountMinor { get; set; }
 }
 
 /// <summary>Per-cashier totals for sales, discounts, and collections (مقبوضات) in a period.</summary>
@@ -117,6 +149,11 @@ public sealed class EmployeeSalesReportRow
     public long RemainingMinor { get; set; }
     public long EstimatedCostMinor { get; set; }
     public long EstimatedProfitMinor => NetSalesMinor - EstimatedCostMinor;
+    public int ReturnCount { get; set; }
+    public long MerchandiseCreditMinor { get; set; }
+    public long RefundMinor { get; set; }
+    public long DebtCancelledMinor { get; set; }
+    public long UnsellableLossMinor { get; set; }
 }
 
 public sealed class EmployeeSalesReportSummary
@@ -127,6 +164,11 @@ public sealed class EmployeeSalesReportSummary
     public long TotalDiscountsMinor { get; set; }
     public long TotalCollectedMinor { get; set; }
     public long TotalRemainingMinor { get; set; }
+    public int ReturnCount { get; set; }
+    public long TotalMerchandiseCreditMinor { get; set; }
+    public long TotalRefundMinor { get; set; }
+    public long TotalDebtCancelledMinor { get; set; }
+    public long TotalUnsellableLossMinor { get; set; }
     public List<EmployeeSalesReportRow> Rows { get; set; } = [];
 }
 

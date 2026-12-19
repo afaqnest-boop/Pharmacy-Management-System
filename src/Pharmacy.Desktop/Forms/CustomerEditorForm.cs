@@ -1,4 +1,5 @@
 using Krypton.Toolkit;
+using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
@@ -18,12 +19,26 @@ public sealed class CustomerEditorForm : KryptonForm
     private readonly KryptonTextBox _txtPhone = new();
     private readonly KryptonTextBox _txtAddress = new();
     private readonly KryptonTextBox _txtNotes = new();
+    private readonly Label _lblOpeningDebt = new();
+    private readonly KryptonNumericUpDown _numOpeningDebt = new();
     private readonly KryptonButton _btnSave = new() { Text = "حفظ" };
+    private readonly string _clientRequestId = Guid.NewGuid().ToString("D");
     private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
     private readonly Panel _body = new();
     private readonly Panel _footer = new();
 
     public Customer? SavedCustomer { get; private set; }
+    public bool OpeningDebtVisible => _lblOpeningDebt.Visible && _numOpeningDebt.Visible;
+    public long OpeningDebtMinor => Money.FromDecimal(_numOpeningDebt.Value);
+
+    public void FillForTests(string name, decimal openingDebt)
+    {
+        _txtName.Text = name;
+        if (_numOpeningDebt.Enabled)
+            _numOpeningDebt.Value = openingDebt;
+    }
+
+    public void SaveForTests() => Save();
 
     public CustomerEditorForm(AppServices services, Customer? existing = null)
     {
@@ -31,8 +46,8 @@ public sealed class CustomerEditorForm : KryptonForm
         _existing = existing;
 
         Text = existing is null ? "إضافة عميل جديد" : "تعديل العميل";
-        Size = new Size(520, 640);
-        MinimumSize = new Size(500, 600);
+        Size = new Size(520, 740);
+        MinimumSize = new Size(500, 680);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -52,6 +67,7 @@ public sealed class CustomerEditorForm : KryptonForm
         StyleFieldLabel(_lblPhone, "\u200Fرقم الهاتف — اختياري");
         StyleFieldLabel(_lblAddress, "\u200Fالعنوان — اختياري");
         StyleFieldLabel(_lblNotes, "\u200Fملاحظات — اختياري");
+        StyleFieldLabel(_lblOpeningDebt, $"\u200Fالدين الافتتاحي ({_services.CurrentSettings.CurrencySymbol}) — اختياري");
 
         AppTheme.StyleTextBox(_txtName);
         AppTheme.StyleTextBox(_txtPhone);
@@ -63,12 +79,24 @@ public sealed class CustomerEditorForm : KryptonForm
             AppTheme.ProtectInputBorders(txt);
         }
 
+        _numOpeningDebt.DecimalPlaces = 2;
+        _numOpeningDebt.Minimum = 0;
+        _numOpeningDebt.Maximum = 1_000_000_000m;
+        _numOpeningDebt.Value = 0;
+        AppTheme.StyleNumeric(_numOpeningDebt);
+
         if (existing is not null)
         {
             _txtName.Text = existing.Name;
             _txtPhone.Text = existing.Phone ?? "";
             _txtAddress.Text = existing.Address ?? "";
             _txtNotes.Text = existing.Notes ?? "";
+            var opening = _services.CustomerAccounts.GetAccount(existing.Id).OpeningDebt;
+            if (opening is not null)
+            {
+                _numOpeningDebt.Value = Money.ToDecimal(opening.AmountMinor);
+                _numOpeningDebt.Enabled = false;
+            }
         }
 
         _body.Controls.Add(_lblSubtitle);
@@ -80,6 +108,8 @@ public sealed class CustomerEditorForm : KryptonForm
         _body.Controls.Add(_txtAddress);
         _body.Controls.Add(_lblNotes);
         _body.Controls.Add(_txtNotes);
+        _body.Controls.Add(_lblOpeningDebt);
+        _body.Controls.Add(_numOpeningDebt);
         _body.Resize += (_, _) => LayoutBody();
 
         const int btnH = 46;
@@ -145,7 +175,8 @@ public sealed class CustomerEditorForm : KryptonForm
         foreach (Control c in new Control[]
                  {
                      _lblSubtitle, _lblName, _txtName, _lblPhone, _txtPhone,
-                     _lblAddress, _txtAddress, _lblNotes, _txtNotes
+                     _lblAddress, _txtAddress, _lblNotes, _txtNotes,
+                     _lblOpeningDebt, _numOpeningDebt
                  })
         {
             c.Visible = true;
@@ -167,6 +198,7 @@ public sealed class CustomerEditorForm : KryptonForm
         Place(_lblPhone, _txtPhone);
         Place(_lblAddress, _txtAddress);
         Place(_lblNotes, _txtNotes);
+        Place(_lblOpeningDebt, _numOpeningDebt);
 
         _body.AutoScrollMinSize = new Size(0, y + pad.Bottom);
     }
@@ -215,6 +247,8 @@ public sealed class CustomerEditorForm : KryptonForm
             cust.Phone = string.IsNullOrWhiteSpace(_txtPhone.Text) ? null : _txtPhone.Text.Trim();
             cust.Address = string.IsNullOrWhiteSpace(_txtAddress.Text) ? null : _txtAddress.Text.Trim();
             cust.Notes = string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim();
+            cust.OpeningDebtMinor = Money.FromDecimal(_numOpeningDebt.Value);
+            cust.ClientRequestId = _clientRequestId;
             SavedCustomer = _services.CustomerAccounts.RegisterOrUpdate(cust, _services.RequireUserId());
             DialogResult = DialogResult.OK;
             Close();

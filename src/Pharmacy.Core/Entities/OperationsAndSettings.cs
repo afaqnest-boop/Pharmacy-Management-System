@@ -9,6 +9,7 @@ public static class StockMovementTypes
     public const string SaleVoidIn = "SaleVoidIn";
     public const string SaleReturnIn = "SaleReturnIn";
     public const string SaleReturnWriteOff = "SaleReturnWriteOff";
+    public const string PurchaseReturnOut = "PurchaseReturnOut";
     public const string Adjustment = "Adjustment";
     public const string ExpiredWriteOff = "ExpiredWriteOff";
 }
@@ -42,12 +43,17 @@ public static class AppNavKeys
 {
     public const string Dashboard = "dashboard";
     public const string Pos = "pos";
+    public const string QuickReturn = "quick-return";
+    public const string DebtCollection = "customer-debt-collection";
     public const string Inventory = "inventory";
     public const string InventoryCount = "inventory-count";
     public const string Customers = "customers";
     public const string Purchases = "purchases";
+    public const string PurchaseReturn = "purchase-return";
     public const string Suppliers = "suppliers";
+    public const string Cashbox = "cashbox";
     public const string Reports = "reports";
+    public const string Accounting = "accounting";
     public const string Users = "users";
     public const string Settings = "settings";
 
@@ -58,25 +64,30 @@ public static class AppNavKeys
     [
         (Dashboard, "لوحة التحكم"),
         (Pos, "نقطة البيع"),
+        (QuickReturn, "مرتجع سريع"),
+        (DebtCollection, "تحصيل ديون العملاء"),
         (Customers, "العملاء"),
         (Inventory, "المخزون"),
         (InventoryCount, "الجرد"),
         (Purchases, "المشتريات"),
+        (PurchaseReturn, "مرتجع للموردين"),
         (Suppliers, "الموردون"),
+        (Cashbox, "الصندوق"),
         (Reports, "التقارير"),
+        (Accounting, "المحاسبة"),
         (Users, "المستخدمون"),
         (Settings, "الإعدادات")
     ];
 
-    public static readonly string[] DailyOpsKeys = [Dashboard, Pos, Customers];
-    public static readonly string[] StockSupplyKeys = [Inventory, InventoryCount, Purchases, Suppliers];
-    public static readonly string[] AdminKeys = [Reports, Users, Settings];
+    public static readonly string[] DailyOpsKeys = [Dashboard, Pos, QuickReturn, DebtCollection, Customers, Cashbox];
+    public static readonly string[] StockSupplyKeys = [Inventory, InventoryCount, Purchases, PurchaseReturn, Suppliers];
+    public static readonly string[] AdminKeys = [Reports, Accounting, Users, Settings];
 
     public static readonly string[] AdminDefaults =
         All.Select(x => x.Key).ToArray();
 
     public static readonly string[] CashierDefaults =
-        [Dashboard, Pos, Customers, Inventory, InventoryCount];
+        [Dashboard, Pos, QuickReturn, DebtCollection, Customers, Cashbox, Inventory, InventoryCount];
 
     public static string Serialize(IEnumerable<string> keys) =>
         string.Join(",", keys.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct(StringComparer.OrdinalIgnoreCase));

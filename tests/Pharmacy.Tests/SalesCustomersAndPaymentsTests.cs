@@ -51,7 +51,7 @@ public sealed class SalesCustomersAndPaymentsTests
         var sale = fx.Sales.CompleteSale(new SaleCheckoutRequest
         {
             CashierUserId = admin.Id,
-            PaidAmountMinor = 0, // walk-in full pay
+            PaidAmountMinor = 3100,
             Items =
             [
                 new SaleCheckoutItemRequest { MedicineId = m1.Id, Quantity = 3, UnitPriceMinor = 500 },

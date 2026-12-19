@@ -177,9 +177,26 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
         var low = _services.Reports.GetLowStockAlerts();
         var expiring = _services.Reports.GetExpiryAlerts(90);
 
-        _cardSales.Set(
-            Money.Format(summary.TodaySalesMinor, currency),
-            summary.TodaySalesCount == 0 ? "لا توجد فواتير اليوم" : $"{summary.TodaySalesCount} فاتورة مكتملة");
+        var salesNote = summary.TodaySalesCount == 0
+            ? "لا توجد فواتير اليوم"
+            : $"{summary.TodaySalesCount} فاتورة مكتملة";
+        if (summary.TodayReturnCount > 0)
+            salesNote += $" · {summary.TodayReturnCount} مرتجع";
+        try
+        {
+            var cash = _services.Cashbox.GetSnapshot();
+            salesNote += cash.IsOpened
+                ? $" · الصندوق {Money.Format(cash.CurrentBalanceMinor, currency)}"
+                : " · الصندوق غير مهيأ";
+            var expenses = _services.Cashbox.ExpensesToday();
+            if (expenses != 0)
+                salesNote += $" · مصروف اليوم {Money.Format(expenses, currency)}";
+        }
+        catch
+        {
+            // Dashboard remains usable if accounting tables are unavailable.
+        }
+        _cardSales.Set(Money.Format(summary.TodaySalesMinor, currency), salesNote);
         _cardInventory.Set(
             Money.Format(inventoryValue, currency),
             "حسب تكلفة الكمية المتبقية");

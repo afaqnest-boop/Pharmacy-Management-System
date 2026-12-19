@@ -55,7 +55,7 @@ public sealed class ExpiredStockSalesTests
             .ToList();
         Assert.Single(saleEvents);
         Assert.Equal(SyncOperations.Append, saleEvents[0].Operation);
-        Assert.Equal(pendingBefore + 1, fx.SyncRepo.GetOutboxCounts().PendingCount);
+        Assert.Equal(pendingBefore + 3, fx.SyncRepo.GetOutboxCounts().PendingCount);
 
         var pendingAfterSale = fx.SyncRepo.GetOutboxCounts().PendingCount;
         var ex = Assert.Throws<InvalidOperationException>(() =>

@@ -202,7 +202,7 @@ public sealed class SupplierAccountForm : KryptonForm
                 UtcClock.FormatLocalDateTime(p.PurchaseDateUtc),
                 Money.Format(p.TotalCostMinor, cur),
                 Money.Format(p.PaidAmountMinor, cur),
-                Money.Format(p.RemainingMinor, cur),
+                Money.Format(p.CollectibleRemainingMinor, cur),
                 PurchaseReceivingRules.DescribePaymentStatus(p.PaymentStatus));
             _gridPurchases.Rows[^1].Tag = p.Id;
         }
@@ -216,7 +216,7 @@ public sealed class SupplierAccountForm : KryptonForm
                 UtcClock.FormatLocalDateTime(p.PurchaseDateUtc),
                 Money.Format(p.TotalCostMinor, cur),
                 Money.Format(p.PaidAmountMinor, cur),
-                Money.Format(p.RemainingMinor, cur),
+                Money.Format(p.CollectibleRemainingMinor, cur),
                 PurchaseReceivingRules.DescribePaymentStatus(p.PaymentStatus));
         }
 
@@ -248,20 +248,10 @@ public sealed class SupplierAccountForm : KryptonForm
         if (grid.SelectedRows.Count == 0) return;
         var purchaseId = grid.SelectedRows[0].Tag as string;
         if (string.IsNullOrWhiteSpace(purchaseId)) return;
-        var purchase = _services.Purchases.GetById(purchaseId);
-        if (purchase is null) return;
-
-        var cur = _services.CurrentSettings.CurrencySymbol;
-        AppTheme.ShowRtlMessage(
-            this,
-            $"فاتورة {purchase.InvoiceNumber}\n{UtcClock.FormatLocalDateTime(purchase.PurchaseDateUtc)}\n\n" +
-            $"الصافي: {Money.Format(purchase.TotalCostMinor, cur)}\n" +
-            $"المدفوع: {Money.Format(purchase.PaidAmountMinor, cur)}\n" +
-            $"المتبقي: {Money.Format(purchase.RemainingMinor, cur)}\n" +
-            PurchaseReceivingRules.DescribePaymentStatus(purchase.PaymentStatus),
-            "تفاصيل فاتورة المشتريات",
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Information);
+        using var detail = new PurchaseDetailForm(_services, purchaseId);
+        AppTheme.PolishText(detail);
+        detail.ShowDialog(this);
+        LoadAccount();
     }
 
     private void CollectPayment()

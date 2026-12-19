@@ -1,7 +1,9 @@
 using System.ComponentModel;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
+using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
+using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Theme;
 
 namespace Pharmacy.Desktop.Forms;
@@ -10,13 +12,24 @@ public sealed class SaleReturnDetailForm : KryptonForm
 {
     private readonly Label _lblHeader;
     private readonly KryptonDataGridView _grid;
+    private readonly KryptonButton _btnPrint = new() { Text = "طباعة السند" };
+    private readonly ReturnReceiptDocument? _receipt;
+    private readonly PharmacySettings? _settings;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string SummaryText => _lblHeader.Text;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public IReadOnlyList<string> LineTexts { get; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool CanPrint => _receipt is not null && _settings is not null;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string PrintButtonText => _btnPrint.Text;
 
-    public SaleReturnDetailForm(SaleReturnRecord record, string? currencySymbol)
+    public SaleReturnDetailForm(
+        SaleReturnRecord record,
+        string? currencySymbol,
+        ReturnReceiptDocument? receipt = null,
+        PharmacySettings? settings = null)
     {
         Text = "تفاصيل المرتجع";
         Size = new Size(820, 480);
@@ -25,6 +38,8 @@ public sealed class SaleReturnDetailForm : KryptonForm
         AppTheme.ConfigureRtlForm(this);
         RightToLeftLayout = false;
         AppTheme.ApplyFormHeader(this, lightChrome: true);
+        _receipt = receipt;
+        _settings = settings;
 
         var method = record.RefundMinor > 0 && !string.IsNullOrWhiteSpace(record.RefundMethod)
             ? " · " + SalePaymentRules.DescribePaymentMethod(record.RefundMethod)
@@ -87,14 +102,24 @@ public sealed class SaleReturnDetailForm : KryptonForm
             RightToLeft = RightToLeft.No
         };
         var close = new KryptonButton { Text = "إغلاق" };
+        AppTheme.StylePrimaryButton(_btnPrint, 10.5f);
         AppTheme.StyleSecondaryButton(close, 10.5f);
+        _btnPrint.Visible = CanPrint;
+        _btnPrint.Click += (_, _) =>
+        {
+            if (_receipt is null || _settings is null) return;
+            ReceiptPrinter.PrintOrPreviewReturn(_receipt, _settings, previewOnly: false, owner: this);
+        };
         close.DialogResult = DialogResult.Cancel;
+        footer.Controls.Add(_btnPrint);
         footer.Controls.Add(close);
         footer.Resize += (_, _) =>
         {
             close.Size = new Size(110, 40);
-            close.Top = footer.Padding.Top;
+            _btnPrint.Size = new Size(150, 40);
+            close.Top = _btnPrint.Top = footer.Padding.Top;
             close.Left = footer.Padding.Left;
+            _btnPrint.Left = footer.ClientSize.Width - footer.Padding.Right - _btnPrint.Width;
         };
         CancelButton = close;
 

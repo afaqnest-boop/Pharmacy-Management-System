@@ -339,6 +339,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridRecentPurchases.Columns.Add("Remaining", "المتبقي");
         _gridRecentPurchases.Columns.Add("Status", "حالة الدفع");
         ApplyGridRtlAlignment(_gridRecentPurchases);
+        _gridRecentPurchases.CellDoubleClick += (_, _) => OpenSelectedPurchase();
         purchasesCard.Controls.Add(_gridRecentPurchases);
         _gridRecentPurchases.BringToFront();
 
@@ -594,8 +595,9 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 p.SupplierInvoiceRef ?? "-",
                 Money.Format(p.TotalCostMinor, cur),
                 Money.Format(p.PaidAmountMinor, cur),
-                Money.Format(p.RemainingMinor, cur),
+                Money.Format(p.CollectibleRemainingMinor, cur),
                 PurchaseReceivingRules.DescribePaymentStatus(p.PaymentStatus));
+            _gridRecentPurchases.Rows[^1].Tag = p.Id;
         }
 
         _gridSuppliers.Rows.Clear();
@@ -609,6 +611,17 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
         RenderDraft();
         UpdateSupplierActionButtons();
+    }
+
+    private void OpenSelectedPurchase()
+    {
+        if (_gridRecentPurchases.SelectedRows.Count == 0) return;
+        var purchaseId = _gridRecentPurchases.SelectedRows[0].Tag as string;
+        if (string.IsNullOrWhiteSpace(purchaseId)) return;
+        using var detail = new PurchaseDetailForm(_services, purchaseId);
+        AppTheme.PolishText(detail);
+        detail.ShowDialog(FindForm());
+        RefreshData();
     }
 
     private void ReloadMedicineSelector(string? preserveSelectedId)
@@ -788,6 +801,11 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             string? supplierId = _cmbSupplier.SelectedIndex > 0 && _cmbSupplier.SelectedIndex <= _suppliers.Count
                 ? _suppliers[_cmbSupplier.SelectedIndex - 1].Id
                 : null;
+            var previewTotals = PurchaseReceivingRules.ComputeTotals(
+                _draftItems.Sum(d => d.UnitCostMinor * (long)d.Quantity),
+                Money.FromDecimal(_numDiscount.Value),
+                Money.FromDecimal(_numPaid.Value));
+            PurchaseReceivingRules.ValidateSupplierForBalance(supplierId, previewTotals.RemainingMinor);
 
             var paymentMethod = _cmbPaymentMethod.SelectedIndex switch
             {

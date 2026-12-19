@@ -30,6 +30,10 @@ public sealed class SupplierAccountService
 
     public SupplierAccount GetAccount(string supplierId) => _purchases.GetSupplierAccount(supplierId);
 
+    public PurchaseReturnRecord PostReturn(PurchaseReturnRequest request) => _purchases.PostPurchaseReturn(request);
+
+    public PurchaseReturnWorkspace? GetReturnWorkspace(string purchaseId) => _purchases.GetPurchaseReturnWorkspace(purchaseId);
+
     public PurchasePayment CollectPayment(SupplierPaymentRequest request)
     {
         PurchasePaymentRules.ValidateAllocations(

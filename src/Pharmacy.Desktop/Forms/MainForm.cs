@@ -12,7 +12,13 @@ public sealed class MainForm : KryptonForm
 {
     private readonly AppServices _services;
     private readonly Dictionary<string, SidebarNavItem> _navItems = new();
+    private readonly Dictionary<string, SidebarNavSection> _navSections = new();
+    private readonly Dictionary<string, bool> _sectionExpanded = new(StringComparer.Ordinal);
     private readonly Dictionary<string, UserControl> _screens = new();
+    private FlowLayoutPanel _navPanel = null!;
+    private KryptonTextBox _txtNavSearch = null!;
+    private Label _lblNavEmpty = null!;
+    private bool _expandSectionOnNavigate;
     private readonly Panel _contentHost;
     private Label _lblPharmacyName = null!;
     private Label _lblPageTitle = null!;
@@ -85,12 +91,13 @@ public sealed class MainForm : KryptonForm
         _lblDate.Text = FormatToday();
 
         // Prefer daily home even if All[] starts with admin keys (sidebar visual order).
+        var allowedHome = AppNavKeys.ResolveFor(_services.CurrentUser);
         var homePreference = new[] { AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.Customers };
-        var home = homePreference.FirstOrDefault(_navItems.ContainsKey)
-            ?? AppNavKeys.All.Select(x => x.Key).FirstOrDefault(_navItems.ContainsKey)
-            ?? _navItems.Keys.FirstOrDefault()
+        var home = homePreference.FirstOrDefault(k => CanOpenNav(k, allowedHome))
+            ?? AppNavKeys.All.Select(x => x.Key).FirstOrDefault(k => CanOpenNav(k, allowedHome))
             ?? AppNavKeys.Dashboard;
         NavigateTo(home);
+        _expandSectionOnNavigate = true;
         AppTheme.PolishText(this);
         LayoutChrome();
     }
@@ -176,41 +183,78 @@ public sealed class MainForm : KryptonForm
         brand.Resize += (_, _) => LayoutBrand();
         LayoutBrand();
 
+        var searchHost = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 52,
+            BackColor = AppTheme.SidebarBg,
+            Padding = new Padding(0, 4, 0, 8),
+            RightToLeft = RightToLeft.No
+        };
+        _txtNavSearch = new KryptonTextBox
+        {
+            Dock = DockStyle.Fill,
+            Name = "nav_search",
+            MaxLength = NavSearchMaxLength
+        };
+        StyleNavSearch(_txtNavSearch);
+        _txtNavSearch.CueHint.CueHintText = "ابحث في القائمة";
+        _txtNavSearch.RightToLeft = RightToLeft.Yes;
+        _txtNavSearch.MaxLength = NavSearchMaxLength;
+        _txtNavSearch.TextChanged += (_, _) => ApplyNavLayout();
+        searchHost.Controls.Add(_txtNavSearch);
+
         // Flow top→bottom in add order (Dock.Top + BringToFront was reversing headers vs items).
-        var nav = new FlowLayoutPanel
+        _navPanel = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             BackColor = AppTheme.SidebarBg,
-            Padding = new Padding(0, 8, 0, 8),
+            Padding = new Padding(0, 4, 0, 8),
             RightToLeft = RightToLeft.No,
             AutoScroll = true,
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false
         };
-        nav.Resize += (_, _) =>
+        _navPanel.Resize += (_, _) => StretchNavChildren();
+
+        _lblNavEmpty = new Label
         {
-            var w = Math.Max(40, nav.ClientSize.Width - 4);
-            foreach (Control c in nav.Controls)
-                c.Width = w;
+            Name = "nav_empty",
+            Height = 48,
+            Text = "\u200Fلا توجد شاشات مطابقة.",
+            Font = AppTheme.FontRegular(10.5f),
+            ForeColor = AppTheme.SidebarMuted,
+            BackColor = AppTheme.SidebarBg,
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.No,
+            Visible = false,
+            Margin = new Padding(0, 8, 0, 0),
+            Padding = new Padding(10, 0, 12, 0)
         };
+        _navPanel.Controls.Add(_lblNavEmpty);
 
-        var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
-        // Visual order top → bottom (section header immediately above its items).
-        AddNavSection(nav, "التشغيل اليومي", AppNavKeys.DailyOpsKeys.Any(allowed.Contains));
-        AddNav(nav, AppNavKeys.Dashboard, "\uE80F", "لوحة التحكم", allowed.Contains(AppNavKeys.Dashboard));
-        AddNav(nav, AppNavKeys.Pos, "\uE7BF", "نقطة البيع", allowed.Contains(AppNavKeys.Pos));
-        AddNav(nav, AppNavKeys.Customers, "\uE77B", "العملاء", allowed.Contains(AppNavKeys.Customers));
+        // Register every screen so collapse, search, and later permission grants keep NavigateTo working.
+        AddNavSection(_navPanel, "daily", "التشغيل اليومي");
+        AddNav(_navPanel, AppNavKeys.Dashboard, "\uE80F", "لوحة التحكم");
+        AddNav(_navPanel, AppNavKeys.Pos, "\uE7BF", "نقطة البيع");
+        AddNav(_navPanel, AppNavKeys.QuickReturn, "\uE7A7", "مرتجع سريع");
+        AddNav(_navPanel, AppNavKeys.DebtCollection, "\uE8CB", "تحصيل ديون العملاء");
+        AddNav(_navPanel, AppNavKeys.Customers, "\uE77B", "العملاء");
+        AddNav(_navPanel, AppNavKeys.Cashbox, "\uE8C7", "الصندوق");
 
-        AddNavSection(nav, "المخزون والتوريد", AppNavKeys.StockSupplyKeys.Any(allowed.Contains));
-        AddNav(nav, AppNavKeys.Inventory, "\uE8F1", "المخزون", allowed.Contains(AppNavKeys.Inventory));
-        AddNav(nav, AppNavKeys.InventoryCount, "\uE9D9", "الجرد", allowed.Contains(AppNavKeys.InventoryCount));
-        AddNav(nav, AppNavKeys.Purchases, "\uE7B8", "المشتريات", allowed.Contains(AppNavKeys.Purchases));
-        AddNav(nav, AppNavKeys.Suppliers, "\uE716", "الموردون", allowed.Contains(AppNavKeys.Suppliers));
+        AddNavSection(_navPanel, "stock", "المخزون والتوريد");
+        AddNav(_navPanel, AppNavKeys.Inventory, "\uE8F1", "المخزون");
+        AddNav(_navPanel, AppNavKeys.InventoryCount, "\uE9D9", "الجرد");
+        AddNav(_navPanel, AppNavKeys.Purchases, "\uE7B8", "المشتريات");
+        AddNav(_navPanel, AppNavKeys.PurchaseReturn, "\uE7A7", "مرتجع للموردين");
+        AddNav(_navPanel, AppNavKeys.Suppliers, "\uE716", "الموردون");
 
-        AddNavSection(nav, "الإدارة", AppNavKeys.AdminKeys.Any(allowed.Contains));
-        AddNav(nav, AppNavKeys.Reports, "\uE9D2", "التقارير", allowed.Contains(AppNavKeys.Reports));
-        AddNav(nav, AppNavKeys.Users, "\uE8D7", "المستخدمون", allowed.Contains(AppNavKeys.Users));
-        AddNav(nav, AppNavKeys.Settings, "\uE713", "الإعدادات", allowed.Contains(AppNavKeys.Settings));
+        AddNavSection(_navPanel, "admin", "الإدارة");
+        AddNav(_navPanel, AppNavKeys.Reports, "\uE9D2", "التقارير");
+        AddNav(_navPanel, AppNavKeys.Accounting, "\uE8EF", "المحاسبة");
+        AddNav(_navPanel, AppNavKeys.Users, "\uE8D7", "المستخدمون");
+        AddNav(_navPanel, AppNavKeys.Settings, "\uE713", "الإعدادات");
+        ApplyNavLayout();
 
         var logoutHost = new Panel
         {
@@ -238,8 +282,9 @@ public sealed class MainForm : KryptonForm
         };
         logoutHost.Controls.Add(logout);
 
-        sidebar.Controls.Add(nav);
+        sidebar.Controls.Add(_navPanel);
         sidebar.Controls.Add(logoutHost);
+        sidebar.Controls.Add(searchHost);
         sidebar.Controls.Add(brand);
         return sidebar;
     }
@@ -427,9 +472,34 @@ public sealed class MainForm : KryptonForm
             + label.Padding.Horizontal + 8;
     }
 
-    private void AddNav(Control parent, string key, string glyph, string label, bool visible)
+    private static bool CanOpenQuickReturn(HashSet<string> allowed) =>
+        allowed.Contains(AppNavKeys.QuickReturn) || allowed.Contains(AppNavKeys.Pos);
+
+    private static bool CanOpenDebtCollection(HashSet<string> allowed) =>
+        allowed.Contains(AppNavKeys.DebtCollection) || allowed.Contains(AppNavKeys.Customers);
+
+    private static bool CanOpenNav(string key, HashSet<string> allowed) => key switch
     {
-        if (!visible) return;
+        AppNavKeys.QuickReturn => CanOpenQuickReturn(allowed),
+        AppNavKeys.DebtCollection => CanOpenDebtCollection(allowed),
+        AppNavKeys.PurchaseReturn => CanOpenPurchaseReturn(allowed),
+        _ => allowed.Contains(key)
+    };
+
+    private static bool CanOpenPurchaseReturn(HashSet<string> allowed) =>
+        allowed.Contains(AppNavKeys.PurchaseReturn) || allowed.Contains(AppNavKeys.Purchases);
+
+    private const int NavSearchMaxLength = 20;
+
+    private static readonly (string Id, string Title, string[] Keys)[] NavSections =
+    [
+        ("daily", "التشغيل اليومي", AppNavKeys.DailyOpsKeys),
+        ("stock", "المخزون والتوريد", AppNavKeys.StockSupplyKeys),
+        ("admin", "الإدارة", AppNavKeys.AdminKeys)
+    ];
+
+    private void AddNav(Control parent, string key, string glyph, string label)
+    {
         var w = Math.Max(40, parent.ClientSize.Width - 4);
         var item = new SidebarNavItem
         {
@@ -448,27 +518,100 @@ public sealed class MainForm : KryptonForm
         _navItems[key] = item;
     }
 
-    private static void AddNavSection(Control parent, string title, bool visible)
+    private void AddNavSection(Control parent, string id, string title)
     {
-        if (!visible) return;
         var w = Math.Max(40, parent.ClientSize.Width - 4);
-        var header = new Label
+        var header = new SidebarNavSection
         {
-            Dock = DockStyle.None,
             Width = w,
-            Height = 28,
-            Text = "\u200F" + title,
-            Font = AppTheme.FontBold(9.5f),
-            ForeColor = AppTheme.SidebarMuted,
-            BackColor = AppTheme.SidebarBg,
-            TextAlign = ContentAlignment.BottomRight,
-            RightToLeft = RightToLeft.No,
-            Padding = new Padding(10, 0, 12, 4),
-            Margin = new Padding(0, 10, 0, 2),
-            AutoEllipsis = true,
-            Name = $"nav_section_{title}"
+            Title = title,
+            Expanded = false,
+            AccessibleName = title,
+            Name = $"nav_section_{title}",
+            Tag = id
         };
+        header.Click += (_, _) => ToggleSection(id);
         parent.Controls.Add(header);
+        _navSections[id] = header;
+        _sectionExpanded[id] = false;
+    }
+
+    private void ToggleSection(string id)
+    {
+        if (!_sectionExpanded.ContainsKey(id))
+            return;
+        _sectionExpanded[id] = !_sectionExpanded[id];
+        ApplyNavLayout();
+    }
+
+    private void StretchNavChildren()
+    {
+        if (_navPanel is null) return;
+        var w = Math.Max(40, _navPanel.ClientSize.Width - 4);
+        foreach (Control c in _navPanel.Controls)
+            c.Width = w;
+    }
+
+    private static void StyleNavSearch(KryptonTextBox txt)
+    {
+        var font = AppTheme.FontRegular(10.5f);
+        txt.StateCommon.Border.Rounding = 8;
+        txt.StateCommon.Border.Width = 1;
+        txt.StateCommon.Border.Color1 = Color.FromArgb(51, 65, 85);
+        txt.StateActive.Border.Color1 = AppTheme.Primary;
+        txt.StateCommon.Back.Color1 = Color.FromArgb(30, 41, 59);
+        txt.StateCommon.Content.Font = font;
+        txt.StateCommon.Content.Color1 = Color.White;
+        txt.StateCommon.Content.Padding = new Padding(10, 6, 10, 6);
+        txt.AlwaysActive = false;
+        AppTheme.ProtectInputBorders(txt);
+    }
+
+    private static bool MatchesQuery(string text, string query) =>
+        text.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+    private void ApplyNavLayout()
+    {
+        if (_navPanel is null || _txtNavSearch is null)
+            return;
+
+        var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
+        var query = _txtNavSearch.Text.Trim();
+        if (query.Length > NavSearchMaxLength)
+            query = query[..NavSearchMaxLength];
+        var searching = query.Length > 0;
+        var anyMatch = false;
+
+        _navPanel.SuspendLayout();
+        foreach (var (id, title, keys) in NavSections)
+        {
+            var permitted = keys.Where(k => CanOpenNav(k, allowed)).ToArray();
+            var sectionMatch = searching && MatchesQuery(title, query);
+            var visibleKeys = searching
+                ? permitted.Where(k => sectionMatch || (_navItems.TryGetValue(k, out var item) && MatchesQuery(item.Label, query))).ToArray()
+                : permitted;
+            var sectionVisible = visibleKeys.Length > 0;
+            if (sectionVisible)
+                anyMatch = true;
+
+            if (_navSections.TryGetValue(id, out var header))
+            {
+                header.Visible = sectionVisible;
+                header.Expanded = searching ? sectionVisible : _sectionExpanded[id];
+            }
+
+            var showChildren = sectionVisible && (searching || _sectionExpanded[id]);
+            foreach (var key in keys)
+            {
+                if (!_navItems.TryGetValue(key, out var item))
+                    continue;
+                item.Visible = showChildren && visibleKeys.Contains(key);
+            }
+        }
+
+        _lblNavEmpty.Visible = searching && !anyMatch;
+        StretchNavChildren();
+        _navPanel.ResumeLayout();
     }
 
     /// <summary>
@@ -476,24 +619,45 @@ public sealed class MainForm : KryptonForm
     /// </summary>
     public void ReloadNavigationForCurrentUser()
     {
+        ApplyNavLayout();
         var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
-        foreach (var (key, item) in _navItems)
-            item.Visible = allowed.Contains(key);
-
-        if (!string.IsNullOrEmpty(_activeKey) && _navItems.TryGetValue(_activeKey, out var active) && !active.Visible)
+        if (!string.IsNullOrEmpty(_activeKey) && !CanOpenNav(_activeKey, allowed))
         {
             var homePreference = new[] { AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.Customers };
-            var fallback = homePreference.FirstOrDefault(k => _navItems.TryGetValue(k, out var n) && n.Visible)
-                ?? AppNavKeys.All.Select(x => x.Key).FirstOrDefault(k => _navItems.TryGetValue(k, out var n) && n.Visible)
-                ?? _navItems.FirstOrDefault(x => x.Value.Visible).Key;
+            var fallback = homePreference.FirstOrDefault(k => CanOpenNav(k, allowed))
+                ?? AppNavKeys.All.Select(x => x.Key).FirstOrDefault(k => CanOpenNav(k, allowed));
             if (!string.IsNullOrEmpty(fallback))
                 NavigateTo(fallback);
         }
     }
 
+    public void SetNavSearchForTests(string query)
+    {
+        var text = query ?? "";
+        _txtNavSearch.Text = text.Length <= NavSearchMaxLength ? text : text[..NavSearchMaxLength];
+    }
+
+    public void ToggleNavSectionForTests(string title)
+    {
+        var section = NavSections.FirstOrDefault(s => s.Title == title);
+        if (!string.IsNullOrEmpty(section.Id))
+            ToggleSection(section.Id);
+    }
+
+    public bool IsNavSectionExpandedForTests(string title)
+    {
+        var section = NavSections.FirstOrDefault(s => s.Title == title);
+        return !string.IsNullOrEmpty(section.Id) && _sectionExpanded[section.Id];
+    }
+
+    public bool NavEmptyVisibleForTests => _lblNavEmpty.Visible;
+
     public void NavigateTo(string key)
     {
         if (!_navItems.ContainsKey(key)) return;
+        var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
+        if (!CanOpenNav(key, allowed))
+            return;
         if (key != _activeKey
             && _activeKey == "settings"
             && _screens.TryGetValue("settings", out var current)
@@ -509,6 +673,13 @@ public sealed class MainForm : KryptonForm
                 return;
         }
 
+        var parent = NavSections.FirstOrDefault(section => section.Keys.Contains(key));
+        if (_expandSectionOnNavigate && !string.IsNullOrEmpty(parent.Id))
+        {
+            _sectionExpanded[parent.Id] = true;
+            ApplyNavLayout();
+        }
+
         _activeKey = key;
         foreach (var item in _navItems.Values)
         {
@@ -520,12 +691,17 @@ public sealed class MainForm : KryptonForm
         {
             "dashboard" => ("لوحة التحكم", "ملخص تشغيل الصيدلية"),
             "pos" => ("نقطة البيع", "مسح الباركود أو البحث عن الدواء"),
+            "quick-return" => ("مرتجع سريع", "إرجاع أصناف مدفوعة بالكامل مع خصم دين اختياري"),
+            "customer-debt-collection" => ("تحصيل ديون العملاء", "تحصيل الدين المستحق دون اختيار فاتورة"),
             "inventory" => ("المخزون", "الأدوية والتشغيلات والصلاحية"),
             "inventory-count" => ("الجرد", "مطابقة الكمية الدفترية مع الفعلي وتسوية الفروقات"),
             "purchases" => ("المشتريات", "فواتير الشراء وتوريد المخزون"),
+            "purchase-return" => ("مرتجع للموردين", "اختيار فاتورة مشتريات ثم تسجيل المرتجع من تفاصيلها"),
             "customers" => ("العملاء", "حسابات العملاء والديون والدفعات"),
+            "cashbox" => ("الصندوق", "رصيد الصندوق والسندات والمطابقة اليومية"),
             "suppliers" => ("الموردون", "حسابات الموردين والمستحقات والدفعات"),
             "reports" => ("التقارير", "المبيعات والمشتريات والأرباح"),
+            "accounting" => ("المحاسبة", "القوائم المالية وميزان المراجعة وسلامة القيود"),
             "users" => ("المستخدمون", "الحسابات والصلاحيات وسجل النشاط"),
             "settings" => ("الإعدادات", "الصيدلية والمزامنة والنسخ الاحتياطي"),
             _ => ("لوحة التحكم", "ملخص تشغيل الصيدلية")
@@ -545,12 +721,17 @@ public sealed class MainForm : KryptonForm
             {
                 "dashboard" => new DashboardControl(_services),
                 "pos" => new PosControl(_services),
+                "quick-return" => new QuickSaleReturnControl(_services),
+                "customer-debt-collection" => new CustomerDebtCollectionControl(_services),
                 "inventory" => new InventoryControl(_services),
                 "inventory-count" => new InventoryCountControl(_services),
                 "purchases" => new PurchasesControl(_services),
+                "purchase-return" => new SupplierReturnControl(_services),
                 "suppliers" => new SuppliersControl(_services),
                 "customers" => new CustomersControl(_services),
+                "cashbox" => new CashboxControl(_services),
                 "reports" => new ReportsControl(_services),
+                "accounting" => new AccountingControl(_services),
                 "users" => new UsersControl(_services),
                 "settings" => new SettingsControl(_services, RefreshBrandHeader),
                 _ => new DashboardControl(_services)

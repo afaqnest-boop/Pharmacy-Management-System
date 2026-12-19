@@ -37,6 +37,7 @@ public sealed class BatchIdentityAndCostTests
         var sale = fx.Sales.CompleteSale(new SaleCheckoutRequest
         {
             CashierUserId = admin.Id,
+            PaidAmountMinor = Money.FromDecimal(240m),
             Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 2, UnitPriceMinor = Money.FromDecimal(120m) }]
         });
         Assert.Equal(Money.FromDecimal(70m), sale.Items.Single().UnitCostMinor);
@@ -56,6 +57,7 @@ public sealed class BatchIdentityAndCostTests
         fx.Sales.CompleteSale(new SaleCheckoutRequest
         {
             CashierUserId = admin.Id,
+            PaidAmountMinor = Money.FromDecimal(160m),
             Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 2, UnitPriceMinor = Money.FromDecimal(80m) }]
         });
 

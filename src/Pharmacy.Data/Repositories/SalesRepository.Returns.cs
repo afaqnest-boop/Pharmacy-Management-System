@@ -5,6 +5,7 @@ using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
 using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
+using Pharmacy.Data.Accounting;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Security;
 
@@ -146,6 +147,7 @@ public sealed partial class SalesRepository
                 StockMovements = movements
             });
 
+            AccountingPoster.PostSaleReturn(conn, tx, record, header.CustomerId);
             return record;
         });
     }
@@ -253,11 +255,18 @@ public sealed partial class SalesRepository
         using var prior = conn.CreateCommand();
         prior.Transaction = tx;
         prior.CommandText = """
-            SELECT i.SaleItemId, COALESCE(SUM(i.Quantity), 0), COALESCE(SUM(i.ValueMinor), 0)
-            FROM SaleReturnItems i
-            INNER JOIN SaleReturns r ON r.Id = i.SaleReturnId
-            WHERE r.SaleId = @SaleId
-            GROUP BY i.SaleItemId;
+            SELECT SaleItemId, COALESCE(SUM(Quantity), 0), COALESCE(SUM(ValueMinor), 0)
+            FROM (
+                SELECT i.SaleItemId, i.Quantity, i.ValueMinor
+                FROM SaleReturnItems i
+                INNER JOIN SaleReturns r ON r.Id = i.SaleReturnId
+                WHERE r.SaleId = @SaleId
+                UNION ALL
+                SELECT a.SaleItemId, a.Quantity, a.ValueMinor
+                FROM QuickSaleReturnAllocations a
+                WHERE a.SaleId = @SaleId
+            )
+            GROUP BY SaleItemId;
             """;
         prior.Parameters.AddWithValue("@SaleId", saleId);
         using var priorReader = prior.ExecuteReader();
@@ -277,9 +286,8 @@ public sealed partial class SalesRepository
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = """
-            SELECT COALESCE(SUM(DebtCancelledMinor), 0), COALESCE(SUM(RefundMinor), 0)
-            FROM SaleReturns WHERE SaleId = @SaleId;
+        cmd.CommandText = $"""
+            SELECT {SaleDebtCancelledSql("@SaleId")}, {SaleRefundedSql("@SaleId")};
             """;
         cmd.Parameters.AddWithValue("@SaleId", saleId);
         using var reader = cmd.ExecuteReader();
@@ -443,11 +451,19 @@ public sealed partial class SalesRepository
             return;
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT r.SaleId, COALESCE(SUM(r.DebtCancelledMinor), 0)
-            FROM SaleReturns r
-            INNER JOIN Sales s ON s.Id = r.SaleId
-            WHERE s.CustomerId = @CustomerId
-            GROUP BY r.SaleId;
+            SELECT SaleId, COALESCE(SUM(Debt), 0)
+            FROM (
+                SELECT r.SaleId, r.DebtCancelledMinor AS Debt
+                FROM SaleReturns r
+                INNER JOIN Sales s ON s.Id = r.SaleId
+                WHERE s.CustomerId = @CustomerId
+                UNION ALL
+                SELECT q.SaleId, q.DebtCancelledMinor AS Debt
+                FROM QuickSaleReturnSales q
+                INNER JOIN Sales s ON s.Id = q.SaleId
+                WHERE s.CustomerId = @CustomerId
+            )
+            GROUP BY SaleId;
             """;
         cmd.Parameters.AddWithValue("@CustomerId", customerId);
         var cancelled = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -607,7 +623,12 @@ public sealed partial class SalesRepository
 
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT 1 FROM SaleReturns WHERE SaleId = @Id LIMIT 1;";
+        cmd.CommandText = """
+            SELECT 1 FROM SaleReturns WHERE SaleId = @Id
+            UNION ALL
+            SELECT 1 FROM QuickSaleReturnAllocations WHERE SaleId = @Id
+            LIMIT 1;
+            """;
         cmd.Parameters.AddWithValue("@Id", saleId.Trim());
         return cmd.ExecuteScalar() is not null;
     }

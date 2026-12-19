@@ -454,11 +454,28 @@ public sealed class DemoSeedService
 
         report.OutboxInserted += EnsureOutboxSamples(factory, 24);
         report.ActivityInserted += EnsureActivitySamples(factory, admin.Id, cashier.Id, 35);
+        TryOpenDemoCashbox(factory, admin.Id);
 
         UpsertSetting(factory, SeedMarkerKey, SeedMarkerValue);
         UpsertSetting(factory, "FirstRunCompleted", "true");
         FillTotals(factory, report);
         return report;
+    }
+
+    private static void TryOpenDemoCashbox(SqliteConnectionFactory factory, string adminUserId)
+    {
+        var cashbox = new CashboxRepository(factory, new SqliteUnitOfWork(factory));
+        if (cashbox.GetSnapshot().IsOpened)
+            return;
+
+        var ledgerCash = cashbox.GetSnapshot().CurrentBalanceMinor;
+        var counted = Math.Max(ledgerCash, 0) + 50_000;
+        cashbox.ConfirmOpening(new Pharmacy.Core.Accounting.OpeningConfirmRequest
+        {
+            CountedCashMinor = counted,
+            ActingUserId = adminUserId,
+            ClientRequestId = "DEMO-CASHBOX-OPEN"
+        });
     }
 
     private static int EnsureCashier(UserRepository users, string username, string fullName, string password, string actingUserId)

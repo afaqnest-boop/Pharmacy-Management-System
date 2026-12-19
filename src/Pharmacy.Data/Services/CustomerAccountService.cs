@@ -34,7 +34,7 @@ public sealed class CustomerAccountService
     {
         SalePaymentRules.ValidateAllocations(
             request.AmountMinor,
-            request.Allocations.Select(a => (a.SaleId, a.AmountMinor)).ToList());
+            request.Allocations.Select(a => ((string?)a.SaleId, a.OpeningDebtId, a.AmountMinor)).ToList());
         return _sales.RecordCustomerPayment(request);
     }
 
@@ -59,6 +59,39 @@ public sealed class CustomerAccountService
             Allocations =
             [
                 new CustomerPaymentAllocationRequest { SaleId = saleId, AmountMinor = amountMinor }
+            ]
+        });
+    }
+
+    public SalePayment CollectOutstandingDebt(
+        string customerId,
+        long amountMinor,
+        string paymentMethod,
+        string recordedByUserId,
+        string? notes = null,
+        string? clientRequestId = null) =>
+        _sales.CollectOutstandingDebt(customerId, amountMinor, paymentMethod, recordedByUserId, notes, clientRequestId);
+
+    public SalePayment CollectPaymentForOpeningDebt(
+        string customerId,
+        string openingDebtId,
+        long amountMinor,
+        string paymentMethod,
+        string recordedByUserId,
+        string? notes = null,
+        string? clientRequestId = null)
+    {
+        return CollectPayment(new CustomerPaymentRequest
+        {
+            CustomerId = customerId,
+            AmountMinor = amountMinor,
+            PaymentMethod = paymentMethod,
+            RecordedByUserId = recordedByUserId,
+            Notes = notes,
+            ClientRequestId = clientRequestId,
+            Allocations =
+            [
+                new CustomerPaymentAllocationRequest { OpeningDebtId = openingDebtId, AmountMinor = amountMinor }
             ]
         });
     }

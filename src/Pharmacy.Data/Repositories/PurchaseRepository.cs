@@ -5,12 +5,13 @@ using Pharmacy.Core.Inventory;
 using Pharmacy.Core.Purchases;
 using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
+using Pharmacy.Data.Accounting;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Security;
 
 namespace Pharmacy.Data.Repositories;
 
-public sealed class PurchaseRepository
+public sealed partial class PurchaseRepository
 {
     private readonly SqliteConnectionFactory _factory;
     private readonly SqliteUnitOfWork _uow;
@@ -48,6 +49,7 @@ public sealed class PurchaseRepository
 
         var subtotal = normalized.Sum(n => n.BaseCost * (long)n.BaseQty);
         var totals = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, request.PaidAmountMinor);
+        PurchaseReceivingRules.ValidateSupplierForBalance(request.SupplierId, totals.RemainingMinor);
 
         return _uow.ExecuteImmediate((conn, tx) =>
         {
@@ -241,7 +243,7 @@ public sealed class PurchaseRepository
             }
 
             PurchasePayment? initialPayment = null;
-            if (purchase.SupplierId is not null && totals.PaidAmountMinor > 0)
+            if (totals.PaidAmountMinor > 0)
             {
                 var method = string.IsNullOrWhiteSpace(request.PaymentMethod)
                     ? PaymentMethods.Cash
@@ -275,6 +277,9 @@ public sealed class PurchaseRepository
 
             UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.PurchaseReceived,
                 purchase.InvoiceNumber);
+            AccountingPoster.PostPurchase(conn, tx, purchase, subtotal);
+            if (initialPayment is not null)
+                AccountingPoster.PostPurchasePayment(conn, tx, initialPayment);
             return purchase;
         });
     }
@@ -320,6 +325,9 @@ public sealed class PurchaseRepository
                 CreatedAtUtc = r.GetString(15)
             });
         }
+
+        r.Close();
+        AttachCancelledDebt(conn, list);
         return list;
     }
 
@@ -330,6 +338,7 @@ public sealed class PurchaseRepository
         var purchase = TryLoadPurchaseHeader(conn, tx, purchaseId);
         if (purchase is null) return null;
         purchase.Items = LoadItems(conn, tx, purchase.Id);
+        purchase.ReturnDebtCancelledMinor = LoadPriorReturnMoney(conn, tx, purchase.Id).Debt;
         tx.Commit();
         return purchase;
     }
@@ -375,6 +384,9 @@ public sealed class PurchaseRepository
                 CreatedAtUtc = r.GetString(15)
             });
         }
+
+        r.Close();
+        AttachCancelledDebt(conn, list);
         return list;
     }
 
@@ -455,7 +467,7 @@ public sealed class PurchaseRepository
         {
             Supplier = supplier,
             Purchases = purchases,
-            OutstandingPurchases = purchases.Where(p => p.RemainingMinor > 0).ToList(),
+            OutstandingPurchases = purchases.Where(p => p.CollectibleRemainingMinor > 0).ToList(),
             Payments = GetPaymentsForSupplier(supplierId)
         };
     }
@@ -471,7 +483,7 @@ public sealed class PurchaseRepository
             request.AmountMinor,
             request.Allocations.Select(a => (a.PurchaseId, a.AmountMinor)).ToList());
 
-        return _uow.Execute((conn, tx) =>
+        return _uow.ExecuteImmediate((conn, tx) =>
         {
             UserAccess.Require(conn, tx, request.RecordedByUserId, PharmacyOperation.SupplierWrite);
             var clientRequestId = string.IsNullOrWhiteSpace(request.ClientRequestId)
@@ -503,14 +515,23 @@ public sealed class PurchaseRepository
                     FROM Purchases WHERE Id = @Id;
                     """;
                 purchaseCmd.Parameters.AddWithValue("@Id", alloc.PurchaseId);
-                using var r = purchaseCmd.ExecuteReader();
-                if (!r.Read())
-                    throw new InvalidOperationException("فاتورة المشتريات غير موجودة.");
-                var purchaseSupplierId = r.IsDBNull(2) ? null : r.GetString(2);
+                long net;
+                long paid;
+                string? purchaseSupplierId;
+                using (var r = purchaseCmd.ExecuteReader())
+                {
+                    if (!r.Read())
+                        throw new InvalidOperationException("فاتورة المشتريات غير موجودة.");
+                    net = r.GetInt64(0);
+                    paid = r.GetInt64(1);
+                    purchaseSupplierId = r.IsDBNull(2) ? null : r.GetString(2);
+                }
+
                 if (!string.Equals(purchaseSupplierId, request.SupplierId, StringComparison.Ordinal))
                     throw new InvalidOperationException("الفاتورة لا تخص هذا المورد.");
-                var remaining = r.GetInt64(0) - r.GetInt64(1);
-                PurchasePaymentRules.ValidateSubsequentPayment(alloc.AmountMinor, remaining);
+                var cancelled = LoadPriorReturnMoney(conn, tx, alloc.PurchaseId).Debt;
+                var collectible = Math.Max(0, net - paid - cancelled);
+                PurchasePaymentRules.ValidateSubsequentPayment(alloc.AmountMinor, collectible);
             }
 
             var payment = InsertPaymentWithAllocations(
@@ -550,6 +571,7 @@ public sealed class PurchaseRepository
                 SyncOperations.Append, payment);
             UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.SupplierPaymentRecorded,
                 payment.Id);
+            AccountingPoster.PostPurchasePayment(conn, tx, payment);
             return payment;
         });
     }

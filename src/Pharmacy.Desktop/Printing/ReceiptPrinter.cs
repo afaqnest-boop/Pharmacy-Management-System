@@ -38,6 +38,183 @@ public static class ReceiptPrinter
         preview.ShowDialog(owner);
     }
 
+    public static void PrintOrPreviewReturn(
+        ReturnReceiptDocument document,
+        PharmacySettings settings,
+        bool previewOnly = false,
+        IWin32Window? owner = null)
+    {
+        var doc = CreateReturnDocument(document, settings);
+        if (!previewOnly && HasAvailablePrinter(settings.PrinterName))
+        {
+            try
+            {
+                doc.Print();
+                return;
+            }
+            catch
+            {
+                // Fall back to print preview if physical printer fails
+            }
+        }
+
+        using var preview = new PrintPreviewDialog
+        {
+            Document = doc,
+            Width = 760,
+            Height = 720,
+            StartPosition = FormStartPosition.CenterParent,
+            RightToLeft = RightToLeft.Yes,
+            RightToLeftLayout = true,
+            Text = $"معاينة سند المرتجع - {document.ReturnNumber}"
+        };
+        preview.ShowDialog(owner);
+    }
+
+    public static void PrintOrPreviewPurchaseReturn(
+        PurchaseReturnReceiptDocument document,
+        PharmacySettings settings,
+        bool previewOnly = false,
+        IWin32Window? owner = null)
+    {
+        var doc = CreatePurchaseReturnDocument(document, settings);
+        if (!previewOnly && HasAvailablePrinter(settings.PrinterName))
+        {
+            try
+            {
+                doc.Print();
+                return;
+            }
+            catch
+            {
+                // Fall back to print preview if physical printer fails
+            }
+        }
+
+        using var preview = new PrintPreviewDialog
+        {
+            Document = doc,
+            Width = 760,
+            Height = 720,
+            StartPosition = FormStartPosition.CenterParent,
+            RightToLeft = RightToLeft.Yes,
+            RightToLeftLayout = true,
+            Text = $"معاينة سند مرتجع المشتريات - {document.ReturnNumber}"
+        };
+        preview.ShowDialog(owner);
+    }
+
+    public static void PrintOrPreviewCashVoucher(
+        CashVoucherReceiptDocument document,
+        PharmacySettings settings,
+        bool previewOnly = false,
+        IWin32Window? owner = null)
+    {
+        var doc = CreateCashVoucherDocument(document, settings);
+        if (!previewOnly && HasAvailablePrinter(settings.PrinterName))
+        {
+            try
+            {
+                doc.Print();
+                return;
+            }
+            catch
+            {
+                // Fall back to print preview if physical printer fails
+            }
+        }
+
+        using var preview = new PrintPreviewDialog
+        {
+            Document = doc,
+            Width = 760,
+            Height = 720,
+            StartPosition = FormStartPosition.CenterParent,
+            RightToLeft = RightToLeft.Yes,
+            RightToLeftLayout = true,
+            Text = $"معاينة السند - {document.VoucherNumber}"
+        };
+        preview.ShowDialog(owner);
+    }
+
+    private static PrintDocument CreateCashVoucherDocument(CashVoucherReceiptDocument document, PharmacySettings settings)
+    {
+        var thermal = settings.PrinterFormat != PrinterFormats.A5;
+        var size = CashVoucherReceiptLayout.PageSize(thermal);
+        var doc = new PrintDocument { DocumentName = $"سند {document.VoucherNumber}" };
+        if (!string.IsNullOrWhiteSpace(settings.PrinterName))
+            doc.PrinterSettings.PrinterName = settings.PrinterName;
+        doc.DefaultPageSettings.PaperSize = new PaperSize(thermal ? "Thermal80mm" : "A5", size.WidthHundredths, size.HeightHundredths);
+        doc.DefaultPageSettings.Margins = thermal ? new Margins(12, 12, 12, 12) : new Margins(35, 35, 35, 35);
+        var lines = CashVoucherReceiptLayout.Lines(document, thermal, settings.CurrencySymbol);
+        doc.PrintPage += (_, e) =>
+        {
+            if (e.Graphics is null) return;
+            DrawReturnLines(e.Graphics, e.MarginBounds, lines, thermal);
+            e.HasMorePages = false;
+        };
+        return doc;
+    }
+
+    private static PrintDocument CreatePurchaseReturnDocument(PurchaseReturnReceiptDocument document, PharmacySettings settings)
+    {
+        var thermal = settings.PrinterFormat != PrinterFormats.A5;
+        var size = PurchaseReturnReceiptLayout.PageSize(thermal, document.Lines.Count);
+        var doc = new PrintDocument { DocumentName = $"سند مرتجع مشتريات {document.ReturnNumber}" };
+        if (!string.IsNullOrWhiteSpace(settings.PrinterName))
+            doc.PrinterSettings.PrinterName = settings.PrinterName;
+        doc.DefaultPageSettings.PaperSize = new PaperSize(thermal ? "Thermal80mm" : "A5", size.WidthHundredths, size.HeightHundredths);
+        doc.DefaultPageSettings.Margins = thermal ? new Margins(12, 12, 12, 12) : new Margins(35, 35, 35, 35);
+        var lines = PurchaseReturnReceiptLayout.Lines(document, thermal, settings.CurrencySymbol);
+        doc.PrintPage += (_, e) =>
+        {
+            if (e.Graphics is null) return;
+            DrawReturnLines(e.Graphics, e.MarginBounds, lines, thermal);
+            e.HasMorePages = false;
+        };
+        return doc;
+    }
+
+    private static PrintDocument CreateReturnDocument(ReturnReceiptDocument document, PharmacySettings settings)
+    {
+        var thermal = settings.PrinterFormat != PrinterFormats.A5;
+        var size = ReturnReceiptLayout.PageSize(thermal, document.Lines.Count);
+        var doc = new PrintDocument { DocumentName = $"سند مرتجع {document.ReturnNumber}" };
+        if (!string.IsNullOrWhiteSpace(settings.PrinterName))
+            doc.PrinterSettings.PrinterName = settings.PrinterName;
+
+        doc.DefaultPageSettings.PaperSize = new PaperSize(thermal ? "Thermal80mm" : "A5", size.WidthHundredths, size.HeightHundredths);
+        doc.DefaultPageSettings.Margins = thermal ? new Margins(12, 12, 12, 12) : new Margins(35, 35, 35, 35);
+        var lines = ReturnReceiptLayout.Lines(document, thermal, settings.CurrencySymbol);
+        doc.PrintPage += (_, e) =>
+        {
+            if (e.Graphics is null) return;
+            DrawReturnLines(e.Graphics, e.MarginBounds, lines, thermal);
+            e.HasMorePages = false;
+        };
+        return doc;
+    }
+
+    private static void DrawReturnLines(Graphics g, Rectangle bounds, IReadOnlyList<string> lines, bool thermal)
+    {
+        using var title = new Font(AppTheme.FontFamilyName, thermal ? 12f : 16f, FontStyle.Bold);
+        using var body = new Font(AppTheme.FontFamilyName, thermal ? 8.5f : 10f, FontStyle.Regular);
+        using var format = new StringFormat
+        {
+            Alignment = StringAlignment.Near,
+            FormatFlags = StringFormatFlags.DirectionRightToLeft
+        };
+        float y = bounds.Top;
+        foreach (var line in lines)
+        {
+            var titleLine = line is "سند مرتجع" or "سند مرتجع سريع" or "سند مرتجع مشتريات" or "سند قبض" or "سند صرف" or "سند تحويل" or "سند عكسي";
+            var font = titleLine ? title : body;
+            var height = titleLine ? (thermal ? 22f : 28f) : (thermal ? 16f : 20f);
+            g.DrawString(line, font, Brushes.Black, new RectangleF(bounds.Left, y, bounds.Width, height + 4), format);
+            y += height;
+        }
+    }
+
     private static bool HasAvailablePrinter(string configuredPrinter)
     {
         if (PrinterSettings.InstalledPrinters.Count == 0)

@@ -2,6 +2,7 @@ using System.Globalization;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Reports;
+using Pharmacy.Core.Sales;
 using Pharmacy.Data.Database;
 
 namespace Pharmacy.Data.Repositories;
@@ -71,6 +72,14 @@ public sealed class ReportRepository
                 summary.TodaySalesCount = r.GetInt32(0);
                 summary.TodaySalesMinor = r.GetInt64(1);
                 var cogs = r.GetInt64(2);
+                var returns = LoadReturnAdjustments(fromIso, toIso);
+                summary.TodayReturnCount = returns.Count;
+                summary.TodayMerchandiseCreditMinor = returns.Merchandise;
+                summary.TodayRefundMinor = returns.Refund;
+                summary.TodayDebtCancelledMinor = returns.Debt;
+                summary.TodayUnsellableLossMinor = returns.UnsellableLoss;
+                summary.TodaySalesMinor -= returns.Merchandise;
+                cogs -= returns.CogsReversed;
                 summary.TodayProfitMinor = summary.TodaySalesMinor - cogs;
             }
         }
@@ -91,6 +100,8 @@ public sealed class ReportRepository
                 summary.TodayPurchasesMinor = r.GetInt64(1);
             }
         }
+
+        summary.TodayPurchasesMinor -= LoadPurchaseReturnAdjustments(fromIso, toIso).Merchandise;
 
         using (var medCmd = conn.CreateCommand())
         {
@@ -278,6 +289,39 @@ public sealed class ReportRepository
             report.TotalRemainingMinor += row.RemainingMinor;
         }
 
+        var returns = LoadReturnAdjustments(fromIso, toIso, cashierUserId);
+        foreach (var user in returns.Users.Values)
+        {
+            var row = report.Rows.FirstOrDefault(r => r.CashierUserId == user.UserId);
+            if (row is null)
+            {
+                row = new EmployeeSalesReportRow
+                {
+                    CashierUserId = user.UserId,
+                    CashierName = user.Name
+                };
+                report.Rows.Add(row);
+            }
+
+            row.ReturnCount += user.Count;
+            row.MerchandiseCreditMinor += user.Merchandise;
+            row.RefundMinor += user.Refund;
+            row.DebtCancelledMinor += user.Debt;
+            row.UnsellableLossMinor += user.UnsellableLoss;
+            row.NetSalesMinor -= user.Merchandise;
+            row.EstimatedCostMinor -= user.CogsReversed;
+        }
+
+        report.InvoiceCount = report.Rows.Sum(r => r.InvoiceCount);
+        report.TotalNetSalesMinor = report.Rows.Sum(r => r.NetSalesMinor);
+        report.TotalDiscountsMinor = report.Rows.Sum(r => r.DiscountsMinor);
+        report.TotalCollectedMinor = report.Rows.Sum(r => r.CollectedMinor);
+        report.TotalRemainingMinor = report.Rows.Sum(r => r.RemainingMinor);
+        report.ReturnCount = report.Rows.Sum(r => r.ReturnCount);
+        report.TotalMerchandiseCreditMinor = report.Rows.Sum(r => r.MerchandiseCreditMinor);
+        report.TotalRefundMinor = report.Rows.Sum(r => r.RefundMinor);
+        report.TotalDebtCancelledMinor = report.Rows.Sum(r => r.DebtCancelledMinor);
+        report.TotalUnsellableLossMinor = report.Rows.Sum(r => r.UnsellableLossMinor);
         report.EmployeeCount = report.Rows.Count;
         return report;
     }
@@ -332,6 +376,12 @@ public sealed class ReportRepository
             report.TotalDiscountsMinor += row.DiscountMinor;
         }
 
+        var credits = LoadPurchaseReturnAdjustments(fromIso, toIso);
+        report.ReturnCount = credits.Count;
+        report.MerchandiseCreditMinor = credits.Merchandise;
+        report.DebtCancelledMinor = credits.Debt;
+        report.RefundMinor = credits.Refund;
+        report.TotalPurchasesMinor -= credits.Merchandise;
         return report;
     }
 
@@ -350,6 +400,8 @@ public sealed class ReportRepository
             TotalPurchasesMinor = purchases.TotalPurchasesMinor,
             TotalPurchaseDiscountsMinor = purchases.TotalDiscountsMinor,
             PurchaseInvoiceCount = purchases.InvoiceCount,
+            PurchaseReturnCount = purchases.ReturnCount,
+            PurchaseReturnCreditMinor = purchases.MerchandiseCreditMinor,
             CostOfGoodsSoldMinor = sales.TotalCostMinor
         };
 
@@ -381,41 +433,119 @@ public sealed class ReportRepository
             pt.PurchasesCount++;
         }
 
-        summary.DailyBreakdown = dailyMap.Values.OrderByDescending(d => d.DateKey).ToList();
-
-        using var conn = _factory.OpenConnection();
-        using var topCmd = conn.CreateCommand();
-        topCmd.CommandText = """
-            SELECT
-                si.MedicineId,
-                m.ArabicName,
-                SUM(si.Quantity) AS QtySold,
-                SUM(si.LineTotalMinor) AS Revenue,
-                SUM(si.LineTotalMinor - (si.Quantity * si.UnitCostMinor)) AS Profit
-            FROM SaleItems si
-            INNER JOIN Sales s ON s.Id = si.SaleId
-            INNER JOIN Medicines m ON m.Id = si.MedicineId
-            WHERE s.Status = 'Completed' AND s.SaleDateUtc >= @From AND s.SaleDateUtc < @To
-            GROUP BY si.MedicineId, m.ArabicName
-            ORDER BY QtySold DESC, Revenue DESC
-            LIMIT 15;
-            """;
-        topCmd.Parameters.AddWithValue("@From", fromIso);
-        topCmd.Parameters.AddWithValue("@To", toIso);
-        using var tr = topCmd.ExecuteReader();
-        while (tr.Read())
+        var purchaseReturns = LoadPurchaseReturnAdjustments(fromIso, toIso);
+        foreach (var day in purchaseReturns.Days.Values)
         {
-            summary.TopMedicines.Add(new TopSellingMedicineRow
+            if (!dailyMap.TryGetValue(day.DateKey, out var pt))
             {
-                MedicineId = tr.GetString(0),
-                ArabicName = tr.GetString(1),
-                TotalQuantitySold = tr.GetInt32(2),
-                TotalRevenueMinor = tr.GetInt64(3),
-                TotalProfitMinor = tr.GetInt64(4)
-            });
+                pt = new DailyFinancialPoint { DateKey = day.DateKey };
+                dailyMap[day.DateKey] = pt;
+            }
+
+            pt.PurchaseReturnCount += day.Count;
+            pt.PurchaseReturnCreditMinor += day.Merchandise;
+            pt.PurchasesMinor -= day.Merchandise;
         }
 
+        var returns = LoadReturnAdjustments(fromIso, toIso);
+        summary.ReturnCount = returns.Count;
+        summary.MerchandiseCreditMinor = returns.Merchandise;
+        summary.DebtCancelledMinor = returns.Debt;
+        summary.RefundMinor = returns.Refund;
+        summary.CogsReversedMinor = returns.CogsReversed;
+        summary.UnsellableLossMinor = returns.UnsellableLoss;
+        summary.TotalSalesMinor -= returns.Merchandise;
+        summary.CostOfGoodsSoldMinor -= returns.CogsReversed;
+        summary.RefundsByMethod = returns.RefundByMethod
+            .Select(pair => new ReportRefundTotal { Method = pair.Key, AmountMinor = pair.Value })
+            .OrderBy(row => row.Method, StringComparer.Ordinal)
+            .ToList();
+
+        foreach (var day in returns.Days.Values)
+        {
+            if (!dailyMap.TryGetValue(day.DateKey, out var pt))
+            {
+                pt = new DailyFinancialPoint { DateKey = day.DateKey };
+                dailyMap[day.DateKey] = pt;
+            }
+
+            pt.ReturnCount += day.Count;
+            pt.MerchandiseCreditMinor += day.Merchandise;
+            pt.DebtCancelledMinor += day.Debt;
+            pt.RefundMinor += day.Refund;
+            pt.UnsellableLossMinor += day.UnsellableLoss;
+            pt.SalesMinor -= day.Merchandise;
+            pt.ProfitMinor += day.CogsReversed - day.Merchandise;
+        }
+
+        summary.DailyBreakdown = dailyMap.Values.OrderByDescending(d => d.DateKey).ToList();
+        summary.TopMedicines = LoadTopMedicines(fromIso, toIso, returns);
+
         return summary;
+    }
+
+    private List<TopSellingMedicineRow> LoadTopMedicines(string fromIso, string toIso, ReturnAdjustment returns)
+    {
+        var byId = new Dictionary<string, MedicineAccumulator>(StringComparer.Ordinal);
+        using (var conn = _factory.OpenConnection())
+        using (var topCmd = conn.CreateCommand())
+        {
+            topCmd.CommandText = """
+                SELECT
+                    si.MedicineId,
+                    m.ArabicName,
+                    SUM(si.Quantity) AS QtySold,
+                    SUM(si.LineTotalMinor) AS Revenue,
+                    SUM(si.Quantity * si.UnitCostMinor) AS Cost
+                FROM SaleItems si
+                INNER JOIN Sales s ON s.Id = si.SaleId
+                INNER JOIN Medicines m ON m.Id = si.MedicineId
+                WHERE s.Status = 'Completed' AND s.SaleDateUtc >= @From AND s.SaleDateUtc < @To
+                GROUP BY si.MedicineId, m.ArabicName;
+                """;
+            topCmd.Parameters.AddWithValue("@From", fromIso);
+            topCmd.Parameters.AddWithValue("@To", toIso);
+            using var tr = topCmd.ExecuteReader();
+            while (tr.Read())
+            {
+                byId[tr.GetString(0)] = new MedicineAccumulator
+                {
+                    MedicineId = tr.GetString(0),
+                    Name = tr.GetString(1),
+                    Quantity = tr.GetInt32(2),
+                    Revenue = tr.GetInt64(3),
+                    Cost = tr.GetInt64(4)
+                };
+            }
+        }
+
+        foreach (var med in returns.Medicines.Values)
+        {
+            if (!byId.TryGetValue(med.MedicineId, out var row))
+            {
+                row = new MedicineAccumulator { MedicineId = med.MedicineId, Name = med.Name };
+                byId[med.MedicineId] = row;
+            }
+
+            row.Quantity -= med.Quantity;
+            row.Revenue -= med.Value;
+            row.Cost -= med.CogsReversed;
+        }
+
+        return byId.Values
+            .Select(row => new TopSellingMedicineRow
+            {
+                MedicineId = row.MedicineId,
+                ArabicName = row.Name,
+                TotalQuantitySold = row.Quantity,
+                TotalRevenueMinor = row.Revenue,
+                TotalProfitMinor = row.Revenue - row.Cost
+            })
+            .Where(row => row.TotalQuantitySold != 0 || row.TotalRevenueMinor != 0 || row.TotalProfitMinor != 0)
+            .OrderByDescending(row => row.TotalQuantitySold)
+            .ThenByDescending(row => row.TotalRevenueMinor)
+            .Take(15)
+            .ToList();
     }
 
     public List<StockAlertItem> GetLowStockAlerts()
@@ -489,5 +619,265 @@ public sealed class ReportRepository
             });
         }
         return list;
+    }
+
+    private ReturnAdjustment LoadReturnAdjustments(string fromIso, string toIso, string? recordedByUserId = null)
+    {
+        var result = new ReturnAdjustment();
+        var userFilter = string.IsNullOrWhiteSpace(recordedByUserId)
+            ? ""
+            : "AND r.RecordedByUserId = @UserId";
+
+        using var conn = _factory.OpenConnection();
+        using (var headers = conn.CreateCommand())
+        {
+            headers.CommandText = $"""
+                SELECT ReturnDateUtc, RecordedByUserId, RecordedByName, MerchandiseValueMinor, DebtCancelledMinor, RefundMinor, RefundMethod
+                FROM (
+                    SELECT r.ReturnDateUtc, r.RecordedByUserId, COALESCE(u.FullName, 'موظف غير معروف') AS RecordedByName,
+                           r.MerchandiseValueMinor, r.DebtCancelledMinor, r.RefundMinor, r.RefundMethod
+                    FROM SaleReturns r
+                    LEFT JOIN Users u ON u.Id = r.RecordedByUserId
+                    WHERE r.ReturnDateUtc >= @From AND r.ReturnDateUtc < @To
+                    {userFilter}
+                    UNION ALL
+                    SELECT r.ReturnDateUtc, r.RecordedByUserId, COALESCE(u.FullName, 'موظف غير معروف'),
+                           r.MerchandiseValueMinor, r.DebtCancelledMinor, r.RefundMinor, r.RefundMethod
+                    FROM QuickSaleReturns r
+                    LEFT JOIN Users u ON u.Id = r.RecordedByUserId
+                    WHERE r.ReturnDateUtc >= @From AND r.ReturnDateUtc < @To
+                    {userFilter}
+                );
+                """;
+            headers.Parameters.AddWithValue("@From", fromIso);
+            headers.Parameters.AddWithValue("@To", toIso);
+            if (!string.IsNullOrWhiteSpace(recordedByUserId))
+                headers.Parameters.AddWithValue("@UserId", recordedByUserId);
+
+            using var reader = headers.ExecuteReader();
+            while (reader.Read())
+            {
+                var dateKey = LocalDateKey(reader.GetString(0));
+                var userId = reader.GetString(1);
+                var merchandise = reader.GetInt64(3);
+                var debt = reader.GetInt64(4);
+                var refund = reader.GetInt64(5);
+                var method = reader.IsDBNull(6) ? null : reader.GetString(6);
+
+                result.Count++;
+                result.Merchandise += merchandise;
+                result.Debt += debt;
+                result.Refund += refund;
+
+                var day = result.Day(dateKey);
+                day.Count++;
+                day.Merchandise += merchandise;
+                day.Debt += debt;
+                day.Refund += refund;
+
+                var user = result.User(userId, reader.GetString(2));
+                user.Count++;
+                user.Merchandise += merchandise;
+                user.Debt += debt;
+                user.Refund += refund;
+
+                if (refund > 0 && !string.IsNullOrWhiteSpace(method))
+                {
+                    result.RefundByMethod.TryGetValue(method, out var current);
+                    result.RefundByMethod[method] = current + refund;
+                }
+            }
+        }
+
+        using var items = conn.CreateCommand();
+        items.CommandText = $"""
+            SELECT ReturnDateUtc, RecordedByUserId, RecordedByName, MedicineId, MedicineArabicName, Disposition, Quantity, ValueMinor, UnitCostMinor
+            FROM (
+                SELECT r.ReturnDateUtc, r.RecordedByUserId, COALESCE(u.FullName, 'موظف غير معروف') AS RecordedByName,
+                       i.MedicineId, i.MedicineArabicName, i.Disposition, i.Quantity, i.ValueMinor, i.UnitCostMinor
+                FROM SaleReturnItems i
+                INNER JOIN SaleReturns r ON r.Id = i.SaleReturnId
+                LEFT JOIN Users u ON u.Id = r.RecordedByUserId
+                WHERE r.ReturnDateUtc >= @From AND r.ReturnDateUtc < @To
+                {userFilter}
+                UNION ALL
+                SELECT r.ReturnDateUtc, r.RecordedByUserId, COALESCE(u.FullName, 'موظف غير معروف'),
+                       i.MedicineId, i.MedicineArabicName, i.Disposition, i.Quantity, i.ValueMinor, i.UnitCostMinor
+                FROM QuickSaleReturnItems i
+                INNER JOIN QuickSaleReturns r ON r.Id = i.QuickSaleReturnId
+                LEFT JOIN Users u ON u.Id = r.RecordedByUserId
+                WHERE r.ReturnDateUtc >= @From AND r.ReturnDateUtc < @To
+                {userFilter}
+            );
+            """;
+        items.Parameters.AddWithValue("@From", fromIso);
+        items.Parameters.AddWithValue("@To", toIso);
+        if (!string.IsNullOrWhiteSpace(recordedByUserId))
+            items.Parameters.AddWithValue("@UserId", recordedByUserId);
+
+        using var itemReader = items.ExecuteReader();
+        while (itemReader.Read())
+        {
+            var quantity = itemReader.GetInt32(6);
+            var value = itemReader.GetInt64(7);
+            var cost = itemReader.GetInt64(8) * quantity;
+            var resellable = itemReader.GetString(5) == SaleReturnDispositions.Resellable;
+            var reversed = resellable ? cost : 0;
+            var loss = resellable ? 0 : cost;
+
+            result.CogsReversed += reversed;
+            result.UnsellableLoss += loss;
+            result.Day(LocalDateKey(itemReader.GetString(0))).CogsReversed += reversed;
+            result.Day(LocalDateKey(itemReader.GetString(0))).UnsellableLoss += loss;
+
+            var user = result.User(itemReader.GetString(1), itemReader.GetString(2));
+            user.CogsReversed += reversed;
+            user.UnsellableLoss += loss;
+
+            var medicine = result.Medicine(itemReader.GetString(3), itemReader.GetString(4));
+            medicine.Quantity += quantity;
+            medicine.Value += value;
+            medicine.CogsReversed += reversed;
+        }
+
+        return result;
+    }
+
+    private sealed class PurchaseReturnAdjustments
+    {
+        public int Count { get; set; }
+        public long Merchandise { get; set; }
+        public long Debt { get; set; }
+        public long Refund { get; set; }
+        public Dictionary<string, PurchaseReturnDay> Days { get; } = new(StringComparer.Ordinal);
+    }
+
+    private sealed class PurchaseReturnDay
+    {
+        public string DateKey { get; init; } = string.Empty;
+        public int Count { get; set; }
+        public long Merchandise { get; set; }
+    }
+
+    private PurchaseReturnAdjustments LoadPurchaseReturnAdjustments(string fromIso, string toIso)
+    {
+        var result = new PurchaseReturnAdjustments();
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT ReturnDateUtc, MerchandiseValueMinor, DebtCancelledMinor, RefundMinor
+            FROM PurchaseReturns
+            WHERE ReturnDateUtc >= @From AND ReturnDateUtc < @To;
+            """;
+        cmd.Parameters.AddWithValue("@From", fromIso);
+        cmd.Parameters.AddWithValue("@To", toIso);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var merchandise = reader.GetInt64(1);
+            result.Count++;
+            result.Merchandise += merchandise;
+            result.Debt += reader.GetInt64(2);
+            result.Refund += reader.GetInt64(3);
+            var key = LocalDateKey(reader.GetString(0));
+            if (!result.Days.TryGetValue(key, out var day))
+            {
+                day = new PurchaseReturnDay { DateKey = key };
+                result.Days[key] = day;
+            }
+
+            day.Count++;
+            day.Merchandise += merchandise;
+        }
+
+        return result;
+    }
+
+    private static string LocalDateKey(string utcIso) =>
+        UtcClock.ParseUtc(utcIso).ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private sealed class ReturnAdjustment
+    {
+        public int Count;
+        public long Merchandise;
+        public long Debt;
+        public long Refund;
+        public long CogsReversed;
+        public long UnsellableLoss;
+        public Dictionary<string, long> RefundByMethod { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, DayReturn> Days { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, UserReturn> Users { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, MedicineReturn> Medicines { get; } = new(StringComparer.Ordinal);
+
+        public DayReturn Day(string key)
+        {
+            if (!Days.TryGetValue(key, out var day))
+            {
+                day = new DayReturn { DateKey = key };
+                Days[key] = day;
+            }
+            return day;
+        }
+
+        public UserReturn User(string userId, string name)
+        {
+            if (!Users.TryGetValue(userId, out var user))
+            {
+                user = new UserReturn { UserId = userId, Name = name };
+                Users[userId] = user;
+            }
+            return user;
+        }
+
+        public MedicineReturn Medicine(string medicineId, string name)
+        {
+            if (!Medicines.TryGetValue(medicineId, out var medicine))
+            {
+                medicine = new MedicineReturn { MedicineId = medicineId, Name = name };
+                Medicines[medicineId] = medicine;
+            }
+            return medicine;
+        }
+    }
+
+    private sealed class DayReturn
+    {
+        public string DateKey = "";
+        public int Count;
+        public long Merchandise;
+        public long Debt;
+        public long Refund;
+        public long CogsReversed;
+        public long UnsellableLoss;
+    }
+
+    private sealed class UserReturn
+    {
+        public string UserId = "";
+        public string Name = "";
+        public int Count;
+        public long Merchandise;
+        public long Debt;
+        public long Refund;
+        public long CogsReversed;
+        public long UnsellableLoss;
+    }
+
+    private sealed class MedicineReturn
+    {
+        public string MedicineId = "";
+        public string Name = "";
+        public int Quantity;
+        public long Value;
+        public long CogsReversed;
+    }
+
+    private sealed class MedicineAccumulator
+    {
+        public string MedicineId = "";
+        public string Name = "";
+        public int Quantity;
+        public long Revenue;
+        public long Cost;
     }
 }

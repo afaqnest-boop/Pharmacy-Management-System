@@ -35,6 +35,8 @@ public sealed class InvoiceDetailForm : KryptonForm
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string HeaderText => _lblHeader.Text;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool HeaderTextIsFullyVisible => WrappedTextFits(_lblHeader);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string? FirstItemName =>
         _grid.Rows.Count == 0 ? null : Convert.ToString(_grid.Rows[0].Cells["Name"].Value);
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -158,11 +160,13 @@ public sealed class InvoiceDetailForm : KryptonForm
         host.Controls.Add(_footer);
         host.Controls.Add(_lblNotice);
         host.Controls.Add(_lblHeader);
+        host.Resize += (_, _) => FitWrappedLabels();
 
         Shown += (_, _) =>
         {
             AppTheme.ApplyFormHeader(this, lightChrome: true);
             LayoutFooter();
+            FitWrappedLabels();
         };
         Load += (_, _) => Reload();
         Reload();
@@ -178,6 +182,7 @@ public sealed class InvoiceDetailForm : KryptonForm
             _lblHeader.Text = "\u200F" + SaleVoidRules.NotFoundMessage;
             _lblNotice.Visible = false;
             _lblNotice.Height = 0;
+            FitWrappedLabels();
             _btnPrint.Enabled = false;
             _btnVoid.Visible = false;
             _btnReturn.Visible = false;
@@ -196,9 +201,11 @@ public sealed class InvoiceDetailForm : KryptonForm
             voidBlock;
 
         var collected = _sale.PaidAmountMinor > 0 && _sale.Status == SaleStatuses.Completed;
-        _lblNotice.Visible = collected;
-        _lblNotice.Height = collected ? 52 : 0;
         _lblNotice.Text = collected ? "\u200F" + SaleVoidRules.CollectedMoneyMessage : "";
+        _lblNotice.Visible = collected;
+        if (!collected)
+            _lblNotice.Height = 0;
+        FitWrappedLabels();
 
         foreach (var item in _sale.Items)
         {
@@ -212,7 +219,7 @@ public sealed class InvoiceDetailForm : KryptonForm
         _btnPrint.Enabled = true;
         _btnReturn.Visible = true;
         var canVoid = SaleVoidPrompt.IsAdmin(_services) && SaleVoidRules.IsEligible(_sale.Status, _sale.PaidAmountMinor);
-        _btnVoid.Visible = canVoid && workspace.Returns.Count == 0;
+        _btnVoid.Visible = canVoid && workspace.Returns.Count == 0 && !_services.SalesCheckout.HasPostedReturn(_saleId);
         ShowReturns(workspace.Returns);
         LayoutFooter();
     }
@@ -256,7 +263,17 @@ public sealed class InvoiceDetailForm : KryptonForm
         var record = _returns.FirstOrDefault(item => item.Id == id);
         if (record is null)
             return;
-        using var dialog = new SaleReturnDetailForm(record, _services.CurrentSettings.CurrencySymbol);
+        var recorder = _services.Users.GetAll().FirstOrDefault(user => user.Id == record.RecordedByUserId);
+        var receipt = ReturnReceiptDocument.From(
+            record,
+            _sale?.InvoiceNumber ?? "—",
+            _sale?.CustomerName,
+            recorder?.FullName);
+        using var dialog = new SaleReturnDetailForm(
+            record,
+            _services.CurrentSettings.CurrencySymbol,
+            receipt,
+            _services.CurrentSettings);
         AppTheme.PolishText(dialog);
         dialog.ShowDialog(this);
     }
@@ -299,6 +316,38 @@ public sealed class InvoiceDetailForm : KryptonForm
 
     private static string FormatWhen(string? utc) =>
         string.IsNullOrWhiteSpace(utc) ? "—" : UtcClock.FormatLocalDateTime(utc);
+
+    private void FitWrappedLabels()
+    {
+        FitWrappedLabel(_lblHeader, 72);
+        if (_lblNotice.Visible)
+            FitWrappedLabel(_lblNotice, 28);
+    }
+
+    private static void FitWrappedLabel(Label label, int minimumHeight)
+    {
+        var needed = WrappedTextHeight(label);
+        var height = Math.Max(minimumHeight, needed);
+        if (label.Height != height)
+            label.Height = height;
+    }
+
+    private static bool WrappedTextFits(Label label) =>
+        label.ClientSize.Height >= WrappedTextHeight(label) - label.Padding.Vertical;
+
+    private static int WrappedTextHeight(Label label)
+    {
+        var available = label.Width > label.Padding.Horizontal
+            ? label.Width
+            : label.Parent?.ClientSize.Width ?? 760;
+        available = Math.Max(80, available - label.Padding.Horizontal);
+        var measured = TextRenderer.MeasureText(
+            label.Text,
+            label.Font,
+            new Size(available, int.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.Right | TextFormatFlags.TextBoxControl);
+        return measured.Height + label.Padding.Vertical + 10;
+    }
 
     private void LayoutFooter()
     {

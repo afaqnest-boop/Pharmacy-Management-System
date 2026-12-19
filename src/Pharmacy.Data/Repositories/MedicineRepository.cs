@@ -5,6 +5,7 @@ using Pharmacy.Core.Entities;
 using Pharmacy.Core.Medicines;
 using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
+using Pharmacy.Data.Accounting;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Security;
 
@@ -407,6 +408,7 @@ public sealed class MedicineRepository
                 });
             }
 
+            AccountingPoster.PostStockMovement(conn, tx, movement, actor.Id);
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.StockAdjusted,
                 $"{batch.BatchNumber} {movement.QuantityDelta}");
             return batch;

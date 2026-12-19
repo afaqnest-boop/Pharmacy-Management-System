@@ -838,7 +838,9 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         var financial = _services.Reports.GetFinancialSummary(from, to);
 
         SetKpi(_lblKpi1Val, Money.Format(financial.TotalSalesMinor, cur));
-        SetKpi(_lblKpi1Sub, $"{financial.SalesInvoiceCount} فاتورة بيع");
+        SetKpi(_lblKpi1Sub, financial.ReturnCount > 0
+            ? $"{financial.SalesInvoiceCount} فاتورة بيع · {financial.ReturnCount} مرتجع"
+            : $"{financial.SalesInvoiceCount} فاتورة بيع");
 
         SetKpi(_lblKpi2Val, Money.Format(financial.TotalSalesDiscountsMinor, cur));
         SetKpi(_lblKpi2Sub, financial.DiscountedSalesCount > 0
@@ -846,15 +848,27 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
             : "لا توجد خصومات في الفترة");
 
         SetKpi(_lblKpi3Val, Money.Format(financial.GrossProfitMinor, cur));
-        SetKpi(_lblKpi3Sub, $"تكلفة البضاعة: {Money.Format(financial.CostOfGoodsSoldMinor, cur)}");
+        SetKpi(_lblKpi3Sub, financial.UnsellableLossMinor > 0
+            ? $"تكلفة البضاعة: {Money.Format(financial.CostOfGoodsSoldMinor, cur)} · خسارة المرتجعات غير القابلة للبيع: {Money.Format(financial.UnsellableLossMinor, cur)}"
+            : $"تكلفة البضاعة: {Money.Format(financial.CostOfGoodsSoldMinor, cur)}");
 
         SetKpi(_lblKpi4Val, Money.Format(financial.TotalPurchasesMinor, cur));
         SetKpi(_lblKpi4Sub, financial.TotalPurchaseDiscountsMinor > 0
             ? $"{financial.PurchaseInvoiceCount} شراء | خصم موردين: {Money.Format(financial.TotalPurchaseDiscountsMinor, cur)}"
             : $"{financial.PurchaseInvoiceCount} فاتورة شراء");
 
+        var refundMethods = financial.RefundsByMethod.Count == 0
+            ? ""
+            : " | خروج نقدي: " + string.Join(" · ", financial.RefundsByMethod.Select(row =>
+                $"{DescribePaymentMethod(row.Method)} {Money.Format(row.AmountMinor, cur)}"));
         _currentSummaryLine =
-            $"المبيعات: {Money.Format(financial.TotalSalesMinor, cur)}  |  الخصومات: {Money.Format(financial.TotalSalesDiscountsMinor, cur)}  |  المشتريات: {Money.Format(financial.TotalPurchasesMinor, cur)}  |  الأرباح: {Money.Format(financial.GrossProfitMinor, cur)}";
+            $"المبيعات: {Money.Format(financial.TotalSalesMinor, cur)}  |  الخصومات: {Money.Format(financial.TotalSalesDiscountsMinor, cur)}  |  المشتريات: {Money.Format(financial.TotalPurchasesMinor, cur)}  |  الأرباح: {Money.Format(financial.GrossProfitMinor, cur)}" +
+            (financial.ReturnCount > 0
+                ? $"  |  قيمة المرتجعات: {Money.Format(financial.MerchandiseCreditMinor, cur)}  |  إلغاء الدين: {Money.Format(financial.DebtCancelledMinor, cur)}  |  المبالغ المرتجعة: {Money.Format(financial.RefundMinor, cur)}{refundMethods}"
+                : "") +
+            (financial.PurchaseReturnCount > 0
+                ? $"  |  مرتجعات المشتريات: {Money.Format(financial.PurchaseReturnCreditMinor, cur)}"
+                : "");
 
         _gridMain.Columns.Clear();
         _gridMain.Rows.Clear();
@@ -869,6 +883,12 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                 _gridMain.Columns.Add("Discounts", "خصومات المبيعات");
                 _gridMain.Columns.Add("PurchasesCount", "فواتير الشراء");
                 _gridMain.Columns.Add("Purchases", "إجمالي المشتريات");
+                _gridMain.Columns.Add("PurchaseReturns", "مرتجعات المشتريات");
+                _gridMain.Columns.Add("Returns", "مرتجعات");
+                _gridMain.Columns.Add("Credit", "قيمة المرتجعات");
+                _gridMain.Columns.Add("Debt", "إلغاء الدين");
+                _gridMain.Columns.Add("Refund", "المبالغ المرتجعة");
+                _gridMain.Columns.Add("Loss", "خسارة المرتجعات غير القابلة للبيع");
                 _gridMain.Columns.Add("Profit", "صافي الربح التقديري");
                 foreach (var d in financial.DailyBreakdown)
                 {
@@ -879,6 +899,12 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                         Money.Format(d.SalesDiscountsMinor, cur),
                         d.PurchasesCount,
                         Money.Format(d.PurchasesMinor, cur),
+                        Money.Format(d.PurchaseReturnCreditMinor, cur),
+                        d.ReturnCount,
+                        Money.Format(d.MerchandiseCreditMinor, cur),
+                        Money.Format(d.DebtCancelledMinor, cur),
+                        Money.Format(d.RefundMinor, cur),
+                        Money.Format(d.UnsellableLossMinor, cur),
                         Money.Format(d.ProfitMinor, cur));
                 }
                 break;
@@ -949,8 +975,13 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                 {
                     // موظف محدد: تفصيل بكل فاتورة باعها (مبيعات / خصم / مقبوضات)
                     var empSales = _services.Reports.GetSalesReport(from, to, includeVoided: true, cashierUserId: cashierId);
+                    var posted = _services.Reports.GetEmployeeSalesReport(from, to, cashierId)
+                        .Rows.FirstOrDefault(row => row.CashierUserId == cashierId);
+                    var returnNote = posted is null || posted.ReturnCount == 0
+                        ? ""
+                        : $" | مرتجعات سجلها: {posted.ReturnCount} | إلغاء دين: {Money.Format(posted.DebtCancelledMinor, cur)} | مبالغ مرتجعة: {Money.Format(posted.RefundMinor, cur)}";
                     _lblTableTitle.Text =
-                        $"\u200Fتفاصيل فواتير الموظف ({empSales.Rows.Count} فاتورة | مبيعات: {Money.Format(empSales.TotalSalesMinor, cur)} | خصومات: {Money.Format(empSales.TotalDiscountsMinor, cur)} | مقبوضات: {Money.Format(empSales.TotalCollectedMinor, cur)}{EmployeeTitleSuffix()})";
+                        $"\u200Fتفاصيل فواتير الموظف ({empSales.Rows.Count} فاتورة | مبيعات: {Money.Format(empSales.TotalSalesMinor, cur)} | خصومات: {Money.Format(empSales.TotalDiscountsMinor, cur)} | مقبوضات: {Money.Format(empSales.TotalCollectedMinor, cur)}{returnNote}{EmployeeTitleSuffix()})";
                     _gridMain.Columns.Add("Inv", "رقم الفاتورة");
                     _gridMain.Columns.Add("Date", "التاريخ والوقت");
                     _gridMain.Columns.Add("Customer", "المشتري");
@@ -993,6 +1024,11 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                     _gridMain.Columns.Add("Net", "صافي المبيعات");
                     _gridMain.Columns.Add("Collected", "المقبوضات");
                     _gridMain.Columns.Add("Remaining", "المتبقي على العملاء");
+                    _gridMain.Columns.Add("Returns", "مرتجعات");
+                    _gridMain.Columns.Add("Credit", "قيمة المرتجعات");
+                    _gridMain.Columns.Add("Refund", "المبالغ المرتجعة");
+                    _gridMain.Columns.Add("Debt", "إلغاء الدين");
+                    _gridMain.Columns.Add("Loss", "خسارة المرتجعات غير القابلة للبيع");
                     _gridMain.Columns.Add("Profit", "الربح التقديري");
                     foreach (var r in empRep.Rows)
                     {
@@ -1005,6 +1041,11 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                             Money.Format(r.NetSalesMinor, cur),
                             Money.Format(r.CollectedMinor, cur),
                             Money.Format(r.RemainingMinor, cur),
+                            r.ReturnCount,
+                            Money.Format(r.MerchandiseCreditMinor, cur),
+                            Money.Format(r.RefundMinor, cur),
+                            Money.Format(r.DebtCancelledMinor, cur),
+                            Money.Format(r.UnsellableLossMinor, cur),
                             Money.Format(r.EstimatedProfitMinor, cur));
                     }
                 }
@@ -1014,7 +1055,8 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
             case 4:
                 var purRep = _services.Reports.GetPurchasesReport(from, to);
                 _lblTableTitle.Text =
-                    $"\u200Fتقرير المشتريات التفصيلي ({purRep.InvoiceCount} فاتورة | خصومات: {Money.Format(purRep.TotalDiscountsMinor, cur)})";
+                    $"\u200Fتقرير المشتريات التفصيلي ({purRep.InvoiceCount} فاتورة | خصومات: {Money.Format(purRep.TotalDiscountsMinor, cur)}" +
+                    (purRep.ReturnCount > 0 ? $" | مرتجعات المشتريات: {Money.Format(purRep.MerchandiseCreditMinor, cur)}" : "") + ")";
                 _gridMain.Columns.Add("Inv", "رقم الفاتورة");
                 _gridMain.Columns.Add("Date", "التاريخ والوقت");
                 _gridMain.Columns.Add("Supplier", "المورد");

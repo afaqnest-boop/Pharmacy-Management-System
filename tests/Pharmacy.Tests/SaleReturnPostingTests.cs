@@ -413,6 +413,7 @@ public sealed class SaleReturnPostingTests
         var two = fx.Sales.CompleteSale(new SaleCheckoutRequest
         {
             CashierUserId = admin.Id,
+            PaidAmountMinor = 2000,
             Items =
             [
                 new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 1, UnitPriceMinor = 1000 },
@@ -476,6 +477,7 @@ public sealed class SaleReturnPostingTests
         fx.Sales.CompleteSale(new SaleCheckoutRequest
         {
             CashierUserId = admin.Id,
+            PaidAmountMinor = qty * price,
             Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = qty, UnitPriceMinor = price }]
         });
 

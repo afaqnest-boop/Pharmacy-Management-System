@@ -1,0 +1,180 @@
+using System.Reflection;
+using Pharmacy.Core.Entities;
+using Pharmacy.Desktop.Controls;
+using Pharmacy.Desktop.Services;
+
+namespace Pharmacy.Desktop.Tests;
+
+public sealed class PosQuantityEntryTests
+{
+    [Fact]
+    public void Enter_AppliesTypedQuantity_AndDoesNotCompleteTheSale()
+    {
+        Run((services, pos) =>
+        {
+            var med = Seed(services, stock: 8);
+            AddLine(pos, med, PackagingUnitNames.Base, 1);
+
+            pos.HandleShortcut(Keys.F4);
+            Application.DoEvents();
+            Assert.True(pos.QuantityInputFocused);
+            Assert.Equal(pos.QuantityText.Length, pos.QuantitySelectionLength);
+
+            pos.QuantityText = "4";
+            Assert.True(pos.HandleShortcut(Keys.Enter));
+
+            Assert.Equal(4, pos.SelectedLineQuantity);
+            Assert.Equal(4, pos.SelectedLineBaseQuantity);
+            Assert.False(pos.QuantityInputFocused);
+            Assert.Empty(services.Sales.GetRecent(10));
+        });
+    }
+
+    [Fact]
+    public void InvalidAndOversoldQuantities_StayOnTheLine()
+    {
+        Run((services, pos) =>
+        {
+            var med = Seed(services, stock: 5);
+            AddLine(pos, med, PackagingUnitNames.Base, 1);
+            FocusQuantity(pos);
+
+            pos.QuantityText = "0";
+            pos.HandleShortcut(Keys.Enter);
+            Assert.Equal(1, pos.SelectedLineQuantity);
+            Assert.Contains("حذف", pos.StatusText);
+
+            pos.QuantityText = "9";
+            pos.HandleShortcut(Keys.Enter);
+            Assert.Equal(1, pos.SelectedLineQuantity);
+            Assert.Contains("المخزون القابل للبيع", pos.StatusText);
+
+            pos.QuantityText = "abc";
+            pos.HandleShortcut(Keys.Enter);
+            Assert.Equal(1, pos.SelectedLineQuantity);
+            Assert.Contains("كمية صحيحة", pos.StatusText);
+            Assert.Empty(services.Sales.GetRecent(10));
+        });
+    }
+
+    [Fact]
+    public void PackagingFactor_LimitsQuantityByBaseStock_AndPlusOneStillWorks()
+    {
+        Run((services, pos) =>
+        {
+            var med = Seed(services, stock: 20);
+            AddLine(pos, med, PackagingUnitNames.Pack, 12);
+            Assert.Equal(12, pos.SelectedLineBaseQuantity);
+
+            FocusQuantity(pos);
+            pos.QuantityText = "2";
+            pos.HandleShortcut(Keys.Enter);
+            Assert.Equal(1, pos.SelectedLineQuantity);
+            Assert.Contains("20", pos.StatusText);
+
+            Invoke(pos, "AdjustSelectedCartQty", 1);
+            Assert.Equal(1, pos.SelectedLineQuantity);
+
+            pos.QuantityText = "1";
+            Invoke(pos, "AdjustSelectedCartQty", 1);
+            Assert.Equal(1, pos.SelectedLineQuantity);
+        });
+    }
+
+    [Fact]
+    public void F9_DoesNotCheckout_WhenTheTypedQuantityIsInvalid()
+    {
+        Run((services, pos) =>
+        {
+            var med = Seed(services, stock: 3);
+            AddLine(pos, med, PackagingUnitNames.Base, 1);
+            FocusQuantity(pos);
+            pos.QuantityText = "8";
+
+            Assert.True(pos.HandleShortcut(Keys.F9));
+            Assert.Equal(1, pos.SelectedLineQuantity);
+            Assert.Empty(services.Sales.GetRecent(10));
+        });
+    }
+
+    private static void FocusQuantity(PosControl pos)
+    {
+        pos.HandleShortcut(Keys.F4);
+        Application.DoEvents();
+        Assert.True(pos.QuantityInputFocused);
+    }
+
+    private static Medicine Seed(AppServices services, int stock)
+    {
+        var admin = services.CurrentUser!;
+        var med = services.MedicineRegistration.RegisterOrUpdate(new Medicine
+        {
+            ArabicName = "تجريبي",
+            SalePriceMinor = 800,
+            IsActive = true
+        }, admin.Id);
+        services.Medicines.AddOrAdjustBatch(
+            med.Id, "LOT", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"),
+            stock, 400, StockMovementTypes.PurchaseIn, null, admin.Id);
+        return services.Medicines.GetById(med.Id)!;
+    }
+
+    private static void AddLine(PosControl pos, Medicine med, string unit, int factor)
+    {
+        var added = (bool)Invoke(pos, "AddMedicineToCart", med, unit, factor)!;
+        Assert.True(added);
+    }
+
+    private static object? Invoke(PosControl pos, string name, params object?[] args)
+    {
+        var method = typeof(PosControl).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(method);
+        return method!.Invoke(pos, args);
+    }
+
+    private static void Run(Action<AppServices, PosControl> body)
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"pharmacy_pos_qty_{Guid.NewGuid():N}.db");
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            AppServices? services = null;
+            Form? form = null;
+            try
+            {
+                services = new AppServices(dbPath);
+                services.CurrentUser = services.Users.Authenticate("admin", "1234");
+                var pos = new PosControl(services) { Dock = DockStyle.Fill };
+                form = new Form { Size = new Size(1200, 800), StartPosition = FormStartPosition.Manual, Location = new Point(-2000, -2000) };
+                form.Controls.Add(pos);
+                form.Show();
+                body(services, pos);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                form?.Dispose();
+                services?.Dispose();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromMinutes(2)), "انتهت مهلة اختبار كمية نقطة البيع.");
+        Assert.True(failure is null, failure?.ToString());
+        foreach (var suffix in new[] { "", "-wal", "-shm" })
+        {
+            try
+            {
+                var path = dbPath + suffix;
+                if (File.Exists(path)) File.Delete(path);
+            }
+            catch
+            {
+                // Temporary test database only.
+            }
+        }
+    }
+}

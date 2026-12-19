@@ -244,6 +244,14 @@ public static class SaleReturnRules
         long RemainingDebtAfterMinor,
         long RemainingCollectedAfterMinor);
 
+    /// <summary>Allocates the invoice net across its lines. Used by invoice returns and quick returns.</summary>
+    public static Dictionary<string, long> AllocateInvoiceLineNets(long netTotalMinor, IReadOnlyList<SaleReturnLineState> lines) =>
+        AllocateLineNets(netTotalMinor, lines);
+
+    /// <summary>Values a returned quantity from the original line net, including the leftover on the last units.</summary>
+    public static long ReturnedValueForQuantity(SaleReturnLineState line, long lineNet, int quantity) =>
+        ValueForQuantity(line, lineNet, quantity);
+
     private static Dictionary<string, long> AllocateLineNets(long netTotalMinor, IReadOnlyList<SaleReturnLineState> lines)
     {
         if (lines.Count == 0)

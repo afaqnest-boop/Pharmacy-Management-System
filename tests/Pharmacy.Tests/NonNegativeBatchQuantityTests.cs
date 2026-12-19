@@ -166,6 +166,7 @@ public sealed class NonNegativeBatchQuantityTests
         var sale = fx.Sales.CompleteSale(new SaleCheckoutRequest
         {
             CashierUserId = admin.Id,
+            PaidAmountMinor = Money.FromDecimal(75m),
             Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 3, UnitPriceMinor = Money.FromDecimal(25m) }]
         });
 
@@ -199,6 +200,7 @@ public sealed class NonNegativeBatchQuantityTests
                 var sale = fx.Sales.CompleteSale(new SaleCheckoutRequest
                 {
                     CashierUserId = admin.Id,
+                    PaidAmountMinor = Money.FromDecimal(200m),
                     Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 5, UnitPriceMinor = Money.FromDecimal(40m) }]
                 });
                 sales.Add(sale.Items.Sum(i => i.Quantity));

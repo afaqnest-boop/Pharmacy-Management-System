@@ -56,11 +56,15 @@ public sealed class LogicalSequenceCoverageTests
     {
         var cashierTabs = AppNavKeys.CashierDefaults;
         Assert.Contains(AppNavKeys.Pos, cashierTabs);
+        Assert.Contains(AppNavKeys.QuickReturn, cashierTabs);
+        Assert.Contains(AppNavKeys.DebtCollection, cashierTabs);
         Assert.Contains(AppNavKeys.Inventory, cashierTabs);
         Assert.Contains(AppNavKeys.InventoryCount, cashierTabs);
         Assert.DoesNotContain(AppNavKeys.Settings, cashierTabs);
         Assert.DoesNotContain(AppNavKeys.Users, cashierTabs);
         Assert.DoesNotContain(AppNavKeys.Reports, cashierTabs);
+        Assert.DoesNotContain(AppNavKeys.PurchaseReturn, cashierTabs);
+        Assert.Contains(AppNavKeys.PurchaseReturn, AppNavKeys.AdminDefaults);
     }
 
     [Fact]

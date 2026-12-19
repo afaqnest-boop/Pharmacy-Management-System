@@ -12,8 +12,14 @@ public sealed class CheckoutDialog : KryptonForm
     private readonly AppServices _services;
     private readonly long _netTotalMinor;
     private readonly string _currency;
-    private List<Customer> _customers = [];
-    private readonly KryptonComboBox _cmbCustomer;
+    private readonly List<Customer> _customerMatches = [];
+    private Customer? _selectedCustomer;
+    private bool _loadingCustomer;
+    private readonly KryptonTextBox _txtCustomerSearch;
+    private readonly Label _lblSelectedCustomer;
+    private readonly KryptonButton _btnWalkIn = new() { Text = "بدون حساب" };
+    private readonly KryptonDataGridView _gridCustomerResults;
+    private readonly Panel _customerResultsHost;
     private readonly KryptonComboBox _cmbPayment;
     private readonly KryptonNumericUpDown _numPaid;
     private readonly Label _lblBalanceVal;
@@ -23,15 +29,20 @@ public sealed class CheckoutDialog : KryptonForm
     private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
     private readonly KryptonButton _btnQuickCustomer = new() { Text = "+ عميل" };
 
-    public string? CustomerId =>
-        _cmbCustomer.SelectedIndex > 0 && _cmbCustomer.SelectedIndex <= _customers.Count
-            ? _customers[_cmbCustomer.SelectedIndex - 1].Id
-            : null;
+    public string? CustomerId => _selectedCustomer?.Id;
 
-    public string CustomerName =>
-        CustomerId is null
-            ? ""
-            : _customers[_cmbCustomer.SelectedIndex - 1].Name;
+    public string CustomerName => _selectedCustomer?.Name ?? "";
+
+    public int CustomerMatchCount => _customerMatches.Count;
+
+    public void SearchCustomersForTests(string query)
+    {
+        _txtCustomerSearch.Text = query ?? "";
+    }
+
+    public void SelectCustomerMatchForTests(int index) => SelectCustomerMatch(index);
+
+    public void ClearCustomerForTests() => ClearSelectedCustomer();
 
     public string PaymentMethod => _cmbPayment.SelectedIndex switch
     {
@@ -52,8 +63,8 @@ public sealed class CheckoutDialog : KryptonForm
         _currency = currency;
 
         Text = "إتمام عملية البيع";
-        Size = new Size(540, 680);
-        MinimumSize = new Size(520, 640);
+        Size = new Size(540, 760);
+        MinimumSize = new Size(520, 680);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -124,20 +135,101 @@ public sealed class CheckoutDialog : KryptonForm
         };
 
         var customerRow = new Panel { Dock = DockStyle.Top, Height = AppTheme.InputHeight() + 8, Padding = new Padding(0, 0, 0, 0), RightToLeft = RightToLeft.No };
-        _cmbCustomer = new KryptonComboBox
+        _txtCustomerSearch = new KryptonTextBox { Dock = DockStyle.Fill };
+        AppTheme.StyleTextBox(_txtCustomerSearch, 10.5f);
+        _txtCustomerSearch.CueHint.CueHintText = "ابحث باسم العميل";
+        _txtCustomerSearch.RightToLeft = RightToLeft.Yes;
+        AppTheme.ProtectInputBorders(_txtCustomerSearch);
+        _txtCustomerSearch.TextChanged += (_, _) =>
         {
-            Dock = DockStyle.Fill,
-            DropDownStyle = ComboBoxStyle.DropDownList
+            if (_loadingCustomer)
+                return;
+            if (_selectedCustomer is not null
+                && !string.Equals(_txtCustomerSearch.Text.Trim(), _selectedCustomer.Name, StringComparison.Ordinal))
+            {
+                _selectedCustomer = null;
+                ShowSelectedCustomer();
+                UpdateBalance();
+            }
+            SearchCustomers();
         };
-        AppTheme.StyleCombo(_cmbCustomer);
-        StyleArabicCombo(_cmbCustomer);
+        _txtCustomerSearch.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter)
+                return;
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            if (_customerMatches.Count > 0)
+                SelectCustomerMatch(0);
+        };
         AppTheme.StyleSecondaryButton(_btnQuickCustomer, 9f);
         FitActionButton(_btnQuickCustomer, 40, 90);
         _btnQuickCustomer.Dock = DockStyle.Left;
         _btnQuickCustomer.Click += (_, _) => QuickAddCustomer();
-        customerRow.Controls.Add(_cmbCustomer);
+        customerRow.Controls.Add(_txtCustomerSearch);
         customerRow.Controls.Add(_btnQuickCustomer);
-        AddLabeledPanel(body, "\u200Fالعميل — إلزامي للدفع الجزئي أو الآجل", customerRow, AppTheme.CaptionHeight() + AppTheme.InputHeight() + 20);
+        AddLabeledPanel(body, "\u200Fالعميل — ابحث بالاسم. إلزامي للدفع الجزئي أو الآجل", customerRow, AppTheme.CaptionHeight() + AppTheme.InputHeight() + 20);
+
+        var selectedRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 40,
+            Padding = new Padding(0, 0, 0, 4),
+            RightToLeft = RightToLeft.No
+        };
+        _lblSelectedCustomer = new Label
+        {
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.No,
+            Font = AppTheme.FontRegular(10f),
+            ForeColor = AppTheme.TextMuted,
+            AutoEllipsis = false,
+            BackColor = Color.White
+        };
+        AppTheme.StyleSecondaryButton(_btnWalkIn, 9f);
+        FitActionButton(_btnWalkIn, 32, 100);
+        _btnWalkIn.Dock = DockStyle.Left;
+        _btnWalkIn.Click += (_, _) => ClearSelectedCustomer();
+        selectedRow.Controls.Add(_lblSelectedCustomer);
+        selectedRow.Controls.Add(_btnWalkIn);
+        body.Controls.Add(selectedRow);
+        selectedRow.BringToFront();
+
+        _gridCustomerResults = new KryptonDataGridView { Dock = DockStyle.Fill, ReadOnly = true };
+        AppTheme.StyleDataGrid(_gridCustomerResults);
+        _gridCustomerResults.RightToLeft = RightToLeft.Yes;
+        _gridCustomerResults.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+        _gridCustomerResults.MultiSelect = false;
+        AddCustomerResultColumn("Name", "العميل", 55);
+        AddCustomerResultColumn("Phone", "الهاتف", 25);
+        AddCustomerResultColumn("Balance", "الدين", 20);
+        _gridCustomerResults.CellClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0)
+                SelectCustomerMatch(e.RowIndex);
+        };
+        _gridCustomerResults.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter && _gridCustomerResults.CurrentRow is not null)
+            {
+                e.Handled = true;
+                SelectCustomerMatch(_gridCustomerResults.CurrentRow.Index);
+            }
+        };
+        _customerResultsHost = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 0,
+            Visible = false,
+            Padding = new Padding(0, 0, 0, 8),
+            RightToLeft = RightToLeft.No,
+            BackColor = Color.White
+        };
+        _customerResultsHost.Controls.Add(_gridCustomerResults);
+        body.Controls.Add(_customerResultsHost);
+        _customerResultsHost.BringToFront();
+        ShowSelectedCustomer();
 
         _cmbPayment = new KryptonComboBox
         {
@@ -251,8 +343,6 @@ public sealed class CheckoutDialog : KryptonForm
         host.Controls.Add(footer);
         host.Controls.Add(header);
 
-        ReloadCustomers(null);
-        _cmbCustomer.SelectedIndexChanged += (_, _) => UpdateBalance();
         _numPaid.ValueChanged += (_, _) => UpdateBalance();
         UpdateBalance();
 
@@ -264,29 +354,88 @@ public sealed class CheckoutDialog : KryptonForm
             FitActionButton(_btnConfirm, btnH, 220);
             FitActionButton(_btnCancel, btnH, 110);
             FitActionButton(_btnQuickCustomer, 40, 90);
+            FitActionButton(_btnWalkIn, 32, 100);
             UpdateBalance();
             _numPaid.Focus();
         };
     }
 
-    private void ReloadCustomers(string? selectId)
+    private void SearchCustomers()
     {
-        _customers = _services.CustomerAccounts.Search().ToList();
-        _cmbCustomer.Items.Clear();
-        _cmbCustomer.Items.Add("-- زبون نقدي بدون حساب --");
-        foreach (var c in _customers)
+        _customerMatches.Clear();
+        _gridCustomerResults.Rows.Clear();
+        var query = _txtCustomerSearch.Text.Trim();
+        if (string.IsNullOrWhiteSpace(query) || _selectedCustomer is not null)
         {
-            var phone = string.IsNullOrWhiteSpace(c.Phone) ? "" : $" · {c.Phone}";
-            _cmbCustomer.Items.Add($"{c.Name}{phone}");
+            HideCustomerResults();
+            return;
         }
 
-        var idx = 0;
-        if (!string.IsNullOrWhiteSpace(selectId))
+        _customerMatches.AddRange(
+            _services.CustomerAccounts.Search(query)
+                .Where(c => c.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase)));
+        foreach (var customer in _customerMatches)
         {
-            var found = _customers.FindIndex(c => c.Id == selectId);
-            if (found >= 0) idx = found + 1;
+            _gridCustomerResults.Rows.Add(
+                customer.Name,
+                string.IsNullOrWhiteSpace(customer.Phone) ? "—" : customer.Phone,
+                Money.Format(customer.BalanceMinor, _currency));
         }
-        _cmbCustomer.SelectedIndex = idx;
+
+        var hasMatches = _customerMatches.Count > 0;
+        _customerResultsHost.Visible = hasMatches;
+        _customerResultsHost.Height = hasMatches ? 120 : 0;
+    }
+
+    private void SelectCustomerMatch(int index)
+    {
+        if (index < 0 || index >= _customerMatches.Count)
+            return;
+        ApplySelectedCustomer(_customerMatches[index]);
+        UpdateBalance();
+    }
+
+    private void ApplySelectedCustomer(Customer customer)
+    {
+        _selectedCustomer = customer;
+        _loadingCustomer = true;
+        _txtCustomerSearch.Text = customer.Name;
+        _loadingCustomer = false;
+        HideCustomerResults();
+        ShowSelectedCustomer();
+    }
+
+    private void ClearSelectedCustomer()
+    {
+        _selectedCustomer = null;
+        _loadingCustomer = true;
+        _txtCustomerSearch.Clear();
+        _loadingCustomer = false;
+        HideCustomerResults();
+        ShowSelectedCustomer();
+        UpdateBalance();
+    }
+
+    private void ShowSelectedCustomer()
+    {
+        _lblSelectedCustomer.Text = _selectedCustomer is null
+            ? "\u200Fزبون نقدي بدون حساب"
+            : $"\u200Fالعميل المحدد: {_selectedCustomer.Name}";
+    }
+
+    private void HideCustomerResults()
+    {
+        _customerMatches.Clear();
+        _gridCustomerResults.Rows.Clear();
+        _customerResultsHost.Visible = false;
+        _customerResultsHost.Height = 0;
+    }
+
+    private void AddCustomerResultColumn(string name, string header, float weight)
+    {
+        var index = _gridCustomerResults.Columns.Add(name, header);
+        _gridCustomerResults.Columns[index].FillWeight = weight;
+        _gridCustomerResults.Columns[index].SortMode = DataGridViewColumnSortMode.NotSortable;
     }
 
     private void QuickAddCustomer()
@@ -295,7 +444,7 @@ public sealed class CheckoutDialog : KryptonForm
         AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(this) != DialogResult.OK || dlg.SavedCustomer is null)
             return;
-        ReloadCustomers(dlg.SavedCustomer.Id);
+        ApplySelectedCustomer(dlg.SavedCustomer);
         UpdateBalance();
     }
 
@@ -402,7 +551,7 @@ public sealed class CheckoutDialog : KryptonForm
     {
         try
         {
-            var totals = SalePaymentRules.ComputeCheckoutPayment(_netTotalMinor, PaidAmountMinor, CustomerId is not null);
+            var totals = SalePaymentRules.ComputeCheckoutPayment(_netTotalMinor, PaidAmountMinor, CustomerId is not null, PaymentMethod);
             if (totals.ChangeMinor > 0)
             {
                 _lblBalanceVal.Text = $"\u200Fالباقي للعميل: {Money.Format(totals.ChangeMinor, _currency)}";
@@ -432,13 +581,13 @@ public sealed class CheckoutDialog : KryptonForm
     {
         try
         {
-            _ = SalePaymentRules.ComputeCheckoutPayment(_netTotalMinor, PaidAmountMinor, CustomerId is not null);
+            _ = SalePaymentRules.ComputeCheckoutPayment(_netTotalMinor, PaidAmountMinor, CustomerId is not null, PaymentMethod);
         }
         catch (ArgumentException ex)
         {
             AppTheme.ShowRtlMessage(this, ex.Message, "تنبيه",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            if (CustomerId is null) _cmbCustomer.Focus();
+            if (CustomerId is null) _txtCustomerSearch.Focus();
             else _numPaid.Focus();
             return;
         }
