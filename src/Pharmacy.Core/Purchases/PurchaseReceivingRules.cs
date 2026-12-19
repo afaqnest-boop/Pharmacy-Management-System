@@ -1,3 +1,6 @@
+using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
+
 namespace Pharmacy.Core.Purchases;
 
 /// <summary>
@@ -73,6 +76,49 @@ public static class PurchaseReceivingRules
                 : PurchasePaymentStatuses.Partial;
 
         return new PurchaseTotals(subtotalMinor, discountMinor, net, paidAmountMinor, remaining, status);
+    }
+
+    /// <summary>
+    /// Invoice subtotal exactly as stored on receive: each line is normalized to per-base (حبة)
+    /// cost × base quantity, so a pack price not divisible by its factor drops the remainder.
+    /// </summary>
+    public static long ComputeSubtotal(IEnumerable<(int Quantity, long UnitCostMinor, int PackagingFactor)> lines)
+    {
+        long subtotal = 0;
+        foreach (var (quantity, unitCostMinor, packagingFactor) in lines)
+        {
+            var factor = packagingFactor < 1 ? 1 : packagingFactor;
+            var baseQty = PackagingUnitRules.ToBaseQuantity(quantity, factor);
+            var baseCost = PackagingUnitRules.ToBaseUnitPrice(unitCostMinor, factor);
+            subtotal = checked(subtotal + baseCost * baseQty);
+        }
+        return subtotal;
+    }
+
+    public static long ComputeSubtotal(IEnumerable<PurchaseCreateItemRequest> items) =>
+        ComputeSubtotal(items.Select(i => (i.Quantity, i.UnitCostMinor, i.PackagingFactor)));
+
+    /// <summary>
+    /// Paid amount for a receive, decided against the net total the caller just calculated
+    /// (never a UI-side estimate). Manual amounts keep their existing validation in <see cref="ComputeTotals"/>.
+    /// </summary>
+    public static long ResolvePaidAmount(
+        PurchasePaymentMode mode,
+        long subtotalMinor,
+        long discountMinor,
+        long manualPaidMinor)
+    {
+        switch (mode)
+        {
+            case PurchasePaymentMode.ManualAmount:
+                return manualPaidMinor;
+            case PurchasePaymentMode.SupplierDebt:
+                return 0;
+            case PurchasePaymentMode.PayFullAmount:
+                return ComputeTotals(subtotalMinor, discountMinor, 0).NetTotalMinor;
+            default:
+                throw new ArgumentException("طريقة سداد فاتورة المشتريات غير معروفة.");
+        }
     }
 
     public static string DescribePaymentStatus(string status) => status switch

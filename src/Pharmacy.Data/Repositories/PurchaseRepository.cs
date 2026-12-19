@@ -47,8 +47,10 @@ public sealed partial class PurchaseRepository
         PurchaseReceivingRules.ValidateItems(normalized.Select(n =>
             (n.Item.MedicineId, n.BaseQty, n.BaseCost, n.BaseSale, n.Item.ExpiryDate)).ToList());
 
-        var subtotal = normalized.Sum(n => n.BaseCost * (long)n.BaseQty);
-        var totals = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, request.PaidAmountMinor);
+        var subtotal = PurchaseReceivingRules.ComputeSubtotal(request.Items);
+        var paidMinor = PurchaseReceivingRules.ResolvePaidAmount(
+            request.PaymentMode, subtotal, request.DiscountMinor, request.PaidAmountMinor);
+        var totals = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, paidMinor);
         PurchaseReceivingRules.ValidateSupplierForBalance(request.SupplierId, totals.RemainingMinor);
 
         return _uow.ExecuteImmediate((conn, tx) =>

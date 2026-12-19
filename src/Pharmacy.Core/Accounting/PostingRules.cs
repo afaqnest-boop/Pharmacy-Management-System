@@ -232,6 +232,38 @@ public static class PostingRules
         return Compact(lines);
     }
 
+    /// <summary>Positive: debit the account / credit opening equity. Negative: the reverse. Zero: no lines.</summary>
+    public static List<JournalLineDraft> FinancialAccountOpening(string accountCode, long openingMinor)
+    {
+        var lines = new List<JournalLineDraft>();
+        if (openingMinor > 0)
+        {
+            Add(lines, accountCode, openingMinor, 0, memo: "رصيد افتتاحي");
+            Add(lines, AccountCodes.OpeningEquity, 0, openingMinor, memo: "رصيد افتتاحي");
+        }
+        else if (openingMinor < 0)
+        {
+            Add(lines, AccountCodes.OpeningEquity, -openingMinor, 0, memo: "رصيد افتتاحي");
+            Add(lines, accountCode, 0, -openingMinor, memo: "رصيد افتتاحي");
+        }
+
+        return Compact(lines);
+    }
+
+    /// <summary>Asset-to-asset move: debit destination, credit source. Never touches income or expense.</summary>
+    public static List<JournalLineDraft> FinancialTransfer(
+        string fromAccountCode,
+        string fromMethod,
+        string toAccountCode,
+        string toMethod,
+        long amountMinor)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, toAccountCode, amountMinor, 0, toMethod, memo: "تحويل وارد");
+        Add(lines, fromAccountCode, 0, amountMinor, fromMethod, memo: "تحويل صادر");
+        return Compact(lines);
+    }
+
     public static List<JournalLineDraft> Opening(
         long cashMinor,
         long receivablesMinor,

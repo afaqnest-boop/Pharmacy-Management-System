@@ -8,7 +8,7 @@ using Pharmacy.Desktop.Theme;
 
 namespace Pharmacy.Desktop.Forms;
 
-public sealed class MainForm : KryptonForm
+public sealed class MainForm : Form
 {
     private readonly AppServices _services;
     private readonly Dictionary<string, SidebarNavItem> _navItems = new();
@@ -34,6 +34,14 @@ public sealed class MainForm : KryptonForm
     private Panel _titleHost = null!;
     private Panel _statusBar = null!;
     private KryptonButton _btnHelp = null!;
+    private Panel _sidebar = null!;
+    private Panel _navClip = null!;
+    private SidebarScrollBar _navScroll = null!;
+    private readonly Dictionary<string, ToolStripMenuItem> _menuItems = new();
+    private readonly List<ToolStripMenuItem> _menuGroups = [];
+    private ShellIconButton _btnSidebarToggle = null!;
+    private ShellIconButton _btnMaximize = null!;
+    private ToolStripMenuItem _menuToggleSidebar = null!;
     private readonly ToolTip _statusTip = new() { ShowAlways = true };
     private int _statusPending;
     private readonly System.Windows.Forms.Timer _clockTimer;
@@ -47,9 +55,14 @@ public sealed class MainForm : KryptonForm
         var pharmacyName = PharmacyName();
 
         Text = $"{pharmacyName} - نظام إدارة الصيدلية";
-        Size = new Size(1360, 840);
-        MinimumSize = new Size(1100, 700);
+        // Restored size must fit the work area so "restore" never runs under the taskbar or off-screen.
+        var work = Screen.FromPoint(Cursor.Position).WorkingArea;
+        MinimumSize = new Size(Math.Min(1100, work.Width), Math.Min(700, work.Height));
+        Size = new Size(Math.Min(1360, work.Width - 40), Math.Min(840, work.Height - 40));
         StartPosition = FormStartPosition.CenterScreen;
+        // Custom merged title bar replaces the OS/Krypton caption.
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = true;
         WindowState = FormWindowState.Maximized;
         KeyPreview = true;
         RightToLeft = RightToLeft.Yes;
@@ -58,9 +71,9 @@ public sealed class MainForm : KryptonForm
         RightToLeftLayout = false;
         Font = AppTheme.FontRegular(10f);
         BackColor = AppTheme.CanvasBg;
-        PaletteMode = PaletteMode.Microsoft365Blue;
 
         var sidebar = BuildSidebar(pharmacyName);
+        _sidebar = sidebar;
         var header = BuildHeader();
         var status = BuildStatusBar();
 
@@ -76,11 +89,14 @@ public sealed class MainForm : KryptonForm
         workspace.Controls.Add(header);
         workspace.Controls.Add(status);
 
-        // KryptonForm keeps an internal panel above the client area. Dock children inside it
-        // so the panel cannot cover the workspace.
-        var host = InternalPanel ?? (Control)this;
-        host.Controls.Add(workspace);
-        host.Controls.Add(sidebar);
+        var menuBar = BuildMenuBar();
+        var titleBar = BuildTitleBar(menuBar);
+
+        // Title bar added last so it spans the full width.
+        Controls.Add(workspace);
+        Controls.Add(sidebar);
+        Controls.Add(titleBar);
+        MainMenuStrip = menuBar;
 
         _services.SyncCoordinator.StatusChanged += OnSyncStatusChanged;
         UpdateSyncStatus(_services.SyncCoordinator.GetCurrentStatus());
@@ -98,13 +114,14 @@ public sealed class MainForm : KryptonForm
             ?? AppNavKeys.Dashboard;
         NavigateTo(home);
         _expandSectionOnNavigate = true;
+        ApplySidebarVisibility(ShellPreferences.IsSidebarHidden(_services.CurrentUser?.Id), persist: false);
         AppTheme.PolishText(this);
         LayoutChrome();
     }
 
     private Panel BuildSidebar(string pharmacyName)
     {
-        const int sidebarW = 300;
+        const int sidebarW = 316;
         var sidebar = new Panel
         {
             Dock = DockStyle.Right,
@@ -183,17 +200,9 @@ public sealed class MainForm : KryptonForm
         brand.Resize += (_, _) => LayoutBrand();
         LayoutBrand();
 
-        var searchHost = new Panel
-        {
-            Dock = DockStyle.Top,
-            Height = 52,
-            BackColor = AppTheme.SidebarBg,
-            Padding = new Padding(0, 4, 0, 8),
-            RightToLeft = RightToLeft.No
-        };
         _txtNavSearch = new KryptonTextBox
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
             Name = "nav_search",
             MaxLength = NavSearchMaxLength
         };
@@ -202,20 +211,51 @@ public sealed class MainForm : KryptonForm
         _txtNavSearch.RightToLeft = RightToLeft.Yes;
         _txtNavSearch.MaxLength = NavSearchMaxLength;
         _txtNavSearch.TextChanged += (_, _) => ApplyNavLayout();
+
+        var searchBoxH = Math.Max(40, _txtNavSearch.PreferredSize.Height);
+        _txtNavSearch.Height = searchBoxH;
+        var searchHost = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = searchBoxH + 18,
+            BackColor = AppTheme.SidebarBg,
+            Padding = new Padding(4, 4, 4, 14),
+            RightToLeft = RightToLeft.No
+        };
         searchHost.Controls.Add(_txtNavSearch);
 
         // Flow top→bottom in add order (Dock.Top + BringToFront was reversing headers vs items).
+        // Native scrollbar is replaced by SidebarScrollBar; _navPanel is moved inside a clipping host.
         _navPanel = new FlowLayoutPanel
         {
-            Dock = DockStyle.Fill,
             BackColor = AppTheme.SidebarBg,
             Padding = new Padding(0, 4, 0, 8),
             RightToLeft = RightToLeft.No,
-            AutoScroll = true,
+            AutoScroll = false,
             FlowDirection = FlowDirection.TopDown,
-            WrapContents = false
+            WrapContents = false,
+            Width = sidebarW - 24
         };
-        _navPanel.Resize += (_, _) => StretchNavChildren();
+        _navClip = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = AppTheme.SidebarBg,
+            RightToLeft = RightToLeft.No
+        };
+        _navScroll = new SidebarScrollBar { Dock = DockStyle.Left };
+        _navScroll.ValueChanged += () => _navPanel.Top = -_navScroll.Value;
+        _navClip.Controls.Add(_navPanel);
+        _navClip.Resize += (_, _) => StretchNavChildren();
+        _navClip.MouseWheel += OnNavMouseWheel;
+        _navPanel.MouseWheel += OnNavMouseWheel;
+        var navHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = AppTheme.SidebarBg,
+            RightToLeft = RightToLeft.No
+        };
+        navHost.Controls.Add(_navClip);
+        navHost.Controls.Add(_navScroll);
 
         _lblNavEmpty = new Label
         {
@@ -282,7 +322,7 @@ public sealed class MainForm : KryptonForm
         };
         logoutHost.Controls.Add(logout);
 
-        sidebar.Controls.Add(_navPanel);
+        sidebar.Controls.Add(navHost);
         sidebar.Controls.Add(logoutHost);
         sidebar.Controls.Add(searchHost);
         sidebar.Controls.Add(brand);
@@ -398,7 +438,7 @@ public sealed class MainForm : KryptonForm
             RightToLeft = RightToLeft.No
         };
         var font = AppTheme.FontRegular(10.5f);
-        _statusBar.Height = font.Height + 18;
+        _statusBar.Height = Math.Max(font.Height + 24, TextRenderer.MeasureText("أبجد 2026", font).Height + 20);
         _statusBar.Paint += (_, e) =>
         {
             using var pen = new Pen(AppTheme.BorderColor);
@@ -411,7 +451,7 @@ public sealed class MainForm : KryptonForm
             ForeColor = AppTheme.PrimaryDark,
             RightToLeft = RightToLeft.No,
             TextAlign = ContentAlignment.MiddleRight,
-            AutoEllipsis = false,
+            AutoEllipsis = true,
             Padding = new Padding(8, 0, 8, 0)
         };
         _lblDatabase = new Label
@@ -442,7 +482,6 @@ public sealed class MainForm : KryptonForm
         _helpHost.Width = _btnHelp.Width + 24;
         _btnHelp.Left = 12;
         _btnHelp.Top = Math.Max(0, (_helpHost.ClientSize.Height - _btnHelp.Height) / 2);
-
         var profileText = Math.Max(MeasureLabel(_lblUserName), Math.Max(MeasureLabel(_lblUserRole), MeasureLabel(_lblDate)));
         _profileHost.Width = profileText + 12;
         var profileBlock = _lblUserName.Height + _lblUserRole.Height + _lblDate.Height;
@@ -514,6 +553,7 @@ public sealed class MainForm : KryptonForm
             Margin = new Padding(0, SidebarNavItem.ItemGap / 2, 0, SidebarNavItem.ItemGap / 2)
         };
         item.Click += (_, _) => NavigateTo(key);
+        _statusTip.SetToolTip(item, label);
         parent.Controls.Add(item);
         _navItems[key] = item;
     }
@@ -544,25 +584,57 @@ public sealed class MainForm : KryptonForm
         ApplyNavLayout();
     }
 
+    private bool _layingOutNav;
+
     private void StretchNavChildren()
     {
-        if (_navPanel is null) return;
-        var w = Math.Max(40, _navPanel.ClientSize.Width - 4);
-        foreach (Control c in _navPanel.Controls)
-            c.Width = w;
+        if (_navPanel is null || _navClip?.Parent is null || _navScroll is null || _layingOutNav) return;
+        _layingOutNav = true;
+        try
+        {
+            // Size from the host (clip + bar), not the clip, so showing the bar cannot feed back into this.
+            var host = _navClip.Parent.ClientSize;
+            var contentH = _navPanel.GetPreferredSize(new Size(Math.Max(40, host.Width - 2), 0)).Height;
+            var needBar = contentH > host.Height;
+            var w = Math.Max(40, host.Width - (needBar ? _navScroll.Width : 0) - 2);
+            foreach (Control c in _navPanel.Controls)
+            {
+                c.Width = w;
+                c.MouseWheel -= OnNavMouseWheel;
+                c.MouseWheel += OnNavMouseWheel;
+            }
+
+            _navScroll.SetRange(contentH, host.Height);
+            _navPanel.SetBounds(0, -_navScroll.Value, w, Math.Max(host.Height, contentH));
+        }
+        finally
+        {
+            _layingOutNav = false;
+        }
+    }
+
+    private void OnNavMouseWheel(object? sender, MouseEventArgs e)
+    {
+        _navScroll.ScrollByWheel(e.Delta, SidebarNavItem.ItemHeight);
+        if (e is HandledMouseEventArgs h)
+            h.Handled = true;
     }
 
     private static void StyleNavSearch(KryptonTextBox txt)
     {
         var font = AppTheme.FontRegular(10.5f);
-        txt.StateCommon.Border.Rounding = 8;
+        txt.StateCommon.Border.Rounding = 10;
         txt.StateCommon.Border.Width = 1;
+        txt.StateCommon.Border.DrawBorders = PaletteDrawBorders.All;
         txt.StateCommon.Border.Color1 = Color.FromArgb(51, 65, 85);
         txt.StateActive.Border.Color1 = AppTheme.Primary;
         txt.StateCommon.Back.Color1 = Color.FromArgb(30, 41, 59);
         txt.StateCommon.Content.Font = font;
         txt.StateCommon.Content.Color1 = Color.White;
-        txt.StateCommon.Content.Padding = new Padding(10, 6, 10, 6);
+        txt.StateCommon.Content.Padding = new Padding(12, 8, 12, 8);
+        txt.CueHint.Font = font;
+        txt.CueHint.Color1 = AppTheme.SidebarMuted;
+        txt.CueHint.Padding = new Padding(12, 0, 12, 0);
         txt.AlwaysActive = false;
         AppTheme.ProtectInputBorders(txt);
     }
@@ -620,6 +692,7 @@ public sealed class MainForm : KryptonForm
     public void ReloadNavigationForCurrentUser()
     {
         ApplyNavLayout();
+        ApplyMenuPermissions();
         var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
         if (!string.IsNullOrEmpty(_activeKey) && !CanOpenNav(_activeKey, allowed))
         {
@@ -745,10 +818,323 @@ public sealed class MainForm : KryptonForm
         _contentHost.Controls.Add(screen);
         _contentHost.ResumeLayout();
 
+        foreach (var (menuKey, menuItem) in _menuItems)
+            menuItem.Checked = menuKey == key;
+
         AppTheme.PolishText(screen);
         if (screen is IRefreshableScreen refreshable)
             refreshable.RefreshData();
     }
+
+    private static readonly (string Title, string[] Keys)[] MenuGroups =
+    [
+        ("التشغيل", [AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.QuickReturn, AppNavKeys.DebtCollection, AppNavKeys.Customers, AppNavKeys.Cashbox]),
+        ("المخزون والتوريد", [AppNavKeys.Inventory, AppNavKeys.Suppliers, AppNavKeys.InventoryCount, AppNavKeys.Purchases, AppNavKeys.PurchaseReturn]),
+        ("الإدارة", [AppNavKeys.Reports, AppNavKeys.Accounting, AppNavKeys.Users, AppNavKeys.Settings])
+    ];
+
+    private MenuStrip BuildMenuBar()
+    {
+        var font = AppTheme.FontRegular(10.5f);
+        var menu = new MenuStrip
+        {
+            Dock = DockStyle.Top,
+            RightToLeft = RightToLeft.Yes,
+            Font = font,
+            BackColor = AppTheme.SidebarBg,
+            ForeColor = AppTheme.SidebarText,
+            Renderer = new DarkMenuRenderer(),
+            Padding = new Padding(8, 3, 8, 3),
+            Name = "main_menu"
+        };
+
+        var file = new ToolStripMenuItem("ملف") { Font = font };
+        var exit = new ToolStripMenuItem("خروج") { Font = font };
+        exit.Click += (_, _) =>
+        {
+            var answer = KryptonMessageBox.Show(this,
+                "هل تريد الخروج من التطبيق؟",
+                "خروج",
+                KryptonMessageBoxButtons.YesNo,
+                KryptonMessageBoxIcon.Question);
+            if (answer == DialogResult.Yes)
+                Close();
+        };
+        file.DropDownItems.Add(exit);
+        menu.Items.Add(file);
+
+        foreach (var (title, keys) in MenuGroups)
+        {
+            var group = new ToolStripMenuItem(title) { Font = font };
+            foreach (var key in keys)
+            {
+                if (!_navItems.TryGetValue(key, out var nav))
+                    continue;
+                var item = new ToolStripMenuItem(nav.Label) { Font = font, Tag = key };
+                item.Click += (_, _) => NavigateTo(key);
+                group.DropDownItems.Add(item);
+                _menuItems[key] = item;
+            }
+            group.DropDown.RightToLeft = RightToLeft.Yes;
+            group.DropDownOpening += (_, _) => ApplyMenuPermissions();
+            menu.Items.Add(group);
+            _menuGroups.Add(group);
+        }
+        file.DropDown.RightToLeft = RightToLeft.Yes;
+
+        var view = new ToolStripMenuItem("عرض") { Font = font };
+        _menuToggleSidebar = new ToolStripMenuItem("إخفاء القائمة الجانبية") { Font = font, Name = "menu_toggle_sidebar" };
+        _menuToggleSidebar.Click += (_, _) => ToggleSidebar();
+        view.DropDownItems.Add(_menuToggleSidebar);
+        view.DropDown.RightToLeft = RightToLeft.Yes;
+        menu.Items.Add(view);
+
+        ApplyMenuPermissions();
+        return menu;
+    }
+
+    private const int TitleBarHeight = 40;
+
+    /// <summary>
+    /// Single dark row: mark + sidebar toggle + menus on the right, window buttons on the left.
+    /// Empty space drags the window; double-click toggles maximize.
+    /// </summary>
+    private Panel BuildTitleBar(MenuStrip menu)
+    {
+        var bar = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = TitleBarHeight,
+            BackColor = AppTheme.SidebarBg,
+            RightToLeft = RightToLeft.No,
+            Name = "title_bar"
+        };
+
+        var markHost = new Panel { Dock = DockStyle.Right, Width = 48, BackColor = AppTheme.SidebarBg };
+        var mark = new PharmacyMark { Size = new Size(26, 26), BackColor = AppTheme.SidebarBg };
+        mark.Location = new Point(10, (TitleBarHeight - mark.Height) / 2);
+        markHost.Controls.Add(mark);
+
+        _btnSidebarToggle = new ShellIconButton
+        {
+            Name = "sidebar_toggle",
+            Size = new Size(36, 32),
+            BackColor = AppTheme.SidebarBg,
+            GlyphColor = AppTheme.SidebarText,
+            HotBackColor = AppTheme.SidebarHover,
+            DownBackColor = Color.FromArgb(51, 65, 85)
+        };
+        _btnSidebarToggle.Click += (_, _) => ToggleSidebar();
+        var toggleHost = new Panel { Dock = DockStyle.Right, Width = 44, BackColor = AppTheme.SidebarBg };
+        _btnSidebarToggle.Location = new Point(4, (TitleBarHeight - _btnSidebarToggle.Height) / 2);
+        toggleHost.Controls.Add(_btnSidebarToggle);
+
+        ShellIconButton Caption(string glyph, string tip, bool isClose = false)
+        {
+            var b = new ShellIconButton
+            {
+                Glyph = glyph,
+                Size = new Size(46, TitleBarHeight),
+                Dock = DockStyle.Left,
+                BackColor = AppTheme.SidebarBg,
+                GlyphColor = AppTheme.SidebarText,
+                FlatHover = true,
+                HotBackColor = isClose ? Color.FromArgb(196, 43, 28) : AppTheme.SidebarHover,
+                DownBackColor = isClose ? Color.FromArgb(150, 30, 20) : Color.FromArgb(51, 65, 85),
+                HotGlyphColor = isClose ? Color.White : Color.Empty,
+                AccessibleName = tip
+            };
+            _statusTip.SetToolTip(b, tip);
+            return b;
+        }
+
+        var btnClose = Caption("\uE8BB", "إغلاق", isClose: true);
+        btnClose.Click += (_, _) => Close();
+        _btnMaximize = Caption("\uE922", "تكبير");
+        _btnMaximize.Click += (_, _) => ToggleMaximize();
+        var btnMinimize = Caption("\uE921", "تصغير");
+        btnMinimize.Click += (_, _) => WindowState = FormWindowState.Minimized;
+        var captionHost = new Panel { Dock = DockStyle.Left, Width = 46 * 3, BackColor = AppTheme.SidebarBg };
+        // Dock.Left stacks in reverse add order: close ends up far left (RTL caption order).
+        captionHost.Controls.Add(btnMinimize);
+        captionHost.Controls.Add(_btnMaximize);
+        captionHost.Controls.Add(btnClose);
+
+        menu.Dock = DockStyle.Fill;
+        menu.AutoSize = false;
+        menu.GripStyle = ToolStripGripStyle.Hidden;
+        var itemH = TextRenderer.MeasureText("أبجد", menu.Font).Height + 8;
+        var padY = Math.Max(0, (TitleBarHeight - itemH) / 2);
+        menu.Padding = new Padding(4, padY, 4, Math.Max(0, TitleBarHeight - itemH - padY));
+
+        bar.Controls.Add(menu);
+        bar.Controls.Add(toggleHost);
+        bar.Controls.Add(markHost);
+        bar.Controls.Add(captionHost);
+
+        // The OS move loop swallows the second click, so detect double-click by timing.
+        var lastDown = DateTime.MinValue;
+        var lastPos = Point.Empty;
+        void DragOrMaximize(MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left)
+                return;
+            var now = DateTime.UtcNow;
+            var pos = Cursor.Position;
+            var slop = SystemInformation.DoubleClickSize;
+            var isDouble = (now - lastDown).TotalMilliseconds <= SystemInformation.DoubleClickTime
+                           && Math.Abs(pos.X - lastPos.X) <= slop.Width
+                           && Math.Abs(pos.Y - lastPos.Y) <= slop.Height;
+            lastDown = now;
+            lastPos = pos;
+            if (isDouble)
+            {
+                lastDown = DateTime.MinValue;
+                ToggleMaximize();
+                return;
+            }
+            ReleaseCapture();
+            SendMessage(Handle, WmNcLButtonDown, HtCaption, IntPtr.Zero);
+        }
+
+        bar.MouseDown += (_, e) => DragOrMaximize(e);
+        markHost.MouseDown += (_, e) => DragOrMaximize(e);
+        mark.MouseDown += (_, e) => DragOrMaximize(e);
+        toggleHost.MouseDown += (_, e) => DragOrMaximize(e);
+        menu.MouseDown += (_, e) =>
+        {
+            if (menu.GetItemAt(e.Location) is null)
+                DragOrMaximize(e);
+        };
+        return bar;
+    }
+
+    private void ToggleMaximize() =>
+        WindowState = WindowState == FormWindowState.Maximized
+            ? FormWindowState.Normal
+            : FormWindowState.Maximized;
+
+    private const int ResizeBorder = 5;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            // Custom title bar: keep the real caption/frame styles so the taskbar minimize/restore
+            // animation and snap work. WM_NCCALCSIZE (see WndProc) removes the non-client area,
+            // so nothing of the OS caption or frame is ever drawn.
+            const int WsCaption = 0x00C00000;
+            const int WsThickFrame = 0x00040000;
+            const int WsMinimizeBox = 0x00020000;
+            const int WsMaximizeBox = 0x00010000;
+            const int WsSysMenu = 0x00080000;
+            var cp = base.CreateParams;
+            cp.Style |= WsCaption | WsThickFrame | WsMinimizeBox | WsMaximizeBox | WsSysMenu;
+            return cp;
+        }
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (_btnMaximize is null)
+            return;
+        var maximized = WindowState == FormWindowState.Maximized;
+        Padding = maximized ? Padding.Empty : new Padding(ResizeBorder);
+        _btnMaximize.Glyph = maximized ? "\uE923" : "\uE922";
+        _btnMaximize.AccessibleName = maximized ? "استعادة" : "تكبير";
+        _statusTip.SetToolTip(_btnMaximize, maximized ? "استعادة" : "تكبير");
+        _btnMaximize.Invalidate();
+    }
+
+    private const int WmNcCalcSize = 0x83;
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmNcCalcSize && m.WParam != IntPtr.Zero)
+        {
+            // Client area = whole window: no OS caption or frame is drawn.
+            // A maximized thick-frame window overhangs the monitor by the frame width,
+            // so clamp the client to the monitor work area (keeps the taskbar visible).
+            if (IsHandleCreated && IsZoomed(Handle))
+            {
+                var proposed = Rectangle.FromLTRB(
+                    System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 0),
+                    System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 4),
+                    System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 8),
+                    System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 12));
+                var work = Screen.FromRectangle(proposed).WorkingArea;
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 0, work.Left);
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 4, work.Top);
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 8, work.Right);
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 12, work.Bottom);
+            }
+            m.Result = IntPtr.Zero;
+            return;
+        }
+        base.WndProc(ref m);
+        if (m.Msg != WmNcHitTest || WindowState != FormWindowState.Normal)
+            return;
+        var screen = new Point(unchecked((short)(long)m.LParam), unchecked((short)((long)m.LParam >> 16)));
+        var p = PointToClient(screen);
+        var left = p.X <= ResizeBorder;
+        var right = p.X >= ClientSize.Width - ResizeBorder;
+        var top = p.Y <= ResizeBorder;
+        var bottom = p.Y >= ClientSize.Height - ResizeBorder;
+        var hit = (top, bottom, left, right) switch
+        {
+            (true, _, true, _) => 13,  // HTTOPLEFT
+            (true, _, _, true) => 14,  // HTTOPRIGHT
+            (_, true, true, _) => 16,  // HTBOTTOMLEFT
+            (_, true, _, true) => 17,  // HTBOTTOMRIGHT
+            (true, _, _, _) => 12,     // HTTOP
+            (_, true, _, _) => 15,     // HTBOTTOM
+            (_, _, true, _) => 10,     // HTLEFT
+            (_, _, _, true) => 11,     // HTRIGHT
+            _ => 0
+        };
+        if (hit != 0)
+            m.Result = hit;
+    }
+
+    private const int WmNcHitTest = 0x84;
+    private const int WmNcLButtonDown = 0xA1;
+    private static readonly IntPtr HtCaption = 2;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsZoomed(IntPtr hWnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    private void ApplyMenuPermissions()
+    {
+        var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
+        foreach (var (key, item) in _menuItems)
+            item.Visible = CanOpenNav(key, allowed);
+        foreach (var group in _menuGroups)
+            group.Visible = group.DropDownItems.OfType<ToolStripMenuItem>().Any(i => CanOpenNav((string)i.Tag!, allowed));
+    }
+
+    private void ToggleSidebar() => ApplySidebarVisibility(_sidebar.Visible, persist: true);
+
+    private void ApplySidebarVisibility(bool hidden, bool persist)
+    {
+        _sidebar.Visible = !hidden;
+        // ClosePane / OpenPane glyphs.
+        _btnSidebarToggle.Glyph = hidden ? "\uE8A0" : "\uE89F";
+        _btnSidebarToggle.AccessibleName = hidden ? "إظهار القائمة" : "إخفاء القائمة";
+        _statusTip.SetToolTip(_btnSidebarToggle, hidden ? "إظهار القائمة" : "إخفاء القائمة");
+        _btnSidebarToggle.Invalidate();
+        _menuToggleSidebar.Text = hidden ? "إظهار القائمة الجانبية" : "إخفاء القائمة الجانبية";
+        if (persist)
+            ShellPreferences.SetSidebarHidden(_services.CurrentUser?.Id, hidden);
+    }
+
+    public bool SidebarVisibleForTests => _sidebar.Visible;
 
     private void RefreshBrandHeader()
     {
@@ -773,6 +1159,11 @@ public sealed class MainForm : KryptonForm
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == (Keys.Control | Keys.B))
+        {
+            ToggleSidebar();
+            return true;
+        }
         if (_activeKey == "pos" && _screens.TryGetValue("pos", out var ctrl) && ctrl is PosControl pos)
         {
             if (pos.HandleShortcut(keyData))
@@ -826,7 +1217,7 @@ public sealed class MainForm : KryptonForm
 
         _lblStatus.Text = text;
         _lblStatus.ForeColor = color;
-        _lblStatus.AutoEllipsis = false;
+        _lblStatus.AutoEllipsis = true;
         _lblStatus.Cursor = _statusPending > 0 ? Cursors.Hand : Cursors.Default;
         _statusTip.SetToolTip(_lblStatus, _statusPending > 0 ? text + "\nيفتح تبويب المزامنة داخل الإعدادات." : text);
         LayoutChrome();

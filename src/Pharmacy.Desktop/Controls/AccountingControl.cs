@@ -12,6 +12,8 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
     private readonly KryptonComboBox _cmb = new();
     private readonly KryptonDataGridView _grid = new();
     private readonly Label _summary = new();
+    private readonly FinancialAccountsPanel _financialAccounts;
+    private readonly FinancialTransfersPanel _transfers;
 
     public AccountingControl(AppServices services)
     {
@@ -20,6 +22,8 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         BackColor = AppTheme.CanvasBg;
         Padding = new Padding(12);
         RightToLeft = RightToLeft.No;
+
+        var reportsPage = new Panel { BackColor = AppTheme.CanvasBg };
 
         var filter = AppTheme.CreateCardPanel(new Padding(12));
         filter.Dock = DockStyle.Top;
@@ -31,7 +35,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
             "دفتر الأستاذ", "ملخص الصندوق اليومي", "القنوات غير النقدية", "مسؤولية الموظفين", "فحص الأرصدة التشغيلي"
         ]);
         _cmb.SelectedIndex = 0;
-        _cmb.SelectedIndexChanged += (_, _) => RefreshData();
+        _cmb.SelectedIndexChanged += (_, _) => RefreshReport();
         _cmb.Dock = DockStyle.Right;
         _cmb.Width = 240;
         _summary.Dock = DockStyle.Fill;
@@ -48,14 +52,33 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         card.Dock = DockStyle.Fill;
         card.Controls.Add(_grid);
 
-        Controls.Add(card);
-        Controls.Add(filter);
+        reportsPage.Controls.Add(card);
+        reportsPage.Controls.Add(filter);
+
+        _financialAccounts = new FinancialAccountsPanel(services);
+        _transfers = new FinancialTransfersPanel(services);
+        _financialAccounts.TransferPosted += (_, _) => _transfers.RefreshData();
+        _transfers.TransfersChanged += (_, _) => _financialAccounts.RefreshData();
+
+        var tabs = new PharmacyTabHost();
+        tabs.AddPage("التقارير المحاسبية", reportsPage);
+        tabs.AddPage("الحسابات المالية", _financialAccounts);
+        tabs.AddPage("التحويلات", _transfers);
+        tabs.AlignTabsForArabic();
+        Controls.Add(tabs);
     }
 
     public void RefreshData()
     {
         if (_services.CurrentUser is not null)
             Pharmacy.Core.Security.OperationAuthorization.Require(_services.CurrentUser, Pharmacy.Core.Security.PharmacyOperation.AccountingReports);
+        RefreshReport();
+        _financialAccounts.RefreshData();
+        _transfers.RefreshData();
+    }
+
+    private void RefreshReport()
+    {
         var cur = _services.CurrentSettings.CurrencySymbol;
         var from = DateTime.Today.AddDays(-30);
         var to = DateTime.Today;
