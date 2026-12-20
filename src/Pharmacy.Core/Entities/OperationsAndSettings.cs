@@ -43,6 +43,7 @@ public static class AppNavKeys
 {
     public const string Dashboard = "dashboard";
     public const string Pos = "pos";
+    public const string SalesLog = "sales-log";
     public const string QuickReturn = "quick-return";
     public const string DebtCollection = "customer-debt-collection";
     public const string Inventory = "inventory";
@@ -64,6 +65,7 @@ public static class AppNavKeys
     [
         (Dashboard, "لوحة التحكم"),
         (Pos, "نقطة البيع"),
+        (SalesLog, "سجل المبيعات"),
         (QuickReturn, "مرتجع سريع"),
         (DebtCollection, "تحصيل ديون العملاء"),
         (Customers, "العملاء"),
@@ -79,7 +81,7 @@ public static class AppNavKeys
         (Settings, "الإعدادات")
     ];
 
-    public static readonly string[] DailyOpsKeys = [Dashboard, Pos, QuickReturn, DebtCollection, Customers, Cashbox];
+    public static readonly string[] DailyOpsKeys = [Dashboard, Pos, SalesLog, QuickReturn, DebtCollection, Customers, Cashbox];
     public static readonly string[] StockSupplyKeys = [Inventory, InventoryCount, Purchases, PurchaseReturn, Suppliers];
     public static readonly string[] AdminKeys = [Reports, Accounting, Users, Settings];
 
@@ -87,7 +89,7 @@ public static class AppNavKeys
         All.Select(x => x.Key).ToArray();
 
     public static readonly string[] CashierDefaults =
-        [Dashboard, Pos, QuickReturn, DebtCollection, Customers, Cashbox, Inventory, InventoryCount];
+        [Dashboard, Pos, SalesLog, QuickReturn, DebtCollection, Customers, Cashbox, Inventory, InventoryCount];
 
     public static string Serialize(IEnumerable<string> keys) =>
         string.Join(",", keys.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct(StringComparer.OrdinalIgnoreCase));
@@ -107,14 +109,10 @@ public static class AppNavKeys
         if (user is null)
             return new HashSet<string>(CashierDefaults, StringComparer.OrdinalIgnoreCase);
 
+        // Stored tabs only: holding one tab never grants another (Settings no longer implies Users).
         var parsed = Parse(user.AllowedTabs);
         if (parsed.Count > 0)
-        {
-            // Users used to live under Settings — keep access if Settings was granted.
-            if (parsed.Contains(Settings) && !parsed.Contains(Users))
-                parsed.Add(Users);
             return parsed;
-        }
 
         return user.Role == UserRoles.Admin
             ? new HashSet<string>(AdminDefaults, StringComparer.OrdinalIgnoreCase)
@@ -161,4 +159,7 @@ public sealed class PharmacySettings
     public string CloudApiToken { get; set; } = string.Empty;
     public bool SyncEnabled { get; set; } = true;
     public string LastAutoBackupDate { get; set; } = string.Empty; // yyyy-MM-dd
+    public int ExpiryAlertDays { get; set; } = Sales.SaleAlertRules.DefaultExpiryAlertDays;
+    public decimal DiscountAlertPercent { get; set; } = Sales.SaleAlertRules.DefaultDiscountAlertPercent;
+    public string CreditLimitMode { get; set; } = Sales.CustomerCreditRules.ModeWarn;
 }

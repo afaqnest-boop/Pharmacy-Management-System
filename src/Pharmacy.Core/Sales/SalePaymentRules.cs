@@ -160,6 +160,17 @@ public static class SalePaymentRules
         return SalePaymentStatuses.Partial;
     }
 
+    /// <summary>
+    /// Status after payments and debt deductions: nothing left to collect is «مدفوعة بالكامل»,
+    /// otherwise partial when any money was collected.
+    /// </summary>
+    public static string StatusFromSettlement(long netTotalMinor, long paidMinor, long debtCancelledMinor)
+    {
+        if (netTotalMinor - paidMinor - debtCancelledMinor <= 0) return SalePaymentStatuses.Paid;
+        if (paidMinor <= 0) return SalePaymentStatuses.Unpaid;
+        return SalePaymentStatuses.Partial;
+    }
+
     public static string DescribePaymentStatus(string status) => status switch
     {
         SalePaymentStatuses.Paid => "مدفوعة بالكامل",

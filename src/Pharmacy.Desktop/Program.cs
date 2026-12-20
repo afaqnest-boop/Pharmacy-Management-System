@@ -1,4 +1,5 @@
 using Krypton.Toolkit;
+using Pharmacy.Core.Entities;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Demo;
 using Pharmacy.Desktop.Forms;
@@ -106,7 +107,7 @@ internal static class Program
                 services.CurrentUser = login.AuthenticatedUser;
 
                 // Optional 1-step welcome card on very first launch (zero-config experience)
-                if (!services.CurrentSettings.FirstRunCompleted)
+                if (!services.CurrentSettings.FirstRunCompleted && services.CanOpenScreen(AppNavKeys.Settings))
                 {
                     using var welcome = new FirstRunWelcomeForm(services);
                     welcome.ShowDialog();

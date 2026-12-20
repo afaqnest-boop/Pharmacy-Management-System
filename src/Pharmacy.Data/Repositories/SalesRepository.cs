@@ -17,10 +17,12 @@ public sealed partial class SalesRepository
     private readonly SqliteConnectionFactory _factory;
     private readonly SqliteUnitOfWork _uow;
 
-    private const string SaleHeaderColumns = """
+    // Invoices settled by debt deductions before the status was refreshed on write still read as «مدفوعة بالكامل».
+    private static readonly string SaleHeaderColumns = $"""
         s.Id, s.PharmacyId, s.DeviceId, s.InvoiceNumber, s.SaleDateUtc, s.CustomerId, s.CustomerName,
         s.SubtotalMinor, s.DiscountMinor, s.DiscountReason, s.NetTotalMinor, s.PaidAmountMinor, s.ChangeAmountMinor,
-        s.PaymentStatus, s.PaymentMethod, s.ClientRequestId, s.Status, s.CashierUserId, u.FullName, s.CreatedAtUtc,
+        CASE WHEN s.Status = 'Completed' AND s.NetTotalMinor - s.PaidAmountMinor - {SaleDebtCancelledSql("s.Id")} <= 0
+             THEN 'Paid' ELSE s.PaymentStatus END, s.PaymentMethod, s.ClientRequestId, s.Status, s.CashierUserId, u.FullName, s.CreatedAtUtc,
         s.VoidedAtUtc, s.VoidedByUserId, vu.FullName, s.VoidReason
         """;
 
@@ -85,16 +87,20 @@ public sealed partial class SalesRepository
 
             string? customerId = string.IsNullOrWhiteSpace(request.CustomerId) ? null : request.CustomerId.Trim();
             string? customerName = string.IsNullOrWhiteSpace(request.CustomerName) ? null : request.CustomerName.Trim();
+            long customerBalance = 0;
+            long customerCreditLimit = 0;
             if (customerId is not null)
             {
                 using var custCmd = conn.CreateCommand();
                 custCmd.Transaction = tx;
-                custCmd.CommandText = "SELECT Name FROM Customers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
+                custCmd.CommandText = "SELECT Name, BalanceMinor, CreditLimitMinor FROM Customers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
                 custCmd.Parameters.AddWithValue("@Id", customerId);
-                var nameObj = custCmd.ExecuteScalar();
-                if (nameObj is null)
+                using var cr = custCmd.ExecuteReader();
+                if (!cr.Read())
                     throw new InvalidOperationException("العميل المحدد غير موجود.");
-                customerName = nameObj.ToString();
+                customerName = cr.GetString(0);
+                customerBalance = cr.GetInt64(1);
+                customerCreditLimit = cr.GetInt64(2);
             }
 
             foreach (var reqItem in request.Items)
@@ -111,6 +117,8 @@ public sealed partial class SalesRepository
                 var packagingQty = reqItem.Quantity;
                 var baseQty = PackagingUnitRules.ToBaseQuantity(reqItem.Quantity, packFactor);
                 var baseUnitPrice = PackagingUnitRules.ToBaseUnitPrice(reqItem.UnitPriceMinor, packFactor);
+                // The customer pays price × entered quantity; batch slices share it without losing the rounding remainder.
+                var requestLineTotal = PackagingUnitRules.LineTotal(reqItem.UnitPriceMinor, packagingQty);
 
                 // Lookup medicine name
                 string medicineName;
@@ -158,6 +166,7 @@ public sealed partial class SalesRepository
                 {
                     if (remainingToDispense <= 0) break;
                     var take = Math.Min(remainingToDispense, qtyRemaining);
+                    var takenBefore = baseQty - remainingToDispense;
                     remainingToDispense -= take;
 
                     using (var updBatch = conn.CreateCommand())
@@ -181,7 +190,7 @@ public sealed partial class SalesRepository
                         }
                     }
 
-                    var lineTotal = baseUnitPrice * take;
+                    var lineTotal = PackagingUnitRules.LineTotalShare(requestLineTotal, takenBefore, take, baseQty);
                     subtotalMinor += lineTotal;
 
                     saleItems.Add(new SaleItem
@@ -225,6 +234,17 @@ public sealed partial class SalesRepository
             var netTotalMinor = subtotalMinor - request.DiscountMinor;
             var paymentMethod = string.IsNullOrWhiteSpace(request.PaymentMethod) ? PaymentMethods.Cash : request.PaymentMethod;
             var payment = SalePaymentRules.ComputeCheckoutPayment(netTotalMinor, request.PaidAmountMinor, customerId is not null, paymentMethod);
+            if (customerId is not null && payment.RemainingMinor > 0)
+            {
+                var credit = CustomerCreditRules.Evaluate(customerCreditLimit, customerBalance, payment.RemainingMinor);
+                if (credit.Exceeds
+                    && CustomerCreditRules.NormalizeMode(ReadAppSetting(conn, tx, "CreditLimitMode")) == CustomerCreditRules.ModeBlock)
+                {
+                    var currency = ReadAppSetting(conn, tx, "CurrencySymbol");
+                    throw new InvalidOperationException(CustomerCreditRules.BlockedMessage(
+                        credit, string.IsNullOrWhiteSpace(currency) ? Money.DefaultSymbol : currency));
+                }
+            }
 
             string? cashierName = null;
             using (var uCmd = conn.CreateCommand())
@@ -379,6 +399,8 @@ public sealed partial class SalesRepository
             var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.SaleVoid);
             if (SaleHasReturn(conn, tx, saleId))
                 throw new InvalidOperationException(SaleVoidRules.HasReturnMessage);
+            if (SaleHasQuickDebtDeduction(conn, tx, saleId))
+                throw new InvalidOperationException(SaleVoidRules.HasDebtDeductionMessage);
             var now = UtcClock.NowIso();
             var (pharmacyId, deviceId, _) = SqliteUnitOfWork.GetSyncIdentity(conn, tx);
 
@@ -411,8 +433,8 @@ public sealed partial class SalesRepository
             using (var header = conn.CreateCommand())
             {
                 header.Transaction = tx;
-                header.CommandText = """
-                    SELECT InvoiceNumber, CustomerId, NetTotalMinor, PaidAmountMinor
+                header.CommandText = $"""
+                    SELECT InvoiceNumber, CustomerId, NetTotalMinor, PaidAmountMinor, {SaleDebtCancelledSql("Sales.Id")}
                     FROM Sales WHERE Id = @Id;
                     """;
                 header.Parameters.AddWithValue("@Id", saleId);
@@ -423,9 +445,13 @@ public sealed partial class SalesRepository
                 customerId = r.IsDBNull(1) ? null : r.GetString(1);
                 var net = r.GetInt64(2);
                 var paid = r.GetInt64(3);
+                var debtCancelled = r.GetInt64(4);
                 if (paid != 0)
-                    throw new InvalidOperationException(SaleVoidRules.CollectedMoneyMessage);
-                remainingMinor = net - paid;
+                    throw new InvalidOperationException(SaleVoidRules.CollectedRejectionMessage(net, paid));
+                if (debtCancelled != 0)
+                    throw new InvalidOperationException(SaleVoidRules.HasDebtDeductionMessage);
+                // Only what the customer still owes on this invoice leaves their balance.
+                remainingMinor = net - paid - debtCancelled;
             }
 
             var items = new List<(string MedicineId, string BatchId, int Qty, long Cost)>();
@@ -507,39 +533,22 @@ public sealed partial class SalesRepository
 
     public List<Sale> Search(SaleHistoryQuery query)
     {
-        if (query.Status is { Length: > 0 } status
-            && status != SaleStatuses.Completed
-            && status != SaleStatuses.Voided)
-            throw new ArgumentException("حالة الفاتورة غير معروفة.");
-
         var limit = query.Limit <= 0
             ? SaleVoidRules.MaxHistoryResults
             : Math.Min(query.Limit, SaleVoidRules.MaxHistoryResults);
-        var (fromIso, toIso) = ToLocalDateRange(query.LocalFrom, query.LocalTo);
-        var text = string.IsNullOrWhiteSpace(query.Text) ? null : query.Text.Trim();
 
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        var statusFilter = string.IsNullOrWhiteSpace(query.Status) ? "" : "AND s.Status = @Status";
-        var textFilter = text is null
-            ? ""
-            : "AND (s.InvoiceNumber LIKE @Text ESCAPE '\\' OR IFNULL(s.CustomerName, '') LIKE @Text ESCAPE '\\')";
+        var where = BuildHistoryFilter(cmd, query);
         cmd.CommandText = $"""
             SELECT {SaleHeaderColumns}
             {SaleHeaderFrom}
-            WHERE s.SaleDateUtc >= @From AND s.SaleDateUtc < @To
-              {statusFilter}
-              {textFilter}
+            {where}
             ORDER BY s.SaleDateUtc DESC, s.InvoiceNumber DESC
-            LIMIT @Limit;
+            LIMIT @Limit OFFSET @Offset;
             """;
-        cmd.Parameters.AddWithValue("@From", fromIso);
-        cmd.Parameters.AddWithValue("@To", toIso);
         cmd.Parameters.AddWithValue("@Limit", limit);
-        if (!string.IsNullOrWhiteSpace(query.Status))
-            cmd.Parameters.AddWithValue("@Status", query.Status);
-        if (text is not null)
-            cmd.Parameters.AddWithValue("@Text", "%" + EscapeLike(text) + "%");
+        cmd.Parameters.AddWithValue("@Offset", Math.Max(0, query.Offset));
 
         var list = new List<Sale>();
         using var r = cmd.ExecuteReader();
@@ -547,11 +556,67 @@ public sealed partial class SalesRepository
         return list;
     }
 
+    /// <summary>Total rows matching the history filters (ignores Limit/Offset).</summary>
+    public int CountSearch(SaleHistoryQuery query)
+    {
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        var where = BuildHistoryFilter(cmd, query);
+        cmd.CommandText = $"SELECT COUNT(*) {SaleHeaderFrom} {where};";
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    /// <summary>Local calendar dates of the oldest and newest invoice, or nulls when there are none.</summary>
+    public (DateTime? OldestLocal, DateTime? NewestLocal) GetSaleDateBounds()
+    {
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT MIN(SaleDateUtc), MAX(SaleDateUtc) FROM Sales;";
+        using var r = cmd.ExecuteReader();
+        if (!r.Read() || r.IsDBNull(0) || r.IsDBNull(1))
+            return (null, null);
+        return (ToLocalDate(r.GetString(0)), ToLocalDate(r.GetString(1)));
+
+        static DateTime ToLocalDate(string iso) =>
+            DateTime.Parse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal)
+                .ToLocalTime().Date;
+    }
+
+    private static string BuildHistoryFilter(SqliteCommand cmd, SaleHistoryQuery query)
+    {
+        if (query.Status is { Length: > 0 } status
+            && status != SaleStatuses.Completed
+            && status != SaleStatuses.Voided)
+            throw new ArgumentException("حالة الفاتورة غير معروفة.");
+
+        var (fromIso, toIso) = ToLocalDateRange(query.LocalFrom, query.LocalTo);
+        var text = string.IsNullOrWhiteSpace(query.Text) ? null : query.Text.Trim();
+        cmd.Parameters.AddWithValue("@From", fromIso);
+        cmd.Parameters.AddWithValue("@To", toIso);
+        var statusFilter = "";
+        if (!string.IsNullOrWhiteSpace(query.Status))
+        {
+            statusFilter = "AND s.Status = @Status";
+            cmd.Parameters.AddWithValue("@Status", query.Status);
+        }
+        var textFilter = "";
+        if (text is not null)
+        {
+            textFilter = "AND (s.InvoiceNumber LIKE @Text ESCAPE '\\' OR IFNULL(s.CustomerName, '') LIKE @Text ESCAPE '\\')";
+            cmd.Parameters.AddWithValue("@Text", "%" + EscapeLike(text) + "%");
+        }
+        return $"""
+            WHERE s.SaleDateUtc >= @From AND s.SaleDateUtc < @To
+              {statusFilter}
+              {textFilter}
+            """;
+    }
+
     private static string ExplainVoidRejection(SqliteConnection conn, SqliteTransaction tx, string saleId)
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "SELECT Status, PaidAmountMinor FROM Sales WHERE Id = @Id;";
+        cmd.CommandText = "SELECT Status, PaidAmountMinor, NetTotalMinor FROM Sales WHERE Id = @Id;";
         cmd.Parameters.AddWithValue("@Id", saleId);
         using var r = cmd.ExecuteReader();
         if (!r.Read())
@@ -559,7 +624,7 @@ public sealed partial class SalesRepository
         if (r.GetString(0) == SaleStatuses.Voided)
             return SaleVoidRules.AlreadyVoidedMessage;
         if (r.GetInt64(1) > 0)
-            return SaleVoidRules.CollectedMoneyMessage;
+            return SaleVoidRules.CollectedRejectionMessage(r.GetInt64(2), r.GetInt64(1));
         return SaleVoidRules.NotVoidableMessage;
     }
 
@@ -575,6 +640,43 @@ public sealed partial class SalesRepository
             """;
         cmd.Parameters.AddWithValue("@Id", saleId);
         return cmd.ExecuteScalar() is not null;
+    }
+
+    private static bool SaleHasQuickDebtDeduction(SqliteConnection conn, SqliteTransaction tx, string saleId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT 1 FROM QuickSaleReturnSales WHERE SaleId = @Id LIMIT 1;";
+        cmd.Parameters.AddWithValue("@Id", saleId);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    /// <summary>Re-derives the cached payment status from net, collected money and debt deductions.</summary>
+    internal static void RefreshSalePaymentStatus(SqliteConnection conn, SqliteTransaction tx, string saleId)
+    {
+        long net, paid, debt;
+        using (var read = conn.CreateCommand())
+        {
+            read.Transaction = tx;
+            read.CommandText = $"""
+                SELECT NetTotalMinor, PaidAmountMinor, {SaleDebtCancelledSql("Sales.Id")}
+                FROM Sales WHERE Id = @Id AND Status = 'Completed';
+                """;
+            read.Parameters.AddWithValue("@Id", saleId);
+            using var r = read.ExecuteReader();
+            if (!r.Read())
+                return;
+            net = r.GetInt64(0);
+            paid = r.GetInt64(1);
+            debt = r.GetInt64(2);
+        }
+
+        using var upd = conn.CreateCommand();
+        upd.Transaction = tx;
+        upd.CommandText = "UPDATE Sales SET PaymentStatus = @Status WHERE Id = @Id AND PaymentStatus <> @Status;";
+        upd.Parameters.AddWithValue("@Status", SalePaymentRules.StatusFromSettlement(net, paid, debt));
+        upd.Parameters.AddWithValue("@Id", saleId);
+        upd.ExecuteNonQuery();
     }
 
     private static (string FromIso, string ToExclusiveIso) ToLocalDateRange(DateTime localFrom, DateTime localTo)
@@ -627,7 +729,7 @@ public sealed partial class SalesRepository
             {SaleHeaderFrom}
             WHERE s.CustomerId = @CustomerId
               AND s.Status = 'Completed'
-              {(outstandingOnly ? "AND s.PaymentStatus IN ('Unpaid', 'Partial')" : "")}
+              {(outstandingOnly ? $"AND s.NetTotalMinor - s.PaidAmountMinor - {SaleDebtCancelledSql("s.Id")} > 0" : "")}
             ORDER BY s.SaleDateUtc DESC;
             """;
         cmd.Parameters.AddWithValue("@CustomerId", customerId);
@@ -682,7 +784,7 @@ public sealed partial class SalesRepository
         using var conn = _factory.OpenConnection();
         using var custCmd = conn.CreateCommand();
         custCmd.CommandText = """
-            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc
+            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc, CreditLimitMinor
             FROM Customers WHERE Id = @Id LIMIT 1;
             """;
         custCmd.Parameters.AddWithValue("@Id", customerId);
@@ -701,7 +803,8 @@ public sealed partial class SalesRepository
             RowVersion = cr.GetInt64(6),
             CreatedAtUtc = cr.GetString(7),
             UpdatedAtUtc = cr.GetString(8),
-            DeletedAtUtc = cr.IsDBNull(9) ? null : cr.GetString(9)
+            DeletedAtUtc = cr.IsDBNull(9) ? null : cr.GetString(9),
+            CreditLimitMinor = cr.GetInt64(10)
         };
         cr.Close();
 
@@ -962,17 +1065,13 @@ public sealed partial class SalesRepository
                 upd.Transaction = tx;
                 upd.CommandText = """
                     UPDATE Sales
-                    SET PaidAmountMinor = PaidAmountMinor + @Amount,
-                        PaymentStatus = CASE
-                            WHEN PaidAmountMinor + @Amount >= NetTotalMinor THEN 'Paid'
-                            WHEN PaidAmountMinor + @Amount <= 0 THEN 'Unpaid'
-                            ELSE 'Partial'
-                        END
+                    SET PaidAmountMinor = PaidAmountMinor + @Amount
                     WHERE Id = @SaleId;
                     """;
                 upd.Parameters.AddWithValue("@Amount", alloc.AmountMinor);
                 upd.Parameters.AddWithValue("@SaleId", alloc.SaleId);
                 upd.ExecuteNonQuery();
+                RefreshSalePaymentStatus(conn, tx, alloc.SaleId);
             }
 
             foreach (var alloc in request.Allocations.Where(a => !string.IsNullOrWhiteSpace(a.OpeningDebtId)))
@@ -1021,6 +1120,15 @@ public sealed partial class SalesRepository
                 payment.Id);
             AccountingPoster.PostSalePayment(conn, tx, payment);
             return payment;
+    }
+
+    private static string? ReadAppSetting(SqliteConnection conn, SqliteTransaction tx, string key)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT Value FROM AppSettings WHERE Key = @Key AND IsEncrypted = 0 LIMIT 1;";
+        cmd.Parameters.AddWithValue("@Key", key);
+        return cmd.ExecuteScalar() as string;
     }
 
     private static string? FindSaleIdByClientRequest(SqliteConnection conn, SqliteTransaction tx, string clientRequestId)
@@ -1091,6 +1199,13 @@ public sealed partial class SalesRepository
                 PackagingFactor = ir.IsDBNull(11) ? 1 : Math.Max(1, ir.GetInt32(11))
             });
         }
+        ir.Close();
+
+        using var debtCmd = conn.CreateCommand();
+        debtCmd.Transaction = tx;
+        debtCmd.CommandText = $"SELECT {SaleDebtCancelledSql("@SaleId")};";
+        debtCmd.Parameters.AddWithValue("@SaleId", saleId);
+        sale.ReturnDebtCancelledMinor = Convert.ToInt64(debtCmd.ExecuteScalar());
 
         return sale;
     }

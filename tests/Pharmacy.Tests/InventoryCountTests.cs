@@ -12,15 +12,17 @@ namespace Pharmacy.Tests;
 public sealed class InventoryCountTests
 {
     [Fact]
-    public void ComputeAppliedDelta_CapsShortageAtBook_AndPassesSurplus()
+    public void ShortageCapPolicy_CapsShortageAtBook_AndPassesSurplus_ButIsNotActive()
     {
-        Assert.Equal(0, InventoryCountRules.ComputeAppliedDelta(10, 10));
-        Assert.Equal(3, InventoryCountRules.ComputeAppliedDelta(10, 13));
-        Assert.Equal(-4, InventoryCountRules.ComputeAppliedDelta(10, 6));
-        Assert.Equal(-10, InventoryCountRules.ComputeAppliedDelta(10, 0));
-        Assert.Equal(-10, InventoryCountRules.ComputeAppliedDelta(10, -5)); // counted clamped by caller; delta still capped
-        Assert.Equal(0, InventoryCountRules.ComputeAppliedDelta(0, 0));
-        Assert.Equal(2, InventoryCountRules.ComputeAppliedDelta(0, 2));
+        Assert.False(InventoryShortageCapPolicy.Enabled);
+        Assert.Equal(0, InventoryShortageCapPolicy.CapShortageAtBook(10, 10));
+        Assert.Equal(3, InventoryShortageCapPolicy.CapShortageAtBook(10, 13));
+        Assert.Equal(-4, InventoryShortageCapPolicy.CapShortageAtBook(10, 6));
+        Assert.Equal(-10, InventoryShortageCapPolicy.CapShortageAtBook(10, 0));
+        Assert.Equal(-10, InventoryShortageCapPolicy.CapShortageAtBook(10, -5)); // counted clamped by caller; delta still capped
+        Assert.Equal(0, InventoryShortageCapPolicy.CapShortageAtBook(0, 0));
+        Assert.Equal(2, InventoryShortageCapPolicy.CapShortageAtBook(0, 2));
+        Assert.Null(typeof(InventoryCountRules).GetMethod("ComputeAppliedDelta"));
     }
 
     [Fact]

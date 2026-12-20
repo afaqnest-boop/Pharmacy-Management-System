@@ -88,7 +88,7 @@ public sealed class SaleVoidAndHistoryTests
         var partialQty = fx.Medicines.GetById(med.Id)!.TotalQuantity;
         var partialPayments = PaymentCount(fx, partial.Id);
         var partialEx = Assert.Throws<InvalidOperationException>(() => fx.Sales.VoidSale(partial.Id, "إلغاء جزئي", admin.Id));
-        Assert.Equal(SaleVoidRules.CollectedMoneyMessage, partialEx.Message);
+        Assert.Equal(SaleVoidRules.PartiallyPaidMessage, partialEx.Message);
         var partialReloaded = fx.Sales.GetById(partial.Id)!;
         Assert.Equal(SaleStatuses.Completed, partialReloaded.Status);
         Assert.Equal(400, partialReloaded.PaidAmountMinor);
@@ -307,7 +307,7 @@ public sealed class SaleVoidAndHistoryTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () => await voidAttempt);
         await writer.WaitAsync(TimeSpan.FromSeconds(8));
         Assert.Null(writerError);
-        Assert.Equal(SaleVoidRules.CollectedMoneyMessage, ex.Message);
+        Assert.Equal(SaleVoidRules.PartiallyPaidMessage, ex.Message);
         var stored = fx.Sales.GetById(sale.Id)!;
         Assert.Equal(SaleStatuses.Completed, stored.Status);
         Assert.Equal(100, stored.PaidAmountMinor);

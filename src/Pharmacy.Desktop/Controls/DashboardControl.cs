@@ -21,9 +21,13 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
     private readonly TableLayoutPanel _lower;
     private readonly TableLayoutPanel _root;
 
-    public DashboardControl(AppServices services)
+    private readonly Action<string>? _navigate;
+
+    /// <param name="navigate">Opens a sidebar tab by <see cref="AppNavKeys"/> key.</param>
+    public DashboardControl(AppServices services, Action<string>? navigate = null)
     {
         _services = services;
+        _navigate = navigate;
         Dock = DockStyle.Fill;
         BackColor = AppTheme.CanvasBg;
         RightToLeft = RightToLeft.No;
@@ -123,13 +127,7 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
         return card;
     }
 
-    private void OpenSalesHistory()
-    {
-        using var dlg = new SalesHistoryForm(_services);
-        AppTheme.PolishText(dlg);
-        dlg.ShowDialog(FindForm());
-        RefreshData();
-    }
+    private void OpenSalesHistory() => _navigate?.Invoke(AppNavKeys.SalesLog);
 
     private void Arrange()
     {
@@ -175,7 +173,8 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
         var summary = _services.Reports.GetDashboardSummary(today);
         var inventoryValue = _services.Reports.GetInventoryValueMinor();
         var low = _services.Reports.GetLowStockAlerts();
-        var expiring = _services.Reports.GetExpiryAlerts(90);
+        var alertDays = _services.CurrentSettings.ExpiryAlertDays;
+        var expiring = _services.Reports.GetExpiryAlerts(alertDays);
 
         var salesNote = summary.TodaySalesCount == 0
             ? "لا توجد فواتير اليوم"
@@ -205,7 +204,7 @@ public sealed class DashboardControl : UserControl, IRefreshableScreen
             low.Count == 0 ? "لا توجد نواقص" : low[0].ArabicName);
         _cardExpiry.Set(
             summary.ExpiringSoonCount.ToString("N0"),
-            expiring.Count == 0 ? "لا توجد تشغيلات خلال 90 يوماً" : $"{expiring[0].ArabicName} · {expiring[0].ExpiryDate}");
+            expiring.Count == 0 ? $"لا توجد تشغيلات خلال {alertDays} يوماً" : $"{expiring[0].ArabicName} · {expiring[0].ExpiryDate}");
 
         var from = today.AddDays(-6);
         var financial = _services.Reports.GetFinancialSummary(from, today);

@@ -11,6 +11,8 @@ public sealed class Customer
     public long BalanceMinor { get; set; }
     /// <summary>Used only when registering a new customer. Ignored on edit.</summary>
     public long OpeningDebtMinor { get; set; }
+    /// <summary>Optional credit limit (minor units). Zero means no limit.</summary>
+    public long CreditLimitMinor { get; set; }
     /// <summary>Optional idempotency key for a new-customer registration that records opening debt.</summary>
     public string? ClientRequestId { get; set; }
     public long RowVersion { get; set; } = 1;

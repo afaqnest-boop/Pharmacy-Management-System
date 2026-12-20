@@ -124,13 +124,18 @@ public sealed class SidebarNavigationUiTests
             main.ReloadNavigationForCurrentUser();
             Application.DoEvents();
 
-            Assert.True(Section(main, "الإدارة").Visible);
+            // The Settings tab alone is not enough: the screen also requires the Admin role.
+            Assert.False(Section(main, "الإدارة").Visible);
             Assert.True(Section(main, "التشغيل اليومي").Visible);
             Assert.False(Nav(main, "nav_settings").Visible);
             main.ToggleNavSectionForTests("الإدارة");
             main.ToggleNavSectionForTests("التشغيل اليومي");
             Application.DoEvents();
-            Assert.True(Nav(main, "nav_settings").Visible);
+            Assert.False(Nav(main, "nav_settings").Visible);
+            Assert.False(Nav(main, "nav_users").Visible);
+            main.NavigateTo(AppNavKeys.Settings);
+            Application.DoEvents();
+            Assert.False(main.Controls.OfType<Control>().SelectMany(Flatten).OfType<Pharmacy.Desktop.Controls.SettingsControl>().Any());
             Assert.True(Nav(main, "nav_pos").Visible);
             Assert.True(Nav(main, "nav_quick-return").Visible);
             Assert.False(Nav(main, "nav_customers").Visible);

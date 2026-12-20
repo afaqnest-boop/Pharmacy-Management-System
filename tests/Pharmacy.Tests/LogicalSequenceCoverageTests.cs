@@ -118,6 +118,32 @@ public sealed class LogicalSequenceCoverageTests
     }
 
     [Fact]
+    public void Seq10b_DemoAutoBackups_GoToBackupsDemo_WhileLiveStaysInBackups()
+    {
+        var live = SqliteConnectionFactory.GetDefaultDatabasePath();
+        var demo = SqliteConnectionFactory.GetDemoDatabasePath();
+        Assert.EndsWith("pharmacy.db", live, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith("pharmacy-demo.db", demo, StringComparison.OrdinalIgnoreCase);
+
+        Assert.True(SqliteConnectionFactory.IsDemoDatabasePath(demo));
+        Assert.False(SqliteConnectionFactory.IsDemoDatabasePath(live));
+        Assert.False(SqliteConnectionFactory.IsDemoDatabasePath(null));
+
+        var liveBackups = SqliteConnectionFactory.GetDefaultBackupDirectory();
+        var demoBackups = SqliteConnectionFactory.GetDemoBackupDirectory();
+        Assert.Equal(Path.Combine(liveBackups, "Demo"), demoBackups);
+
+        using var fx = new TestDatabaseFixture();
+        Assert.False(fx.Factory.IsDemoDatabase);
+        Assert.Equal(liveBackups, fx.Factory.AutoBackupDirectory);
+
+        // Path-only check: constructing the factory does not open or create the demo database file.
+        var demoFactory = new SqliteConnectionFactory(demo);
+        Assert.True(demoFactory.IsDemoDatabase);
+        Assert.Equal(demoBackups, demoFactory.AutoBackupDirectory);
+    }
+
+    [Fact]
     public void Seq10_BackupPath_IsSeparateFromLivePharmacyDb()
     {
         var live = SqliteConnectionFactory.GetDefaultDatabasePath();

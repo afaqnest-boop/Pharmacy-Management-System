@@ -20,6 +20,10 @@ public sealed class SupplierAccountForm : KryptonForm
     private readonly Panel _payBar = new();
     private readonly Panel _footer = new();
     private SupplierAccount _account = new();
+    private const string OpeningRowPrefix = "opening:";
+
+    public int OutstandingRowCount => _gridOutstanding.Rows.Count;
+    public string SummaryText => _lblSummary.Text.TrimStart('\u200F');
 
     public SupplierAccountForm(AppServices services, string supplierId)
     {
@@ -37,7 +41,7 @@ public sealed class SupplierAccountForm : KryptonForm
         _lblSummary = new Label
         {
             Dock = DockStyle.Top,
-            Height = 84,
+            Height = 108,
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextPrimary,
             Padding = new Padding(16, 10, 16, 10),
@@ -192,7 +196,10 @@ public sealed class SupplierAccountForm : KryptonForm
             (string.IsNullOrWhiteSpace(s.Phone) ? "" : $"  |  هاتف: {s.Phone}") +
             $"\nإجمالي المشتريات: {Money.Format(s.TotalPurchasesMinor, cur)}" +
             $"  ·  المدفوع: {Money.Format(s.TotalPaidMinor, cur)}" +
-            $"  ·  المستحق: {Money.Format(s.BalanceMinor, cur)}";
+            $"  ·  المستحق: {Money.Format(s.BalanceMinor, cur)}" +
+            (_account.OpeningBalance is { } opening
+                ? $"\nالرصيد الافتتاحي: {Money.Format(opening.AmountMinor, cur)}  ·  المتبقي منه: {Money.Format(opening.RemainingMinor, cur)}"
+                : "");
 
         _gridPurchases.Rows.Clear();
         foreach (var p in _account.Purchases)
@@ -208,6 +215,18 @@ public sealed class SupplierAccountForm : KryptonForm
         }
 
         _gridOutstanding.Rows.Clear();
+        if (_account.OpeningBalance is { RemainingMinor: > 0 } due)
+        {
+            _gridOutstanding.Rows.Add(
+                OpeningRowPrefix + due.Id,
+                SupplierOpeningBalance.DisplayName,
+                UtcClock.FormatLocalDateTime(due.CreatedAtUtc),
+                Money.Format(due.AmountMinor, cur),
+                Money.Format(due.PaidAmountMinor, cur),
+                Money.Format(due.RemainingMinor, cur),
+                PurchaseReceivingRules.DescribePaymentStatus(
+                    PurchasePaymentRules.StatusFromAmounts(due.AmountMinor, due.PaidAmountMinor)));
+        }
         foreach (var p in _account.OutstandingPurchases)
         {
             _gridOutstanding.Rows.Add(
@@ -262,8 +281,21 @@ public sealed class SupplierAccountForm : KryptonForm
             return;
         }
 
-        var purchaseId = _gridOutstanding.SelectedRows[0].Cells["Id"].Value?.ToString();
-        var purchase = _account.OutstandingPurchases.FirstOrDefault(p => p.Id == purchaseId);
+        var rowId = _gridOutstanding.SelectedRows[0].Cells["Id"].Value?.ToString();
+        if (rowId is not null && rowId.StartsWith(OpeningRowPrefix, StringComparison.Ordinal))
+        {
+            if (_account.OpeningBalance is not { RemainingMinor: > 0 } opening) return;
+            using var openingDlg = new SupplierPaymentDialog(_services, _account.Supplier, opening);
+            AppTheme.PolishText(openingDlg);
+            if (openingDlg.ShowDialog(this) == DialogResult.OK)
+            {
+                _services.SyncCoordinator.NotifyLocalChange();
+                LoadAccount();
+            }
+            return;
+        }
+
+        var purchase = _account.OutstandingPurchases.FirstOrDefault(p => p.Id == rowId);
         if (purchase is null) return;
 
         using var dlg = new SupplierPaymentDialog(_services, _account.Supplier, purchase);

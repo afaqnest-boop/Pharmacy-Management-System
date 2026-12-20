@@ -47,6 +47,23 @@ public static class AccountingPoster
         });
     }
 
+    public static void PostSupplierOpeningBalance(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        SupplierOpeningBalance opening,
+        string responsibleUserId)
+    {
+        LedgerWriter.Post(conn, tx, new JournalEntryDraft
+        {
+            SourceType = JournalSourceTypes.SupplierOpeningBalance,
+            SourceId = opening.Id,
+            SourcePurpose = JournalPurposes.Post,
+            Description = "رصيد افتتاحي للمورد",
+            ResponsibleUserId = responsibleUserId,
+            Lines = PostingRules.SupplierOpeningBalance(opening.AmountMinor, opening.SupplierId)
+        });
+    }
+
     public static void PostSalePayment(SqliteConnection conn, SqliteTransaction tx, SalePayment payment)
     {
         LedgerWriter.Post(conn, tx, new JournalEntryDraft
@@ -152,7 +169,7 @@ public static class AccountingPoster
         });
     }
 
-    public static void PostPurchase(SqliteConnection conn, SqliteTransaction tx, Purchase purchase, long subtotalMinor)
+    public static void PostPurchase(SqliteConnection conn, SqliteTransaction tx, Purchase purchase, long subtotalMinor, long costRoundingMinor = 0)
     {
         LedgerWriter.Post(conn, tx, new JournalEntryDraft
         {
@@ -161,7 +178,7 @@ public static class AccountingPoster
             Description = "فاتورة مشتريات " + purchase.InvoiceNumber,
             ResponsibleUserId = purchase.RecordedByUserId,
             EntryDateUtc = purchase.PurchaseDateUtc,
-            Lines = PostingRules.Purchase(subtotalMinor, purchase.DiscountMinor, purchase.TotalCostMinor, purchase.SupplierId)
+            Lines = PostingRules.Purchase(subtotalMinor, purchase.DiscountMinor, purchase.TotalCostMinor, purchase.SupplierId, costRoundingMinor)
         });
     }
 

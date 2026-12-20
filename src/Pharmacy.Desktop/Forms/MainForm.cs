@@ -1,6 +1,7 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
 using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Services;
@@ -49,6 +50,10 @@ public sealed class MainForm : Form
 
     public bool LoggedOut { get; private set; }
 
+    public const string DemoBannerText = "وضع تجريبي (DEMO) - البيانات غير حقيقية";
+    private Panel? _demoBanner;
+    public bool DemoBannerVisible => _demoBanner is { Visible: true };
+
     public MainForm(AppServices services)
     {
         _services = services;
@@ -95,6 +100,12 @@ public sealed class MainForm : Form
         // Title bar added last so it spans the full width.
         Controls.Add(workspace);
         Controls.Add(sidebar);
+        if (_services.IsDemo)
+        {
+            // Docked before the title bar so it sits right under it, across the full width.
+            _demoBanner = BuildDemoBanner();
+            Controls.Add(_demoBanner);
+        }
         Controls.Add(titleBar);
         MainMenuStrip = menuBar;
 
@@ -107,10 +118,9 @@ public sealed class MainForm : Form
         _lblDate.Text = FormatToday();
 
         // Prefer daily home even if All[] starts with admin keys (sidebar visual order).
-        var allowedHome = AppNavKeys.ResolveFor(_services.CurrentUser);
         var homePreference = new[] { AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.Customers };
-        var home = homePreference.FirstOrDefault(k => CanOpenNav(k, allowedHome))
-            ?? AppNavKeys.All.Select(x => x.Key).FirstOrDefault(k => CanOpenNav(k, allowedHome))
+        var home = homePreference.FirstOrDefault(CanOpenNav)
+            ?? AppNavKeys.All.Select(x => x.Key).FirstOrDefault(CanOpenNav)
             ?? AppNavKeys.Dashboard;
         NavigateTo(home);
         _expandSectionOnNavigate = true;
@@ -277,6 +287,7 @@ public sealed class MainForm : Form
         AddNavSection(_navPanel, "daily", "التشغيل اليومي");
         AddNav(_navPanel, AppNavKeys.Dashboard, "\uE80F", "لوحة التحكم");
         AddNav(_navPanel, AppNavKeys.Pos, "\uE7BF", "نقطة البيع");
+        AddNav(_navPanel, AppNavKeys.SalesLog, "\uE81C", "سجل المبيعات");
         AddNav(_navPanel, AppNavKeys.QuickReturn, "\uE7A7", "مرتجع سريع");
         AddNav(_navPanel, AppNavKeys.DebtCollection, "\uE8CB", "تحصيل ديون العملاء");
         AddNav(_navPanel, AppNavKeys.Customers, "\uE77B", "العملاء");
@@ -438,7 +449,7 @@ public sealed class MainForm : Form
             RightToLeft = RightToLeft.No
         };
         var font = AppTheme.FontRegular(10.5f);
-        _statusBar.Height = Math.Max(font.Height + 24, TextRenderer.MeasureText("أبجد 2026", font).Height + 20);
+        _statusBar.Height = 1 + Math.Max(font.Height + 24, TextRenderer.MeasureText("إلغاء جاهز. عمليات بانتظار الرفع: 2026 — انقر", font).Height + 22);
         _statusBar.Paint += (_, e) =>
         {
             using var pen = new Pen(AppTheme.BorderColor);
@@ -449,8 +460,9 @@ public sealed class MainForm : Form
             Text = "جاهز بانتظار البيع",
             Font = font,
             ForeColor = AppTheme.PrimaryDark,
-            RightToLeft = RightToLeft.No,
-            TextAlign = ContentAlignment.MiddleRight,
+            // RTL base direction keeps counts and colons in Arabic order; Left = the reading edge (right) under RTL.
+            RightToLeft = RightToLeft.Yes,
+            TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true,
             Padding = new Padding(8, 0, 8, 0)
         };
@@ -498,10 +510,37 @@ public sealed class MainForm : Form
         _lblPageSubtitle.SetBounds(0, titleY + _lblPageTitle.Height, titleW, _lblPageSubtitle.Height);
 
         var dbWidth = MeasureLabel(_lblDatabase) + 8;
-        var barH = _statusBar.ClientSize.Height;
-        _lblDatabase.SetBounds(12, 0, dbWidth, barH);
-        var statusX = _lblDatabase.Right + 16;
-        _lblStatus.SetBounds(statusX, 0, Math.Max(48, _statusBar.ClientSize.Width - statusX - 12), barH);
+        // Row 0 is the separator line drawn by the bar's Paint handler.
+        var barH = _statusBar.ClientSize.Height - 1;
+        var barW = _statusBar.ClientSize.Width;
+        // The sync message wins the space: the database label (also in its tooltip) yields first, then the click hint.
+        var full = _statusFullText ?? _lblStatus.Text;
+        _lblStatus.Text = full;
+        var statusNeeded = MeasureLabel(_lblStatus);
+        _lblDatabase.Visible = barW - 12 - dbWidth - 16 - 12 >= statusNeeded;
+        var statusX = _lblDatabase.Visible ? 12 + dbWidth + 16 : 12;
+        var statusW = Math.Max(48, barW - statusX - 12);
+        if (statusNeeded > statusW && full.EndsWith(StatusClickHint, StringComparison.Ordinal))
+            _lblStatus.Text = full[..^StatusClickHint.Length];
+        _lblDatabase.SetBounds(12, 1, dbWidth, barH);
+        _lblStatus.SetBounds(statusX, 1, statusW, barH);
+    }
+
+    private const string StatusClickHint = " — انقر لفتح المزامنة";
+    private string? _statusFullText;
+
+    /// <summary>Text actually drawn in the status bar (may drop the click hint when narrow) and whether it fits without an ellipsis.</summary>
+    public (string Text, bool Fits, int LabelHeight, int TextHeight) StatusLabelStateForTests()
+    {
+        var needed = MeasureLabel(_lblStatus);
+        var textH = TextRenderer.MeasureText(_lblStatus.Text, _lblStatus.Font).Height;
+        return (_lblStatus.Text, needed <= _lblStatus.Width, _lblStatus.Height, textH);
+    }
+
+    public void SetStatusTextForTests(string text)
+    {
+        _statusFullText = text;
+        LayoutChrome();
     }
 
     private static int MeasureLabel(Label label)
@@ -511,22 +550,7 @@ public sealed class MainForm : Form
             + label.Padding.Horizontal + 8;
     }
 
-    private static bool CanOpenQuickReturn(HashSet<string> allowed) =>
-        allowed.Contains(AppNavKeys.QuickReturn) || allowed.Contains(AppNavKeys.Pos);
-
-    private static bool CanOpenDebtCollection(HashSet<string> allowed) =>
-        allowed.Contains(AppNavKeys.DebtCollection) || allowed.Contains(AppNavKeys.Customers);
-
-    private static bool CanOpenNav(string key, HashSet<string> allowed) => key switch
-    {
-        AppNavKeys.QuickReturn => CanOpenQuickReturn(allowed),
-        AppNavKeys.DebtCollection => CanOpenDebtCollection(allowed),
-        AppNavKeys.PurchaseReturn => CanOpenPurchaseReturn(allowed),
-        _ => allowed.Contains(key)
-    };
-
-    private static bool CanOpenPurchaseReturn(HashSet<string> allowed) =>
-        allowed.Contains(AppNavKeys.PurchaseReturn) || allowed.Contains(AppNavKeys.Purchases);
+    private bool CanOpenNav(string key) => AccessPolicy.CanOpen(_services.CurrentUser, key);
 
     private const int NavSearchMaxLength = 20;
 
@@ -647,7 +671,6 @@ public sealed class MainForm : Form
         if (_navPanel is null || _txtNavSearch is null)
             return;
 
-        var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
         var query = _txtNavSearch.Text.Trim();
         if (query.Length > NavSearchMaxLength)
             query = query[..NavSearchMaxLength];
@@ -657,7 +680,7 @@ public sealed class MainForm : Form
         _navPanel.SuspendLayout();
         foreach (var (id, title, keys) in NavSections)
         {
-            var permitted = keys.Where(k => CanOpenNav(k, allowed)).ToArray();
+            var permitted = keys.Where(CanOpenNav).ToArray();
             var sectionMatch = searching && MatchesQuery(title, query);
             var visibleKeys = searching
                 ? permitted.Where(k => sectionMatch || (_navItems.TryGetValue(k, out var item) && MatchesQuery(item.Label, query))).ToArray()
@@ -693,12 +716,11 @@ public sealed class MainForm : Form
     {
         ApplyNavLayout();
         ApplyMenuPermissions();
-        var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
-        if (!string.IsNullOrEmpty(_activeKey) && !CanOpenNav(_activeKey, allowed))
+        if (!string.IsNullOrEmpty(_activeKey) && !CanOpenNav(_activeKey))
         {
             var homePreference = new[] { AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.Customers };
-            var fallback = homePreference.FirstOrDefault(k => CanOpenNav(k, allowed))
-                ?? AppNavKeys.All.Select(x => x.Key).FirstOrDefault(k => CanOpenNav(k, allowed));
+            var fallback = homePreference.FirstOrDefault(CanOpenNav)
+                ?? AppNavKeys.All.Select(x => x.Key).FirstOrDefault(CanOpenNav);
             if (!string.IsNullOrEmpty(fallback))
                 NavigateTo(fallback);
         }
@@ -728,8 +750,7 @@ public sealed class MainForm : Form
     public void NavigateTo(string key)
     {
         if (!_navItems.ContainsKey(key)) return;
-        var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
-        if (!CanOpenNav(key, allowed))
+        if (!_services.CanOpenScreen(key))
             return;
         if (key != _activeKey
             && _activeKey == "settings"
@@ -764,6 +785,7 @@ public sealed class MainForm : Form
         {
             "dashboard" => ("لوحة التحكم", "ملخص تشغيل الصيدلية"),
             "pos" => ("نقطة البيع", "مسح الباركود أو البحث عن الدواء"),
+            "sales-log" => ("سجل المبيعات", "البحث في الفواتير وعرض تفاصيلها وإعادة طباعتها"),
             "quick-return" => ("مرتجع سريع", "إرجاع أصناف مدفوعة بالكامل مع خصم دين اختياري"),
             "customer-debt-collection" => ("تحصيل ديون العملاء", "تحصيل الدين المستحق دون اختيار فاتورة"),
             "inventory" => ("المخزون", "الأدوية والتشغيلات والصلاحية"),
@@ -792,8 +814,9 @@ public sealed class MainForm : Form
         {
             screen = screenKey switch
             {
-                "dashboard" => new DashboardControl(_services),
+                "dashboard" => new DashboardControl(_services, NavigateTo),
                 "pos" => new PosControl(_services),
+                "sales-log" => new SalesHistoryPanel(_services),
                 "quick-return" => new QuickSaleReturnControl(_services),
                 "customer-debt-collection" => new CustomerDebtCollectionControl(_services),
                 "inventory" => new InventoryControl(_services),
@@ -807,7 +830,7 @@ public sealed class MainForm : Form
                 "accounting" => new AccountingControl(_services),
                 "users" => new UsersControl(_services),
                 "settings" => new SettingsControl(_services, RefreshBrandHeader),
-                _ => new DashboardControl(_services)
+                _ => new DashboardControl(_services, NavigateTo)
             };
             screen.Dock = DockStyle.Fill;
             _screens[screenKey] = screen;
@@ -828,10 +851,37 @@ public sealed class MainForm : Form
 
     private static readonly (string Title, string[] Keys)[] MenuGroups =
     [
-        ("التشغيل", [AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.QuickReturn, AppNavKeys.DebtCollection, AppNavKeys.Customers, AppNavKeys.Cashbox]),
+        ("التشغيل", [AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.SalesLog, AppNavKeys.QuickReturn, AppNavKeys.DebtCollection, AppNavKeys.Customers, AppNavKeys.Cashbox]),
         ("المخزون والتوريد", [AppNavKeys.Inventory, AppNavKeys.Suppliers, AppNavKeys.InventoryCount, AppNavKeys.Purchases, AppNavKeys.PurchaseReturn]),
         ("الإدارة", [AppNavKeys.Reports, AppNavKeys.Accounting, AppNavKeys.Users, AppNavKeys.Settings])
     ];
+
+    // Painted rather than a Label: AppTheme.PolishText resets labels to left-to-right, which misorders "(DEMO)" and "-".
+    private static Panel BuildDemoBanner()
+    {
+        var back = Color.FromArgb(253, 230, 138);
+        var line = Color.FromArgb(217, 119, 6);
+        var text = Color.FromArgb(120, 53, 15);
+        var font = AppTheme.FontBold(11f);
+        var banner = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = TextRenderer.MeasureText(DemoBannerText, font).Height + 14,
+            BackColor = back,
+            Name = "demo_banner",
+            AccessibleName = DemoBannerText,
+            AccessibleRole = AccessibleRole.Alert
+        };
+        banner.Paint += (_, e) =>
+        {
+            using var pen = new Pen(line, 2);
+            e.Graphics.DrawLine(pen, 0, banner.Height - 1, banner.Width, banner.Height - 1);
+            TextRenderer.DrawText(e.Graphics, "\u26A0  " + DemoBannerText, font, banner.ClientRectangle, text,
+                TextFormatFlags.RightToLeft | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        };
+        banner.Resize += (_, _) => banner.Invalidate();
+        return banner;
+    }
 
     private MenuStrip BuildMenuBar()
     {
@@ -1112,11 +1162,10 @@ public sealed class MainForm : Form
 
     private void ApplyMenuPermissions()
     {
-        var allowed = AppNavKeys.ResolveFor(_services.CurrentUser);
         foreach (var (key, item) in _menuItems)
-            item.Visible = CanOpenNav(key, allowed);
+            item.Visible = CanOpenNav(key);
         foreach (var group in _menuGroups)
-            group.Visible = group.DropDownItems.OfType<ToolStripMenuItem>().Any(i => CanOpenNav((string)i.Tag!, allowed));
+            group.Visible = group.DropDownItems.OfType<ToolStripMenuItem>().Any(i => CanOpenNav((string)i.Tag!));
     }
 
     private void ToggleSidebar() => ApplySidebarVisibility(_sidebar.Visible, persist: true);
@@ -1207,14 +1256,15 @@ public sealed class MainForm : Form
         }
         else
         {
-            text = $"جاهز. عمليات بانتظار الرفع: {s.PendingCount} — انقر لفتح المزامنة";
+            text = $"جاهز. عمليات بانتظار الرفع: {s.PendingCount}{StatusClickHint}";
             color = AppTheme.PrimaryDark;
         }
 
         _statusPending = s.PendingCount + s.DeadLetterCount;
         if (_statusPending > 0 && !s.IsSyncing && text.Contains("بانتظار", StringComparison.Ordinal) && !text.Contains("انقر", StringComparison.Ordinal))
-            text += " — انقر لفتح المزامنة";
+            text += StatusClickHint;
 
+        _statusFullText = text;
         _lblStatus.Text = text;
         _lblStatus.ForeColor = color;
         _lblStatus.AutoEllipsis = true;

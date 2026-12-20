@@ -17,6 +17,8 @@ public sealed class QuickSaleReturnMedicineRequest
     public int ResellableQuantity { get; set; }
     public int WriteOffQuantity { get; set; }
     public string? WriteOffReason { get; set; }
+    /// <summary>When set, the quantity is taken only from this invoice. Otherwise the oldest fully paid sales are used.</summary>
+    public string? SourceSaleId { get; set; }
 }
 
 public sealed class QuickSaleReturnMedicineOption

@@ -26,7 +26,26 @@ public sealed class ReturnReceiptDocument
     public long RefundMinor { get; init; }
     public long RemainingDebtMinor { get; init; }
     public string? RefundMethod { get; init; }
+    public bool IsQuick { get; init; }
+    /// <summary>Quick returns only: which invoices the quantity came from and how it was chosen.</summary>
+    public string? AllocationNote { get; init; }
     public List<ReturnReceiptLine> Lines { get; init; } = [];
+
+    public const string NoInvoice = "بدون فاتورة";
+
+    /// <summary>
+    /// Describes where a quick return was taken from. Lines bound to an invoice name it; automatic
+    /// allocation names the oldest fully paid invoices the system used.
+    /// </summary>
+    public static string DescribeAllocation(IReadOnlyCollection<string> boundInvoices, IReadOnlyCollection<string> autoInvoices)
+    {
+        var parts = new List<string>();
+        if (boundInvoices.Count > 0)
+            parts.Add($"من الفاتورة المحددة فقط: {string.Join("، ", boundInvoices)}");
+        if (autoInvoices.Count > 0)
+            parts.Add($"وُزّع تلقائياً على أقدم المبيعات المدفوعة بالكامل: {string.Join("، ", autoInvoices)}");
+        return parts.Count == 0 ? "" : "توزيع المرتجع: " + string.Join(" · ", parts);
+    }
 
     public static ReturnReceiptDocument From(
         SaleReturnRecord record,
@@ -59,12 +78,16 @@ public sealed class ReturnReceiptDocument
         QuickSaleReturnRecord record,
         string? recordedByName,
         string? customerName = null,
-        long remainingDebtMinor = 0) =>
+        long remainingDebtMinor = 0,
+        IReadOnlyCollection<string>? boundInvoices = null,
+        IReadOnlyCollection<string>? autoInvoices = null) =>
         new()
         {
             ReturnNumber = record.ReturnNumber,
             ReturnDateUtc = record.ReturnDateUtc,
-            InvoiceNumber = "بدون فاتورة",
+            InvoiceNumber = boundInvoices is { Count: > 0 } ? string.Join("، ", boundInvoices) : NoInvoice,
+            IsQuick = true,
+            AllocationNote = DescribeAllocation(boundInvoices ?? [], autoInvoices ?? []),
             CustomerName = string.IsNullOrWhiteSpace(customerName) ? "مرتجع سريع" : customerName,
             RecordedByName = string.IsNullOrWhiteSpace(recordedByName) ? "—" : recordedByName,
             MerchandiseValueMinor = record.MerchandiseValueMinor,
@@ -98,13 +121,15 @@ public static class ReturnReceiptLayout
         var lines = new List<string>
         {
             thermal ? "حراري 80مم" : "A5",
-            document.InvoiceNumber == "بدون فاتورة" ? "سند مرتجع سريع" : "سند مرتجع",
+            document.IsQuick ? "سند مرتجع سريع" : "سند مرتجع",
             $"رقم المرتجع: {document.ReturnNumber}",
             $"التاريخ: {UtcClock.FormatLocalDateTime(document.ReturnDateUtc)}",
             $"فاتورة أصلية: {document.InvoiceNumber}",
             $"العميل: {document.CustomerName}",
             $"سجّله: {document.RecordedByName}"
         };
+        if (!string.IsNullOrWhiteSpace(document.AllocationNote))
+            lines.Add(document.AllocationNote);
 
         foreach (var line in document.Lines)
         {
@@ -113,7 +138,7 @@ public static class ReturnReceiptLayout
             lines.Add($"{line.MedicineName} | {line.BatchNumber ?? "—"} | {line.ExpiryDate ?? "—"} | {line.Quantity} حبة | {disposition} | {reason}");
         }
 
-        if (document.InvoiceNumber == "بدون فاتورة")
+        if (document.IsQuick)
         {
             lines.Add($"قيمة المرتجع: {Money.Format(document.MerchandiseValueMinor, currencySymbol)}");
             lines.Add($"المبلغ المخصوم من الدين: {Money.Format(document.DebtCancelledMinor, currencySymbol)}");

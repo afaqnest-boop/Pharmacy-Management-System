@@ -23,6 +23,7 @@ public sealed class CheckoutDialog : KryptonForm
     private readonly KryptonComboBox _cmbPayment;
     private readonly KryptonNumericUpDown _numPaid;
     private readonly Label _lblBalanceVal;
+    private readonly Label _lblCreditWarning;
     private readonly KryptonCheckBox _chkPrintReceipt;
     private readonly KryptonCheckBox _chkPreviewReceipt;
     private readonly KryptonButton _btnConfirm = new() { Text = "تأكيد البيع وحفظ الفاتورة" };
@@ -53,6 +54,49 @@ public sealed class CheckoutDialog : KryptonForm
     };
 
     public long PaidAmountMinor => Money.FromDecimal(_numPaid.Value);
+
+    public void SetPaidForTests(decimal amount) => _numPaid.Value = amount;
+
+    public void ConfirmForTests() => ConfirmCheckout();
+
+    /// <summary>Answers the over-limit confirmation in tests instead of showing a message box.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public Func<string, DialogResult>? CreditConfirmHandlerForTests { get; set; }
+
+    public bool CreditWarningVisible => _lblCreditWarning.Visible;
+
+    public string CreditWarningText => _lblCreditWarning.Text.TrimStart('\u200F');
+
+    private CreditLimitCheck CurrentCreditCheck()
+    {
+        if (_selectedCustomer is null)
+            return default;
+        long remaining;
+        try
+        {
+            remaining = SalePaymentRules.ComputeCheckoutPayment(_netTotalMinor, PaidAmountMinor, true, PaymentMethod).RemainingMinor;
+        }
+        catch (ArgumentException)
+        {
+            return default;
+        }
+        return CustomerCreditRules.Evaluate(_selectedCustomer.CreditLimitMinor, _selectedCustomer.BalanceMinor, remaining);
+    }
+
+    private bool CreditLimitBlocks =>
+        CustomerCreditRules.NormalizeMode(_services.CurrentSettings.CreditLimitMode) == CustomerCreditRules.ModeBlock;
+
+    private void UpdateCreditWarning()
+    {
+        var check = CurrentCreditCheck();
+        _lblCreditWarning.Visible = check.Exceeds;
+        _lblCreditWarning.Height = check.Exceeds ? 64 : 0;
+        _lblCreditWarning.Text = check.Exceeds
+            ? "\u200F" + (CreditLimitBlocks
+                ? CustomerCreditRules.BlockedMessage(check, _currency)
+                : CustomerCreditRules.WarningMessage(check, _currency))
+            : "";
+    }
     public bool ShouldPrintReceipt => _chkPrintReceipt.Checked;
     public bool ShouldPreviewOnly => _chkPreviewReceipt.Checked;
 
@@ -281,6 +325,24 @@ public sealed class CheckoutDialog : KryptonForm
         body.Controls.Add(balancePanel);
         balancePanel.BringToFront();
 
+        _lblCreditWarning = new Label
+        {
+            Dock = DockStyle.Top,
+            Height = 0,
+            Visible = false,
+            Font = AppTheme.FontBold(10f),
+            ForeColor = Color.White,
+            BackColor = AppTheme.SidebarBg,
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.No,
+            AutoEllipsis = false,
+            Padding = new Padding(10, 4, 10, 4),
+            AccessibleRole = AccessibleRole.Alert,
+            AccessibleName = "تنبيه حد الائتمان"
+        };
+        body.Controls.Add(_lblCreditWarning);
+        _lblCreditWarning.BringToFront();
+
         var checkH = Math.Max(AppTheme.CaptionHeight(10.5f), 36);
         var printWrap = new Panel
         {
@@ -420,7 +482,10 @@ public sealed class CheckoutDialog : KryptonForm
     {
         _lblSelectedCustomer.Text = _selectedCustomer is null
             ? "\u200Fزبون نقدي بدون حساب"
-            : $"\u200Fالعميل المحدد: {_selectedCustomer.Name}";
+            : $"\u200Fالعميل المحدد: {_selectedCustomer.Name}"
+              + (_selectedCustomer.CreditLimitMinor > 0
+                  ? $" · حد الائتمان {Money.Format(_selectedCustomer.CreditLimitMinor, _currency)}"
+                  : "");
     }
 
     private void HideCustomerResults()
@@ -575,6 +640,8 @@ public sealed class CheckoutDialog : KryptonForm
             _lblBalanceVal.Text = "\u200F" + ex.Message;
             _lblBalanceVal.ForeColor = AppTheme.Danger;
         }
+
+        UpdateCreditWarning();
     }
 
     private void ConfirmCheckout()
@@ -590,6 +657,30 @@ public sealed class CheckoutDialog : KryptonForm
             if (CustomerId is null) _txtCustomerSearch.Focus();
             else _numPaid.Focus();
             return;
+        }
+
+        var credit = CurrentCreditCheck();
+        if (credit.Exceeds)
+        {
+            if (CreditLimitBlocks)
+            {
+                var blocked = CustomerCreditRules.BlockedMessage(credit, _currency);
+                if (CreditConfirmHandlerForTests is { } notify)
+                    notify(blocked);
+                else
+                    AppTheme.ShowRtlMessage(this, blocked, "تجاوز حد الائتمان", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _numPaid.Focus();
+                return;
+            }
+
+            var question = CustomerCreditRules.WarningMessage(credit, _currency) + "\nهل تريد إتمام البيع رغم ذلك؟";
+            var answer = CreditConfirmHandlerForTests?.Invoke(question)
+                ?? AppTheme.ShowRtlMessage(this, question, "تجاوز حد الائتمان", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (answer != DialogResult.Yes)
+            {
+                _numPaid.Focus();
+                return;
+            }
         }
 
         DialogResult = DialogResult.OK;

@@ -27,7 +27,8 @@ public sealed class QuickSaleReturnAllocatableLine
 }
 
 /// <summary>
-/// Allocates a quick return to the oldest remaining fully paid sale lines.
+/// Allocates a quick return to the oldest remaining fully paid sale lines, or only to the
+/// invoice named by <see cref="QuickSaleReturnMedicineRequest.SourceSaleId"/> when one is given.
 /// Prices come from those original lines, including invoice discounts.
 /// Unpaid and partially paid sales are never used and their debt is never changed.
 /// </summary>
@@ -38,7 +39,11 @@ public static class QuickSaleReturnRules
     public const string ExceedsSoldMessage = "الكمية المرتجعة تتجاوز الكمية المتبقية المباعة من هذا الصنف.";
     public const string MissingBatchMessage = "لا يمكن إرجاع هذا الصنف لأن التشغيلية الأصلية لم تعد موجودة.";
     public const string UnpaidOrPartialMessage =
-        "لا يمكن إرجاع كمية من فاتورة غير مدفوعة أو مدفوعة جزئياً عبر المرتجع السريع. لن يتم تعديل دين العميل أو الفاتورة. استخدم مرتجع الفاتورة.";
+        "لا يمكن إرجاع كمية من فاتورة غير مدفوعة أو مدفوعة جزئياً عبر المرتجع السريع. لن يتم تعديل دين العميل أو الفاتورة. استخدم «مرتجع الفاتورة».";
+    public const string ExceedsInvoiceRemainingMessage = "الكمية المرتجعة تتجاوز المتبقي من هذا الصنف في الفاتورة المحددة.";
+    public const string SourceInvoiceNotFullyPaidMessage =
+        "الفاتورة المحددة غير مدفوعة بالكامل، والمرتجع السريع لا يقبلها. استخدم «مرتجع الفاتورة» من تفاصيل الفاتورة.";
+    public const string SourceInvoiceNotFoundMessage = "الصنف غير موجود في الفاتورة المحددة أو أن الفاتورة غير مكتملة.";
     public const string CustomerRequiredMessage = "اختر عميلاً مسجلاً لخصم قيمة المرتجع من ديونه.";
     public const string CustomerNotFoundMessage = "العميل المحدد غير موجود.";
     public const string UnrelatedDebtMessage = "لا يمكن خصم دين فاتورة لا تخص العميل المحدد.";
@@ -251,7 +256,21 @@ public static class QuickSaleReturnRules
         string medicineId,
         int quantity)
     {
-        var remaining = lines.Where(line => line.MedicineId == medicineId && line.RemainingQuantity > 0).ToList();
+        var sourceSaleId = string.IsNullOrWhiteSpace(request.SourceSaleId) ? null : request.SourceSaleId.Trim();
+        var ofMedicine = lines.Where(line => line.MedicineId == medicineId);
+        if (sourceSaleId is not null)
+        {
+            var invoiceLines = ofMedicine.Where(line => line.SaleId == sourceSaleId).ToList();
+            if (invoiceLines.Count == 0)
+                throw new ArgumentException(SourceInvoiceNotFoundMessage);
+            if (!invoiceLines[0].SaleFullyPaid)
+                throw new ArgumentException(SourceInvoiceNotFullyPaidMessage);
+            if (quantity > invoiceLines.Sum(line => line.RemainingQuantity))
+                throw new ArgumentException(ExceedsInvoiceRemainingMessage);
+            ofMedicine = invoiceLines;
+        }
+
+        var remaining = ofMedicine.Where(line => line.RemainingQuantity > 0).ToList();
         var totalAvailable = remaining.Sum(line => line.RemainingQuantity);
         if (quantity > totalAvailable)
             throw new ArgumentException(ExceedsSoldMessage);

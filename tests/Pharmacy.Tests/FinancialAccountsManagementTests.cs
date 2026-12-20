@@ -1,4 +1,4 @@
-using Microsoft.Data.Sqlite;
+﻿using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sync;
@@ -47,7 +47,7 @@ public sealed class FinancialAccountsManagementTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(29L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(31L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(after, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 28;"));
         Assert.Equal(systemRows, SystemRows(after));
         Assert.Equal(ledger, LedgerChecksum(after));

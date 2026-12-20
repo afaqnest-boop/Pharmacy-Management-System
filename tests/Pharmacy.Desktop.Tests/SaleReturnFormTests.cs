@@ -21,13 +21,16 @@ public sealed class SaleReturnFormTests
 
             using (var before = new InvoiceDetailForm(services, sale.Id))
             {
-                Assert.True(before.ReturnActionVisible);
-                Assert.True(before.VoidActionAvailable);
+                Assert.False(before.ReturnActionVisible);
+                Assert.False(before.VoidActionAvailable);
                 Assert.Equal(med.ArabicName, before.FirstItemName);
                 Assert.Contains(sale.InvoiceNumber, before.HeaderText);
                 Assert.Contains("غير مدفوعة", before.HeaderText);
                 Assert.Contains(Money.Format(sale.RemainingMinor, cur), before.HeaderText);
                 Assert.Equal(0, before.PostedReturnCount);
+                Assert.StartsWith("حالة الفاتورة: مكتملة", before.StatusNoticeText);
+                Assert.Contains("«مرتجع سريع»", before.StatusNoticeText);
+                Assert.DoesNotContain("محصّل", before.StatusNoticeText);
             }
 
             using var form = Open(services, sale.Id);
@@ -63,18 +66,20 @@ public sealed class SaleReturnFormTests
 
             var fresh = services.SalesCheckout.GetById(sale.Id)!;
             Assert.Equal(SaleStatuses.Completed, fresh.Status);
-            Assert.Equal(SalePaymentStatuses.Unpaid, fresh.PaymentStatus);
+            Assert.Equal(SalePaymentStatuses.Paid, fresh.PaymentStatus);
             Assert.Equal(0, fresh.PaidAmountMinor);
             Assert.Equal(sale.RemainingMinor, fresh.RemainingMinor);
+            Assert.Equal(0, fresh.CollectibleRemainingMinor);
 
             using var after = new InvoiceDetailForm(services, sale.Id);
             Assert.False(after.VoidActionAvailable);
-            Assert.True(after.ReturnActionVisible);
+            Assert.False(after.ReturnActionVisible);
             Assert.Equal(1, after.PostedReturnCount);
             Assert.Equal(saved.ReturnNumber, after.PostedReturn(0)!.ReturnNumber);
             Assert.Contains("مكتملة", after.HeaderText);
-            Assert.Contains("غير مدفوعة", after.HeaderText);
+            Assert.Contains("مدفوعة بالكامل", after.HeaderText);
             Assert.DoesNotContain("ملغاة", after.HeaderText);
+            Assert.Contains("عليها مرتجعاً مسجلاً", after.StatusNoticeText);
             Assert.Equal(med.ArabicName, after.FirstItemName);
 
             form.RequestPost();
@@ -95,7 +100,7 @@ public sealed class SaleReturnFormTests
             services.CurrentUser = cashier;
 
             using var detail = new InvoiceDetailForm(services, sale.Id);
-            Assert.True(detail.ReturnActionVisible);
+            Assert.False(detail.ReturnActionVisible);
             Assert.False(detail.VoidActionAvailable);
             Assert.Equal(med.ArabicName, detail.FirstItemName);
 
@@ -396,14 +401,14 @@ public sealed class SaleReturnFormTests
                 Assert.DoesNotContain(OutstandingLabel(10_000, cur), detail.HeaderText);
                 Assert.Contains(NetLabel(10_000, cur), detail.HeaderText);
                 Assert.Contains(PaidLabel(0, cur), detail.HeaderText);
-                Assert.Contains("غير مدفوعة", detail.HeaderText);
-                Assert.DoesNotContain("مدفوعة بالكامل", detail.HeaderText);
+                Assert.Contains("مدفوعة بالكامل", detail.HeaderText);
+                Assert.DoesNotContain("غير مدفوعة", detail.HeaderText);
                 Assert.True(detail.HeaderTextIsFullyVisible);
             }
 
             AssertStoredSale(services, open.Id, 10_000);
             AssertStoredSale(services, partial.Id, 10_000);
-            AssertStoredSale(services, cleared.Id, 10_000);
+            AssertStoredSale(services, cleared.Id, 10_000, SalePaymentStatuses.Paid);
             Assert.Equal(10_000, account.Sales.Single(s => s.Id == open.Id).CollectibleRemainingMinor);
             Assert.Equal(5_000, account.Sales.Single(s => s.Id == partial.Id).CollectibleRemainingMinor);
             Assert.Equal(0, account.Sales.Single(s => s.Id == cleared.Id).CollectibleRemainingMinor);
@@ -459,11 +464,11 @@ public sealed class SaleReturnFormTests
     private static string PaidLabel(long minor, string currency) => $"المدفوع: {Money.Format(minor, currency)}";
     private static string NetLabel(long minor, string currency) => $"الصافي: {Money.Format(minor, currency)}";
 
-    private static void AssertStoredSale(AppServices services, string saleId, long originalRemaining)
+    private static void AssertStoredSale(AppServices services, string saleId, long originalRemaining, string paymentStatus = SalePaymentStatuses.Unpaid)
     {
         var stored = services.SalesCheckout.GetById(saleId)!;
         Assert.Equal(SaleStatuses.Completed, stored.Status);
-        Assert.Equal(SalePaymentStatuses.Unpaid, stored.PaymentStatus);
+        Assert.Equal(paymentStatus, stored.PaymentStatus);
         Assert.Equal(0, stored.PaidAmountMinor);
         Assert.Equal(originalRemaining, stored.RemainingMinor);
         Assert.Equal(originalRemaining, stored.NetTotalMinor);
@@ -479,6 +484,163 @@ public sealed class SaleReturnFormTests
             Lines = [new SaleReturnQuantityRequest { SaleItemId = sale.Items[0].Id, ResellableQuantity = quantity }]
         };
 
+    [Fact]
+    public void InvoiceDetails_ShowActualStatus_AndPointToQuickReturn_InsteadOfTheOldCollectedMoneyWarning()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            var med = Medicine(services, admin, "دواء الحالة");
+            var customer = services.Customers.Save(new Customer { Name = "زبون الحالة" }, admin.Id);
+            var paid = services.SalesCheckout.CompleteSale(new SaleCheckoutRequest
+            {
+                CashierUserId = admin.Id,
+                PaidAmountMinor = 5000,
+                Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 1, UnitPriceMinor = 5000 }]
+            });
+            var partial = services.SalesCheckout.CompleteSale(new SaleCheckoutRequest
+            {
+                CashierUserId = admin.Id,
+                CustomerId = customer.Id,
+                PaidAmountMinor = 2000,
+                Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 1, UnitPriceMinor = 5000 }]
+            });
+            var unpaid = Unpaid(services, admin, med, customer, 1, 5000);
+            var voided = Unpaid(services, admin, med, customer, 1, 5000);
+            services.SalesCheckout.VoidSale(voided.Id, "خطأ إدخال", admin.Id);
+
+            string Notice(string saleId)
+            {
+                using var form = new InvoiceDetailForm(services, saleId);
+                Assert.DoesNotContain(SaleVoidRules.CollectedMoneyMessage, form.StatusNoticeText);
+                Assert.DoesNotContain("محصّل", form.StatusNoticeText);
+                return form.StatusNoticeText;
+            }
+
+            var paidNotice = Notice(paid.Id);
+            Assert.StartsWith("حالة الفاتورة: مكتملة", paidNotice);
+            Assert.Contains("مدفوعة", paidNotice);
+            Assert.Contains("المرتجع يتم من شاشة «مرتجع سريع»", paidNotice);
+
+            var partialNotice = Notice(partial.Id);
+            Assert.StartsWith("حالة الفاتورة: مكتملة", partialNotice);
+            Assert.Contains("«مرتجع الفاتورة»", partialNotice);
+            Assert.Contains("يُخصم المرتجع أولاً من دينها المتبقي", partialNotice);
+
+            var unpaidNotice = Notice(unpaid.Id);
+            Assert.Contains("غير مدفوعة", unpaidNotice);
+            Assert.Contains("يمكن للمدير إلغاؤها من شاشة «مرتجع سريع»", unpaidNotice);
+
+            Assert.Equal("حالة الفاتورة: ملغاة. لا يمكن إجراء إلغاء أو مرتجع عليها.", Notice(voided.Id));
+        });
+    }
+
+    [Fact]
+    public void Layout_SummaryIsNotClipped_TotalsReadRtl_ColumnsFitHeaders_AndFooterButtonsDoNotOverlap()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            var med = Medicine(services, admin, "دواء تخطيط المرتجع");
+            var customer = services.Customers.Save(new Customer { Name = "زبون تخطيط المرتجع" }, admin.Id);
+            var sale = services.SalesCheckout.CompleteSale(new SaleCheckoutRequest
+            {
+                CashierUserId = admin.Id,
+                CustomerId = customer.Id,
+                PaidAmountMinor = 4_000,
+                Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 2, UnitPriceMinor = 5_000 }]
+            });
+            var cur = services.CurrentSettings.CurrencySymbol;
+
+            foreach (var size in new[] { new Size(960, 720), new Size(1120, 760) })
+            {
+                using var form = Open(services, sale.Id);
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new Point(-2400, -2400);
+                form.Size = size;
+                Pharmacy.Desktop.Theme.AppTheme.PolishText(form);
+                form.Show();
+                Application.DoEvents();
+
+                Assert.True(form.SummaryFullyVisible, $"summary clipped at {size}");
+                Assert.Equal(
+                    [Money.Format(10_000, cur), Money.Format(4_000, cur), Money.Format(6_000, cur), Money.Format(4_000, cur)],
+                    form.SummaryValues);
+
+                Assert.True(form.PreviewLabelsAreRtl);
+                Assert.Equal($"قيمة البضاعة: {Money.Format(0, cur)}", form.PreviewLines[0]);
+                form.SetQuantities(sale.Items[0].Id, 1, 0);
+                Assert.Equal($"قيمة البضاعة: {Money.Format(5_000, cur)}", form.PreviewLines[0]);
+                Assert.Equal($"إلغاء الدين: {Money.Format(5_000, cur)}", form.PreviewLines[1]);
+
+                Assert.Empty(form.ClippedColumnHeaders);
+                Assert.True(form.HorizontalScrollAvailable);
+                Assert.True(form.EditableColumnsBeforePrices);
+                Assert.True(form.GridRowCapacity >= 2, $"grid fits {form.GridRowCapacity} rows at {size}");
+                Assert.True(form.ReasonHostHeight <= form.ReasonFieldHeight + 16, $"{form.ReasonHostHeight} vs {form.ReasonFieldHeight}");
+                Assert.True(form.MethodPickerSlack >= 60, form.MethodPickerSlack.ToString());
+
+                var buttons = form.FooterButtonBounds;
+                var footer = form.FooterClientSize;
+                Assert.False(Rectangle.Inflate(buttons[0], 4, 0).IntersectsWith(buttons[1]), $"{buttons[0]} overlaps {buttons[1]}");
+                foreach (var button in buttons)
+                {
+                    Assert.True(button.Left >= 0 && button.Right <= footer.Width - 16, $"{button} in {footer}");
+                    Assert.True(button.Top >= 0 && button.Bottom <= footer.Height - 12, $"{button} in {footer}");
+                    Assert.True(button.Height >= 40);
+                }
+            }
+        });
+    }
+
+    [Fact]
+    public void DefaultSize_GridStartsAtTheRightEdge_PostStaysEnabledAndSized_MethodPickerWorks_AndChipsAreWhole()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            var med = Medicine(services, admin, "دواء العرض الافتراضي");
+            var customer = services.Customers.Save(new Customer { Name = "زبون العرض الافتراضي" }, admin.Id);
+            var sale = services.SalesCheckout.CompleteSale(new SaleCheckoutRequest
+            {
+                CashierUserId = admin.Id,
+                CustomerId = customer.Id,
+                PaidAmountMinor = 4_000,
+                Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 2, UnitPriceMinor = 5_000 }]
+            });
+
+            using var form = Open(services, sale.Id);
+            form.StartPosition = FormStartPosition.Manual;
+            form.Location = new Point(-2400, -2400);
+            Pharmacy.Desktop.Theme.AppTheme.PolishText(form);
+            form.Show();
+            Application.DoEvents();
+
+            Assert.Equal("Name", form.FirstDisplayedColumnName);
+            Assert.Equal(0, form.GridHorizontalOffset);
+            Assert.True(form.SummaryFullyVisible);
+
+            var before = form.PostButtonBounds;
+            Assert.True(form.PostButtonEnabled);
+            Assert.True(form.PostButtonLabelSlack >= 60, form.PostButtonLabelSlack.ToString());
+            Assert.Equal(40, before.Height);
+
+            // Refund is 0 here (the return only cancels debt), yet the picker must still respond.
+            Assert.Equal(0, form.PreviewRefundMinor);
+            Assert.True(form.RefundMethodPickerEnabled);
+            form.SelectRefundMethod(PaymentMethods.BankTransfer);
+            Assert.Equal(PaymentMethods.BankTransfer, form.SelectedRefundMethodCode);
+
+            form.SetQuantities(sale.Items[0].Id, 1, 0);
+            Application.DoEvents();
+            Assert.True(form.PostButtonEnabled);
+            Assert.Equal(before, form.PostButtonBounds);
+            Assert.True(form.RefundMethodPickerEnabled);
+            Assert.True(form.SummaryFullyVisible);
+            Assert.Equal("Name", form.FirstDisplayedColumnName);
+        });
+    }
+
     private static SaleReturnForm Open(AppServices services, string saleId)
     {
         var form = new SaleReturnForm(services, saleId)
@@ -487,6 +649,188 @@ public sealed class SaleReturnFormTests
             ReturnReason = "مرتجع زبون"
         };
         return form;
+    }
+
+    [Fact]
+    public void InvoiceDetails_TextIsSelectableAndCopyable_WhileStayingReadOnly()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            var med = Medicine(services, admin, "دواء النسخ");
+            var customer = services.Customers.Save(new Customer { Name = "زبون النسخ" }, admin.Id);
+            var sale = Unpaid(services, admin, med, customer, 2, 5000);
+
+            using var form = new InvoiceDetailForm(services, sale.Id)
+            {
+                StartPosition = FormStartPosition.Manual,
+                Location = new Point(-2400, -2400)
+            };
+            form.Show();
+            Application.DoEvents();
+
+            static IEnumerable<Control> All(Control root)
+            {
+                yield return root;
+                foreach (Control child in root.Controls)
+                    foreach (var nested in All(child))
+                        yield return nested;
+            }
+
+            var header = All(form).OfType<TextBox>().First(box => box.Text.Contains(sale.InvoiceNumber));
+            Assert.True(header.ReadOnly);
+            Assert.True(header.Multiline);
+            Assert.Contains(customer.Name, header.Text);
+            Assert.True(form.HeaderTextIsFullyVisible);
+
+            header.SelectAll();
+            Assert.Equal(header.Text.Length, header.SelectionLength);
+            header.Copy();
+            Assert.Equal(header.Text, Clipboard.GetText());
+
+            var grid = All(form).OfType<Krypton.Toolkit.KryptonDataGridView>().First(g => g.Columns.Contains("Name"));
+            Assert.True(grid.ReadOnly);
+            Assert.Equal(DataGridViewSelectionMode.CellSelect, grid.SelectionMode);
+            grid.SelectAll();
+            Assert.Equal(grid.Rows.Count * grid.Columns.Count, grid.SelectedCells.Count);
+            var copied = grid.GetClipboardContent()!.GetText();
+            Assert.Contains(med.ArabicName, copied);
+            Assert.Contains(Money.Format(5000, services.CurrentSettings.CurrencySymbol), copied);
+            Assert.True(grid.Rows[0].Cells["Name"].ReadOnly);
+        });
+    }
+
+    [Fact]
+    public void CtrlC_CopiesInvoiceNumber_UnlessTextIsSelected_InSalesLogAndDetails()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            var med = Medicine(services, admin, "دواء نسخ الرقم");
+            var customer = services.Customers.Save(new Customer { Name = "زبون نسخ الرقم" }, admin.Id);
+            var sale = Unpaid(services, admin, med, customer, 1, 5000);
+            var ctrlC = new Message();
+
+            static bool Press(Control target, Message msg) =>
+                (bool)target.GetType().GetMethod("ProcessCmdKey", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                    .Invoke(target, [msg, Keys.Control | Keys.C])!;
+            static IEnumerable<Control> All(Control root)
+            {
+                yield return root;
+                foreach (Control child in root.Controls)
+                    foreach (var nested in All(child))
+                        yield return nested;
+            }
+
+            using (var host = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-2400, -2400), Size = new Size(1100, 700) })
+            {
+                var log = new Pharmacy.Desktop.Controls.SalesHistoryPanel(services) { Dock = DockStyle.Fill };
+                host.Controls.Add(log);
+                host.Show();
+                log.RefreshData();
+                Application.DoEvents();
+                Assert.False(Press(log, ctrlC));
+                log.SelectRow(0);
+                Clipboard.SetText("قبل");
+                Assert.True(Press(log, ctrlC));
+                Assert.Equal(sale.InvoiceNumber, Clipboard.GetText());
+                Assert.Contains("تم نسخ رقم الفاتورة", log.CopyNoticeText);
+
+                var search = All(log).OfType<TextBox>().First();
+                search.Text = "نص محدد";
+                search.Focus();
+                search.SelectAll();
+                Application.DoEvents();
+                Assert.True(search.ContainsFocus);
+                Assert.False(Press(log, ctrlC));
+            }
+
+            using var form = new InvoiceDetailForm(services, sale.Id)
+            {
+                StartPosition = FormStartPosition.Manual,
+                Location = new Point(-2400, -2400)
+            };
+            form.Show();
+            Application.DoEvents();
+            Clipboard.SetText("قبل");
+            Assert.True(Press(form, ctrlC));
+            Assert.Equal(sale.InvoiceNumber, Clipboard.GetText());
+            Assert.Equal("تم نسخ رقم الفاتورة", form.CopyNoticeText);
+
+            var header = All(form).OfType<TextBox>().First(box => box.Text.Contains(sale.InvoiceNumber));
+            header.Focus();
+            header.Select(0, 5);
+            Application.DoEvents();
+            Assert.True(header.ContainsFocus);
+            Assert.False(Press(form, ctrlC));
+            header.Select(0, 0);
+            Assert.True(Press(form, ctrlC));
+        });
+    }
+
+    [Fact]
+    public void CopyIcon_CopiesInvoiceNumber_InSalesLogRowAndDetailsHeader()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            var med = Medicine(services, admin, "دواء أيقونة النسخ");
+            var customer = services.Customers.Save(new Customer { Name = "زبون الأيقونة" }, admin.Id);
+            var sale = Unpaid(services, admin, med, customer, 1, 5000);
+            const System.Reflection.BindingFlags priv = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+
+            static IEnumerable<Control> All(Control root)
+            {
+                yield return root;
+                foreach (Control child in root.Controls)
+                    foreach (var nested in All(child))
+                        yield return nested;
+            }
+
+            using (var host = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-2400, -2400), Size = new Size(1100, 700) })
+            {
+                var log = new Pharmacy.Desktop.Controls.SalesHistoryPanel(services) { Dock = DockStyle.Fill };
+                host.Controls.Add(log);
+                host.Show();
+                log.RefreshData();
+                Application.DoEvents();
+                var grid = All(log).OfType<Krypton.Toolkit.KryptonDataGridView>().First();
+                var cell = grid.GetCellDisplayRectangle(0, 0, false);
+                var rect = (Rectangle)typeof(Pharmacy.Desktop.Controls.SalesHistoryPanel).GetMethod("CopyIconRect", priv)!
+                    .Invoke(log, [new Rectangle(Point.Empty, cell.Size), sale.InvoiceNumber])!;
+                Assert.True(rect.Left >= 0 && rect.Right <= cell.Width);
+
+                Clipboard.SetText("قبل");
+                var x = rect.Left + rect.Width / 2;
+                var y = rect.Top + rect.Height / 2;
+                typeof(DataGridView).GetMethod("OnCellMouseClick", priv)!
+                    .Invoke(grid, [new DataGridViewCellMouseEventArgs(0, 0, x, y, new MouseEventArgs(MouseButtons.Left, 1, x, y, 0))]);
+                Assert.Equal(sale.InvoiceNumber, Clipboard.GetText());
+                Assert.Contains("تم نسخ رقم الفاتورة", log.CopyNoticeText);
+
+                Clipboard.SetText("قبل");
+                typeof(DataGridView).GetMethod("OnCellMouseClick", priv)!
+                    .Invoke(grid, [new DataGridViewCellMouseEventArgs(1, 0, 20, 20, new MouseEventArgs(MouseButtons.Left, 1, 20, 20, 0))]);
+                Assert.Equal("قبل", Clipboard.GetText());
+            }
+
+            using var form = new InvoiceDetailForm(services, sale.Id)
+            {
+                StartPosition = FormStartPosition.Manual,
+                Location = new Point(-2400, -2400)
+            };
+            form.Show();
+            Application.DoEvents();
+            var icon = All(form).First(c => c.GetType().Name == "CopyIconButton");
+            Assert.True(icon.Visible);
+            Assert.True(form.HeaderTextIsFullyVisible);
+            var number = All(form).OfType<Label>().First(l => l.Text == sale.InvoiceNumber);
+            Assert.True(icon.Left < number.Left || icon.Right > number.Right);
+            Clipboard.SetText("قبل");
+            typeof(Control).GetMethod("OnClick", priv)!.Invoke(icon, [EventArgs.Empty]);
+            Assert.Equal(sale.InvoiceNumber, Clipboard.GetText());
+            Assert.Equal("تم نسخ رقم الفاتورة", form.CopyNoticeText);
+        });
     }
 
     private static Medicine Medicine(AppServices services, User admin, string name, bool stock = true)

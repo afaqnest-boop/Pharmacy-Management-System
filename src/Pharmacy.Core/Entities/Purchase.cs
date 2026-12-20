@@ -46,6 +46,8 @@ public sealed class PurchaseItem
     public string? PackagingUnitNameAr { get; set; }
     public int? PackagingQty { get; set; }
     public int PackagingFactor { get; set; } = 1;
+    /// <summary>Mixed-quantity note for display and audit only (JSON, see PackagingUnitRules.BreakdownToJson).</summary>
+    public string? PackagingBreakdown { get; set; }
 }
 
 public enum PurchasePaymentMode
@@ -90,4 +92,11 @@ public sealed class PurchaseCreateItemRequest
     public long UnitSalePriceMinor { get; set; }
     public string? PackagingUnitNameAr { get; set; }
     public int PackagingFactor { get; set; } = 1;
+    /// <summary>
+    /// Factor of the unit the cost and sale price are quoted in, when it differs from the quantity's unit: a mixed
+    /// quantity is sent in base units (factor 1) while its price stays per carton, say. 0 means <see cref="PackagingFactor"/>.
+    /// </summary>
+    public int PriceUnitFactor { get; set; }
+    /// <summary>Optional mixed-quantity note (JSON); its parts must add up to the received base quantity.</summary>
+    public string? PackagingBreakdown { get; set; }
 }

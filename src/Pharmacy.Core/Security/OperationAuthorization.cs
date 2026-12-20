@@ -43,7 +43,7 @@ public static class OperationAuthorization
             throw new InvalidOperationException("المستخدم غير نشط.");
 
         var tabs = AppNavKeys.ResolveFor(user);
-        var admin = string.Equals(user.Role, UserRoles.Admin, StringComparison.OrdinalIgnoreCase);
+        var admin = AccessPolicy.IsAdmin(user);
         var ok = operation switch
         {
             PharmacyOperation.SaleCheckout => tabs.Contains(AppNavKeys.Pos),
@@ -59,8 +59,8 @@ public static class OperationAuthorization
             PharmacyOperation.PurchaseReceive => tabs.Contains(AppNavKeys.Purchases),
             PharmacyOperation.PurchaseReturn => admin,
             PharmacyOperation.SupplierWrite => tabs.Contains(AppNavKeys.Suppliers),
-            PharmacyOperation.UserAdmin => tabs.Contains(AppNavKeys.Users),
-            PharmacyOperation.SettingsWrite => tabs.Contains(AppNavKeys.Settings),
+            PharmacyOperation.UserAdmin => AccessPolicy.CanOpen(user, AppNavKeys.Users),
+            PharmacyOperation.SettingsWrite => AccessPolicy.CanOpen(user, AppNavKeys.Settings),
             PharmacyOperation.PackagingBase => tabs.Contains(AppNavKeys.Pos)
                 || tabs.Contains(AppNavKeys.Purchases)
                 || tabs.Contains(AppNavKeys.Inventory),

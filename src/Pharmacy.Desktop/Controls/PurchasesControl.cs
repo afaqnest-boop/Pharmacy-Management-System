@@ -2,6 +2,7 @@ using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
 using Pharmacy.Core.Purchases;
 using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Services;
@@ -24,7 +25,39 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         public long UnitSalePriceMinor { get; set; }
         public string PackagingUnitNameAr { get; set; } = "حبة";
         public int PackagingFactor { get; set; } = 1;
-        public long LineTotalMinor => Quantity * UnitCostMinor;
+        /// <summary>Mixed quantity: <see cref="Quantity"/> is then in the base unit and the prices stay per this unit.</summary>
+        public int PriceUnitFactor { get; set; }
+        public string PriceUnitName { get; set; } = "";
+        public IReadOnlyList<PackagingBreakdownPart>? Breakdown { get; set; }
+
+        public PurchaseCreateItemRequest ToRequest() => new()
+        {
+            MedicineId = MedicineId,
+            BatchNumber = BatchNumber,
+            ExpiryDate = ExpiryDate,
+            Quantity = Quantity,
+            UnitCostMinor = UnitCostMinor,
+            UnitSalePriceMinor = UnitSalePriceMinor,
+            PackagingUnitNameAr = PackagingUnitNameAr,
+            PackagingFactor = PackagingFactor,
+            PriceUnitFactor = PriceUnitFactor,
+            PackagingBreakdown = Breakdown is null ? null : PackagingUnitRules.BreakdownToJson(Breakdown)
+        };
+
+        public long LineTotalMinor
+        {
+            get
+            {
+                try
+                {
+                    return PurchaseReceivingRules.LineTotalOf(ToRequest());
+                }
+                catch (ArgumentException)
+                {
+                    return Quantity * UnitCostMinor;
+                }
+            }
+        }
     }
 
     private readonly AppServices _services;
@@ -43,6 +76,11 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private readonly KryptonTextBox _txtBatchNumber;
     private readonly KryptonDateTimePicker _dtExpiry;
     private readonly KryptonNumericUpDown _numQty;
+    private readonly KryptonButton _btnComposite = new() { Text = "تحديد…" };
+    private readonly ToolTip _compositeTip = new();
+    /// <summary>Mixed quantity for the line being entered; null = the plain «الكمية» field is used.</summary>
+    private IReadOnlyList<PackagingBreakdownPart>? _composite;
+    private int _compositeBaseQty;
     private readonly KryptonNumericUpDown _numUnitCost;
     private readonly KryptonNumericUpDown _numSalePrice;
     private readonly KryptonNumericUpDown _numDiscount;
@@ -152,6 +190,11 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         itemFlow.Controls.Add(WrapField("تاريخ الصلاحية", _dtExpiry, 188));
         itemFlow.Controls.Add(WrapField("العبوة", _cmbPackUnit, 140));
         itemFlow.Controls.Add(WrapField("الكمية", _numQty, 100));
+        AppTheme.StyleSecondaryButton(_btnComposite, 9.5f);
+        _btnComposite.Size = new Size(170, Math.Max(AppTheme.InputHeight(), 40));
+        _btnComposite.StateCommon.Content.ShortText.Trim = PaletteTextTrim.Hide;
+        _btnComposite.Click += (_, _) => EditComposite();
+        itemFlow.Controls.Add(WrapField("الكمية المركّبة", _btnComposite, 180));
         itemFlow.Controls.Add(WrapField("تكلفة الوحدة", _numUnitCost, 140));
         itemFlow.Controls.Add(WrapField("سعر البيع", _numSalePrice, 120));
         itemFlow.Controls.Add(btnAddLine);
@@ -690,7 +733,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
         var med = _medicines[_cmbMedicine.SelectedIndex];
         var (unitName, factor) = SelectedPackUnit();
-        _draftItems.Add(new DraftPurchaseItem
+        var item = new DraftPurchaseItem
         {
             MedicineId = med.Id,
             MedicineName = med.ArabicName,
@@ -701,10 +744,101 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             UnitSalePriceMinor = Money.FromDecimal(_numSalePrice.Value),
             PackagingUnitNameAr = unitName,
             PackagingFactor = factor
-        });
+        };
+        if (_composite is { Count: > 0 } parts && _compositeBaseQty > 0)
+        {
+            // Sent as the base quantity; the cost and sale price typed stay per the unit chosen in «العبوة».
+            item.Quantity = _compositeBaseQty;
+            item.PackagingUnitNameAr = BaseUnitName();
+            item.PackagingFactor = 1;
+            item.PriceUnitFactor = factor;
+            item.PriceUnitName = unitName;
+            item.Breakdown = parts;
+        }
+        _draftItems.Add(item);
+        ClearComposite();
 
         RenderDraft();
     }
+
+    /// <summary>Smallest sellable unit of the selected medicine (حبة, or e.g. باكت for a pack-only medicine).</summary>
+    private string BaseUnitName() =>
+        _packUnits.FirstOrDefault(u => u.FactorToBase == 1)?.UnitNameAr ?? PackagingUnitNames.Base;
+
+    private void EditComposite()
+    {
+        if (_cmbMedicine.SelectedIndex < 0 || _cmbMedicine.SelectedIndex >= _medicines.Count)
+            return;
+        using var dlg = new CompositeQuantityForm(_packUnits.Select(u => (u.UnitNameAr, Math.Max(1, u.FactorToBase))), _composite);
+        AppTheme.PolishText(dlg);
+        if (dlg.ShowDialog(FindForm()) != DialogResult.OK)
+            return;
+        SetComposite(dlg.Parts, dlg.BaseQuantity);
+    }
+
+    private void SetComposite(IReadOnlyList<PackagingBreakdownPart> parts, int baseQty)
+    {
+        if (parts.Count == 0 || baseQty <= 0)
+        {
+            ClearComposite();
+            return;
+        }
+        _composite = parts;
+        _compositeBaseQty = baseQty;
+        var summary = CompositeSummary(parts, baseQty, BaseUnitName());
+        _btnComposite.Values.Text = "\u200F" + PackagingUnitRules.FormatComposite(parts);
+        _compositeTip.SetToolTip(_btnComposite, "\u200F" + summary);
+        _numQty.Enabled = false;
+    }
+
+    private void ClearComposite()
+    {
+        _composite = null;
+        _compositeBaseQty = 0;
+        _btnComposite.Values.Text = "تحديد…";
+        _compositeTip.SetToolTip(_btnComposite, "\u200Fأدخل كمية من أكثر من وحدة، مثل 2 كرتون + 3 باكت.");
+        _numQty.Enabled = true;
+    }
+
+    public void SelectMedicineForTests(string medicineId) =>
+        _cmbMedicine.SelectedIndex = _medicines.FindIndex(m => m.Id == medicineId);
+
+    public void SelectPackUnitForTests(string unitName) =>
+        _cmbPackUnit.SelectedIndex = _packUnits.FindIndex(u => u.UnitNameAr == unitName);
+
+    public void SetUnitCostForTests(decimal cost) => _numUnitCost.Value = cost;
+
+    /// <summary>Applies a mixed quantity as the composite dialog would; an empty list clears it.</summary>
+    public void SetCompositeForTests(IReadOnlyList<(string Unit, int Quantity)> parts)
+    {
+        var resolved = parts.Where(p => p.Quantity > 0)
+            .Select(p => new PackagingBreakdownPart(p.Unit, _packUnits.Single(u => u.UnitNameAr == p.Unit).FactorToBase, p.Quantity))
+            .ToList();
+        SetComposite(resolved, PackagingUnitRules.CompositeToBase(resolved.Select(p => (p.Quantity, p.FactorToBase))));
+    }
+
+    public void AddDraftItemForTests() => AddDraftItem();
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> PackUnitNamesForTests => _packUnits.Select(u => u.UnitNameAr).ToList();
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<PurchaseCreateItemRequest> DraftRequestsForTests => _draftItems.Select(d => d.ToRequest()).ToList();
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public long DraftSubtotalForTests => DraftSubtotal();
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public string CompositeButtonTextForTests => _btnComposite.Values.Text.Replace("\u200F", "", StringComparison.Ordinal);
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool QuantityFieldEnabledForTests => _numQty.Enabled;
+
+    public string DraftCellForTests(int row, string column) =>
+        Convert.ToString(_gridDraft.Rows[row].Cells[column].Value, CultureInfo.InvariantCulture)?.Replace("\u200F", "", StringComparison.Ordinal) ?? "";
+
+    private static string CompositeSummary(IReadOnlyList<PackagingBreakdownPart> parts, int baseQty, string baseName) =>
+        $"{PackagingUnitRules.FormatComposite(parts)} = {baseQty} {baseName}";
 
     private void OnMedicineOrPackChanged(bool reloadUnits)
     {
@@ -713,7 +847,10 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
         var med = _medicines[_cmbMedicine.SelectedIndex];
         if (reloadUnits)
+        {
             ReloadPackUnits(med.Id);
+            ClearComposite();
+        }
 
         var (_, factor) = SelectedPackUnit();
         // Prices in UI are per chosen packaging unit; catalog stores per-base.
@@ -730,6 +867,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             _packUnits = _services.MedicineUnits.ListForMedicine(medicineId).ToList();
         }
 
+        // A medicine sold only by the pack offers its own base name instead of حبة.
+        _packUnits = PackagingUnitRules.SelectableUnits(_packUnits).ToList();
         _cmbPackUnit.Items.Clear();
         foreach (var u in _packUnits)
             _cmbPackUnit.Items.Add($"{u.UnitNameAr} = {u.FactorToBase}");
@@ -755,15 +894,18 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridDraft.Rows.Clear();
         foreach (var item in _draftItems)
         {
-            _gridDraft.Rows.Add(
+            var mixed = item.Breakdown is { Count: > 0 };
+            var index = _gridDraft.Rows.Add(
                 item.MedicineName,
                 item.BatchNumber,
                 item.ExpiryDate,
-                item.Quantity,
-                item.PackagingUnitNameAr,
-                Money.Format(item.UnitCostMinor, cur),
-                Money.Format(item.UnitSalePriceMinor, cur),
+                mixed ? "\u200F" + CompositeSummary(item.Breakdown!, item.Quantity, item.PackagingUnitNameAr) : item.Quantity,
+                mixed ? "\u200Fمركّبة" : item.PackagingUnitNameAr,
+                mixed ? $"\u200F{Money.Format(item.UnitCostMinor, cur)} / {item.PriceUnitName}" : Money.Format(item.UnitCostMinor, cur),
+                mixed ? $"\u200F{Money.Format(item.UnitSalePriceMinor, cur)} / {item.PriceUnitName}" : Money.Format(item.UnitSalePriceMinor, cur),
                 Money.Format(item.LineTotalMinor, cur));
+            if (mixed)
+                _gridDraft.Rows[index].Cells["Qty"].ToolTipText = "\u200F" + CompositeSummary(item.Breakdown!, item.Quantity, item.PackagingUnitNameAr);
         }
         _lblDraftTotal.Text = $"\u200Fإجمالي فاتورة المشتريات: {Money.Format(DraftSubtotal(), cur)}";
         AppTheme.FitArabicGridColumns(_gridDraft, maxColWidth: 300);
@@ -794,13 +936,12 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         }
     }
 
-    /// <summary>Same subtotal the repository stores (per-base normalization), so totals shown here match the saved invoice.</summary>
+    /// <summary>Same subtotal the repository stores (entered cost × entered quantity), so totals shown here match the saved invoice.</summary>
     private long DraftSubtotal()
     {
         try
         {
-            return PurchaseReceivingRules.ComputeSubtotal(
-                _draftItems.Select(d => (d.Quantity, d.UnitCostMinor, d.PackagingFactor)));
+            return PurchaseReceivingRules.ComputeSubtotal(_draftItems.Select(d => d.ToRequest()));
         }
         catch (ArgumentException)
         {
@@ -879,17 +1020,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 PaymentMode = paymentMode,
                 PaymentMethod = paymentMethod,
                 ClientRequestId = _clientRequestId,
-                Items = _draftItems.Select(d => new PurchaseCreateItemRequest
-                {
-                    MedicineId = d.MedicineId,
-                    BatchNumber = d.BatchNumber,
-                    ExpiryDate = d.ExpiryDate,
-                    Quantity = d.Quantity,
-                    UnitCostMinor = d.UnitCostMinor,
-                    UnitSalePriceMinor = d.UnitSalePriceMinor,
-                    PackagingUnitNameAr = d.PackagingUnitNameAr,
-                    PackagingFactor = d.PackagingFactor
-                }).ToList()
+                Items = _draftItems.Select(d => d.ToRequest()).ToList()
             });
 
             _services.SyncCoordinator.NotifyLocalChange();

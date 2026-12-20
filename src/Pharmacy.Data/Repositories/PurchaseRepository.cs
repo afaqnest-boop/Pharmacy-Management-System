@@ -35,19 +35,22 @@ public sealed partial class PurchaseRepository
                 ? PackagingUnitNames.Base
                 : i.PackagingUnitNameAr.Trim();
             var packQty = i.Quantity;
-            var baseQty = PackagingUnitRules.ToBaseQuantity(i.Quantity, factor);
-            var baseCost = PackagingUnitRules.ToBaseUnitPrice(i.UnitCostMinor, factor);
-            var baseSale = i.UnitSalePriceMinor <= 0
-                ? 0
-                : PackagingUnitRules.ToBaseUnitPrice(i.UnitSalePriceMinor, factor);
+            var baseQty = PurchaseReceivingRules.BaseQuantityOf(i);
+            var baseCost = PurchaseReceivingRules.BaseCostOf(i);
+            var baseSale = PurchaseReceivingRules.BaseSalePriceOf(i);
+            // Audit note only: it must describe exactly the quantity received, which stays the single source of truth.
+            string? breakdown = null;
+            if (!string.IsNullOrWhiteSpace(i.PackagingBreakdown))
+                breakdown = PackagingUnitRules.BreakdownToJson(PackagingUnitRules.ValidateBreakdown(i.PackagingBreakdown, baseQty));
             return (Item: i, Factor: factor, PackName: packName, PackQty: packQty,
-                BaseQty: baseQty, BaseCost: baseCost, BaseSale: baseSale);
+                BaseQty: baseQty, BaseCost: baseCost, BaseSale: baseSale, Breakdown: breakdown);
         }).ToList();
 
         PurchaseReceivingRules.ValidateItems(normalized.Select(n =>
             (n.Item.MedicineId, n.BaseQty, n.BaseCost, n.BaseSale, n.Item.ExpiryDate)).ToList());
 
         var subtotal = PurchaseReceivingRules.ComputeSubtotal(request.Items);
+        var costRounding = PurchaseReceivingRules.CostRounding(request.Items);
         var paidMinor = PurchaseReceivingRules.ResolvePaidAmount(
             request.PaymentMode, subtotal, request.DiscountMinor, request.PaidAmountMinor);
         var totals = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, paidMinor);
@@ -139,7 +142,8 @@ public sealed partial class PurchaseRepository
                 var batch = UpsertBatch(conn, tx, reqItem.MedicineId, batchNumber, reqItem.ExpiryDate.Trim(), norm.BaseQty, norm.BaseCost, now);
                 touchedBatches.Add(batch);
 
-                var lineTotal = norm.BaseCost * norm.BaseQty;
+                // Entered unit cost × entered quantity: the invoice keeps its full value even when the cost per حبة rounds down.
+                var lineTotal = PurchaseReceivingRules.LineTotalOf(reqItem);
                 var purchaseItem = new PurchaseItem
                 {
                     Id = Guid.NewGuid().ToString("D"),
@@ -154,7 +158,8 @@ public sealed partial class PurchaseRepository
                     LineTotalMinor = lineTotal,
                     PackagingUnitNameAr = norm.PackName,
                     PackagingQty = norm.PackQty,
-                    PackagingFactor = norm.Factor
+                    PackagingFactor = norm.Factor,
+                    PackagingBreakdown = norm.Breakdown
                 };
                 purchase.Items.Add(purchaseItem);
 
@@ -165,13 +170,14 @@ public sealed partial class PurchaseRepository
                         INSERT INTO PurchaseItems (
                             Id, PurchaseId, MedicineId, BatchId, BatchNumber,
                             ExpiryDate, Quantity, UnitCostMinor, UnitSalePriceMinor, LineTotalMinor,
-                            PackagingUnitNameAr, PackagingQty, PackagingFactor
+                            PackagingUnitNameAr, PackagingQty, PackagingFactor, PackagingBreakdown
                         ) VALUES (
                             @Id, @PurchaseId, @MedicineId, @BatchId, @BatchNumber,
                             @ExpiryDate, @Quantity, @UnitCostMinor, @UnitSalePriceMinor, @LineTotalMinor,
-                            @PackagingUnitNameAr, @PackagingQty, @PackagingFactor
+                            @PackagingUnitNameAr, @PackagingQty, @PackagingFactor, @PackagingBreakdown
                         );
                         """;
+                    insItem.Parameters.AddWithValue("@PackagingBreakdown", (object?)purchaseItem.PackagingBreakdown ?? DBNull.Value);
                     insItem.Parameters.AddWithValue("@Id", purchaseItem.Id);
                     insItem.Parameters.AddWithValue("@PurchaseId", purchaseItem.PurchaseId);
                     insItem.Parameters.AddWithValue("@MedicineId", purchaseItem.MedicineId);
@@ -279,7 +285,7 @@ public sealed partial class PurchaseRepository
 
             UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.PurchaseReceived,
                 purchase.InvoiceNumber);
-            AccountingPoster.PostPurchase(conn, tx, purchase, subtotal);
+            AccountingPoster.PostPurchase(conn, tx, purchase, subtotal, costRounding);
             if (initialPayment is not null)
                 AccountingPoster.PostPurchasePayment(conn, tx, initialPayment);
             return purchase;
@@ -470,7 +476,8 @@ public sealed partial class PurchaseRepository
             Supplier = supplier,
             Purchases = purchases,
             OutstandingPurchases = purchases.Where(p => p.CollectibleRemainingMinor > 0).ToList(),
-            Payments = GetPaymentsForSupplier(supplierId)
+            Payments = GetPaymentsForSupplier(supplierId),
+            OpeningBalance = SupplierRepository.LoadOpeningBalance(conn, null, supplierId)
         };
     }
 
@@ -483,7 +490,9 @@ public sealed partial class PurchaseRepository
 
         PurchasePaymentRules.ValidateAllocations(
             request.AmountMinor,
-            request.Allocations.Select(a => (a.PurchaseId, a.AmountMinor)).ToList());
+            request.Allocations.Select(a => (a.TargetKey, a.AmountMinor)).ToList());
+        if (request.Allocations.Any(a => a.IsOpeningBalance && !string.IsNullOrWhiteSpace(a.PurchaseId)))
+            throw new ArgumentException("التخصيص يكون إما لفاتورة مشتريات أو للرصيد الافتتاحي، لا لكليهما.");
 
         return _uow.ExecuteImmediate((conn, tx) =>
         {
@@ -508,7 +517,18 @@ public sealed partial class PurchaseRepository
             }
 
             var now = UtcClock.NowIso();
-            foreach (var alloc in request.Allocations)
+            foreach (var alloc in request.Allocations.Where(a => a.IsOpeningBalance))
+            {
+                var opening = SupplierRepository.LoadOpeningBalance(conn, tx, request.SupplierId);
+                if (opening is null || !string.Equals(opening.Id, alloc.OpeningBalanceId!.Trim(), StringComparison.Ordinal))
+                    throw new InvalidOperationException("الرصيد الافتتاحي لا يخص هذا المورد.");
+                if (opening.RemainingMinor <= 0)
+                    throw new ArgumentException("لا يوجد متبقٍ على الرصيد الافتتاحي لهذا المورد.");
+                if (alloc.AmountMinor > opening.RemainingMinor)
+                    throw new ArgumentException("مبلغ الدفعة أكبر من المتبقي على الرصيد الافتتاحي.");
+            }
+
+            foreach (var alloc in request.Allocations.Where(a => !a.IsOpeningBalance))
             {
                 using var purchaseCmd = conn.CreateCommand();
                 purchaseCmd.Transaction = tx;
@@ -545,10 +565,54 @@ public sealed partial class PurchaseRepository
                 request.RecordedByUserId,
                 request.Notes,
                 clientRequestId,
-                request.Allocations.Select(a => (a.PurchaseId, a.AmountMinor)).ToList(),
+                request.Allocations.Where(a => !a.IsOpeningBalance).Select(a => (a.PurchaseId, a.AmountMinor)).ToList(),
                 now);
 
-            foreach (var alloc in request.Allocations)
+            foreach (var alloc in request.Allocations.Where(a => a.IsOpeningBalance))
+            {
+                var allocId = Guid.NewGuid().ToString("D");
+                var openingId = alloc.OpeningBalanceId!.Trim();
+                using (var insA = conn.CreateCommand())
+                {
+                    insA.Transaction = tx;
+                    insA.CommandText = """
+                        INSERT INTO SupplierOpeningBalancePaymentAllocations (Id, PaymentId, OpeningBalanceId, AmountMinor)
+                        VALUES (@Id, @PaymentId, @OpeningId, @Amount);
+                        """;
+                    insA.Parameters.AddWithValue("@Id", allocId);
+                    insA.Parameters.AddWithValue("@PaymentId", payment.Id);
+                    insA.Parameters.AddWithValue("@OpeningId", openingId);
+                    insA.Parameters.AddWithValue("@Amount", alloc.AmountMinor);
+                    insA.ExecuteNonQuery();
+                }
+
+                using (var updOpening = conn.CreateCommand())
+                {
+                    updOpening.Transaction = tx;
+                    updOpening.CommandText = """
+                        UPDATE SupplierOpeningBalances
+                        SET PaidAmountMinor = PaidAmountMinor + @Amount, UpdatedAtUtc = @Now
+                        WHERE Id = @Id AND PaidAmountMinor + @Amount <= AmountMinor;
+                        """;
+                    updOpening.Parameters.AddWithValue("@Amount", alloc.AmountMinor);
+                    updOpening.Parameters.AddWithValue("@Now", now);
+                    updOpening.Parameters.AddWithValue("@Id", openingId);
+                    if (updOpening.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException("تعذر تحديث الرصيد الافتتاحي للمورد.");
+                }
+
+                payment.Allocations.Add(new PurchasePaymentAllocation
+                {
+                    Id = allocId,
+                    PaymentId = payment.Id,
+                    PurchaseId = "",
+                    PurchaseInvoiceNumber = SupplierOpeningBalance.DisplayName,
+                    OpeningBalanceId = openingId,
+                    AmountMinor = alloc.AmountMinor
+                });
+            }
+
+            foreach (var alloc in request.Allocations.Where(a => !a.IsOpeningBalance))
             {
                 using var upd = conn.CreateCommand();
                 upd.Transaction = tx;
@@ -627,12 +691,17 @@ public sealed partial class PurchaseRepository
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT a.Id, a.PaymentId, a.PurchaseId, p.InvoiceNumber, a.AmountMinor
+            SELECT a.Id, a.PaymentId, a.PurchaseId, p.InvoiceNumber, a.AmountMinor, NULL
             FROM PurchasePaymentAllocations a
             INNER JOIN Purchases p ON p.Id = a.PurchaseId
-            WHERE a.PaymentId = @PaymentId;
+            WHERE a.PaymentId = @PaymentId
+            UNION ALL
+            SELECT o.Id, o.PaymentId, '', @OpeningName, o.AmountMinor, o.OpeningBalanceId
+            FROM SupplierOpeningBalancePaymentAllocations o
+            WHERE o.PaymentId = @PaymentId;
             """;
         cmd.Parameters.AddWithValue("@PaymentId", paymentId);
+        cmd.Parameters.AddWithValue("@OpeningName", SupplierOpeningBalance.DisplayName);
         var list = new List<PurchasePaymentAllocation>();
         using var r = cmd.ExecuteReader();
         while (r.Read())
@@ -643,7 +712,8 @@ public sealed partial class PurchaseRepository
                 PaymentId = r.GetString(1),
                 PurchaseId = r.GetString(2),
                 PurchaseInvoiceNumber = r.GetString(3),
-                AmountMinor = r.GetInt64(4)
+                AmountMinor = r.GetInt64(4),
+                OpeningBalanceId = r.IsDBNull(5) ? null : r.GetString(5)
             });
         }
         return list;
@@ -819,7 +889,8 @@ public sealed partial class PurchaseRepository
         cmd.Transaction = tx;
         cmd.CommandText = """
             SELECT Id, PurchaseId, MedicineId, BatchId, BatchNumber, ExpiryDate,
-                   Quantity, UnitCostMinor, UnitSalePriceMinor, LineTotalMinor
+                   Quantity, UnitCostMinor, UnitSalePriceMinor, LineTotalMinor,
+                   PackagingUnitNameAr, PackagingQty, PackagingFactor, PackagingBreakdown
             FROM PurchaseItems
             WHERE PurchaseId = @PurchaseId
             ORDER BY rowid ASC;
@@ -840,7 +911,11 @@ public sealed partial class PurchaseRepository
                 Quantity = r.GetInt32(6),
                 UnitCostMinor = r.GetInt64(7),
                 UnitSalePriceMinor = r.GetInt64(8),
-                LineTotalMinor = r.GetInt64(9)
+                LineTotalMinor = r.GetInt64(9),
+                PackagingUnitNameAr = r.IsDBNull(10) ? null : r.GetString(10),
+                PackagingQty = r.IsDBNull(11) ? null : r.GetInt32(11),
+                PackagingFactor = r.IsDBNull(12) ? 1 : r.GetInt32(12),
+                PackagingBreakdown = r.IsDBNull(13) ? null : r.GetString(13)
             });
         }
         return items;

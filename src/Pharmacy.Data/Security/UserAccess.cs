@@ -19,7 +19,15 @@ public static class UserAccess
         return user;
     }
 
-    private static User? Load(SqliteConnection conn, SqliteTransaction tx, string id)
+    /// <summary>Screen check against the stored user (role, active flag and tabs as saved), not the signed-in copy.</summary>
+    public static bool CanOpenScreen(SqliteConnection conn, SqliteTransaction tx, string? userId, string navKey)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+            return false;
+        return AccessPolicy.CanOpen(Load(conn, tx, userId.Trim()), navKey);
+    }
+
+    internal static User? Load(SqliteConnection conn, SqliteTransaction tx, string id)
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;

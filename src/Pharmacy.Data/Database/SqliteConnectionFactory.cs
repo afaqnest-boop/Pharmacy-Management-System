@@ -61,6 +61,36 @@ public sealed class SqliteConnectionFactory
         return backupDir;
     }
 
+    /// <summary>Auto backups of the demo database live in Backups\Demo so they never mix with (or prune) live backups.</summary>
+    public static string GetDemoBackupDirectory()
+    {
+        var backupDir = Path.Combine(GetDefaultBackupDirectory(), "Demo");
+        Directory.CreateDirectory(backupDir);
+        return backupDir;
+    }
+
+    public static bool IsDemoDatabasePath(string? databasePath)
+    {
+        if (string.IsNullOrWhiteSpace(databasePath))
+            return false;
+        try
+        {
+            return string.Equals(
+                Path.GetFullPath(databasePath),
+                Path.GetFullPath(GetDemoDatabasePath()),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    public bool IsDemoDatabase => IsDemoDatabasePath(DatabasePath);
+
+    /// <summary>Backups\Demo for the demo database, Backups for everything else.</summary>
+    public string AutoBackupDirectory => IsDemoDatabase ? GetDemoBackupDirectory() : GetDefaultBackupDirectory();
+
     public SqliteConnection OpenConnection()
     {
         var conn = new SqliteConnection(ConnectionString);

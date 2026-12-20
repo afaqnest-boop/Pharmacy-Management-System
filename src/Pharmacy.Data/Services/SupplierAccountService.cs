@@ -38,8 +38,34 @@ public sealed class SupplierAccountService
     {
         PurchasePaymentRules.ValidateAllocations(
             request.AmountMinor,
-            request.Allocations.Select(a => (a.PurchaseId, a.AmountMinor)).ToList());
+            request.Allocations.Select(a => (a.TargetKey, a.AmountMinor)).ToList());
         return _purchases.RecordSupplierPayment(request);
+    }
+
+    public SupplierOpeningBalance? GetOpeningBalance(string supplierId) => _suppliers.GetOpeningBalance(supplierId);
+
+    public PurchasePayment CollectPaymentForOpeningBalance(
+        string supplierId,
+        string openingBalanceId,
+        long amountMinor,
+        string paymentMethod,
+        string recordedByUserId,
+        string? notes = null,
+        string? clientRequestId = null)
+    {
+        return CollectPayment(new SupplierPaymentRequest
+        {
+            SupplierId = supplierId,
+            AmountMinor = amountMinor,
+            PaymentMethod = paymentMethod,
+            RecordedByUserId = recordedByUserId,
+            Notes = notes,
+            ClientRequestId = clientRequestId,
+            Allocations =
+            [
+                new SupplierPaymentAllocationRequest { OpeningBalanceId = openingBalanceId, AmountMinor = amountMinor }
+            ]
+        });
     }
 
     public PurchasePayment CollectPaymentForPurchase(

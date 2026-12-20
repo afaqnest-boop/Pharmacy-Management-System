@@ -178,7 +178,7 @@ public static class ReceiptPrinter
     private static PrintDocument CreateReturnDocument(ReturnReceiptDocument document, PharmacySettings settings)
     {
         var thermal = settings.PrinterFormat != PrinterFormats.A5;
-        var size = ReturnReceiptLayout.PageSize(thermal, document.Lines.Count);
+        var size = ReturnReceiptLayout.PageSize(thermal, document.Lines.Count + (string.IsNullOrWhiteSpace(document.AllocationNote) ? 0 : 3));
         var doc = new PrintDocument { DocumentName = $"سند مرتجع {document.ReturnNumber}" };
         if (!string.IsNullOrWhiteSpace(settings.PrinterName))
             doc.PrinterSettings.PrinterName = settings.PrinterName;
@@ -210,6 +210,7 @@ public static class ReceiptPrinter
             var titleLine = line is "سند مرتجع" or "سند مرتجع سريع" or "سند مرتجع مشتريات" or "سند قبض" or "سند صرف" or "سند تحويل" or "سند عكسي";
             var font = titleLine ? title : body;
             var height = titleLine ? (thermal ? 22f : 28f) : (thermal ? 16f : 20f);
+            height = Math.Max(height, g.MeasureString(line, font, bounds.Width, format).Height + 2);
             g.DrawString(line, font, Brushes.Black, new RectangleF(bounds.Left, y, bounds.Width, height + 4), format);
             y += height;
         }

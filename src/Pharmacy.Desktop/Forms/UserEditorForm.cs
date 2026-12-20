@@ -1,5 +1,6 @@
 using Krypton.Toolkit;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Security;
 using Pharmacy.Data.Repositories;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
@@ -20,7 +21,32 @@ public sealed class UserEditorForm : KryptonForm
     private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
     private bool _syncingRoleTabs;
 
+    public const string GrantUsersConfirmation =
+        "منح صلاحية «المستخدمون» يتيح لهذا الحساب إنشاء المستخدمين وتعديل صلاحياتهم. هل تريد المتابعة؟";
+
     public User? SavedUser { get; private set; }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public Func<string, bool>? ConfirmForTests { get; set; }
+
+    public bool IsTabEnabled(string key) => _tabChecks.TryGetValue(key, out var c) && c.Enabled;
+    public bool IsTabChecked(string key) => _tabChecks.TryGetValue(key, out var c) && c.Checked;
+
+    public void SetTabChecked(string key, bool value)
+    {
+        if (_tabChecks.TryGetValue(key, out var c) && c.Enabled)
+            c.Checked = value;
+    }
+
+    public void SetRoleForTests(string role) => _cmbRole.SelectedIndex = role == UserRoles.Admin ? 1 : 0;
+
+    public void SetFieldsForTests(string username, string fullName, string password)
+    {
+        _txtUsername.Text = username;
+        _txtFullName.Text = fullName;
+        _txtPassword.Text = password;
+    }
+
+    public void SaveForTests() => Save();
     public User? CreatedUser => SavedUser;
 
     public UserEditorForm(AppServices services, User? existing = null)
@@ -261,7 +287,7 @@ public sealed class UserEditorForm : KryptonForm
             AppTheme.StyleCheck(check, 10.5f);
             var lbl = new Label
             {
-                Text = "\u200F" + title,
+                Text = "\u200F" + title + (AccessPolicy.RuleFor(key).RequiredRole == UserRoles.Admin ? " (للمدير فقط)" : ""),
                 Font = AppTheme.FontRegular(10.5f),
                 ForeColor = AppTheme.TextPrimary,
                 Dock = DockStyle.Fill,
@@ -272,7 +298,11 @@ public sealed class UserEditorForm : KryptonForm
                 Padding = new Padding(8, 0, 12, 0),
                 Cursor = Cursors.Hand
             };
-            lbl.Click += (_, _) => check.Checked = !check.Checked;
+            lbl.Click += (_, _) =>
+            {
+                if (check.Enabled)
+                    check.Checked = !check.Checked;
+            };
             _tabChecks[key] = check;
             row.Controls.Add(lbl);
             row.Controls.Add(check);
@@ -308,10 +338,24 @@ public sealed class UserEditorForm : KryptonForm
             var allowed = AppNavKeys.ResolveFor(user);
             foreach (var (key, check) in _tabChecks)
                 check.Checked = allowed.Contains(key);
+            ApplyRoleTabLimits();
         }
         finally
         {
             _syncingRoleTabs = false;
+        }
+    }
+
+    private string SelectedRole => _cmbRole.SelectedIndex == 1 ? UserRoles.Admin : UserRoles.Cashier;
+
+    private void ApplyRoleTabLimits()
+    {
+        foreach (var (key, check) in _tabChecks)
+        {
+            var assignable = AccessPolicy.IsTabAssignableTo(SelectedRole, key);
+            check.Enabled = assignable;
+            if (!assignable)
+                check.Checked = false;
         }
     }
 
@@ -326,6 +370,7 @@ public sealed class UserEditorForm : KryptonForm
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var (key, check) in _tabChecks)
                 check.Checked = defaults.Contains(key);
+            ApplyRoleTabLimits();
         }
         finally
         {
@@ -385,6 +430,11 @@ public sealed class UserEditorForm : KryptonForm
         return UserRepository.NormalizeAllowedTabs(role, csv);
     }
 
+    private bool ConfirmGrantUsers() =>
+        ConfirmForTests?.Invoke(GrantUsersConfirmation)
+        ?? AppTheme.ShowRtlMessage(this, GrantUsersConfirmation, "تأكيد منح صلاحية",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+
     private void Save()
     {
         try
@@ -393,6 +443,11 @@ public sealed class UserEditorForm : KryptonForm
             var tabs = SelectedTabsCsv();
             if (AppNavKeys.Parse(tabs).Count == 0)
                 throw new ArgumentException("اختر تبويباً واحداً على الأقل في الصلاحيات.");
+
+            var grantsUsers = AppNavKeys.Parse(tabs).Contains(AppNavKeys.Users)
+                && (_existing is null || !AccessPolicy.CanOpen(_existing, AppNavKeys.Users));
+            if (grantsUsers && !ConfirmGrantUsers())
+                return;
 
             if (_existing is null)
             {

@@ -181,6 +181,7 @@ public sealed class InventoryCountRepository
                 upd.CommandText = """
                     UPDATE InventoryCountLines
                     SET LineNotes = @Notes,
+                        PackagingBreakdown = CASE WHEN ObservationAccepted = 1 AND CountedQty IS NOT @Counted THEN NULL ELSE PackagingBreakdown END,
                         CountedQty = CASE WHEN ObservationAccepted = 1 THEN @Counted ELSE CountedQty END
                     WHERE Id = @Id AND SessionId = @SessionId;
                     """;
@@ -230,10 +231,17 @@ public sealed class InventoryCountRepository
         });
     }
 
-    public InventoryCountEditResult AcceptLineEdit(string sessionId, string lineId, int countedQty, string? notes, string actingUserId)
+    /// <param name="packagingBreakdown">Optional mixed-count note (<see cref="PackagingUnitRules.BreakdownToJson"/>); it must add up to
+    /// <paramref name="countedQty"/> and is kept for display and audit only. A plain count clears an earlier note.</param>
+    public InventoryCountEditResult AcceptLineEdit(string sessionId, string lineId, int countedQty, string? notes, string actingUserId,
+        string? packagingBreakdown = null)
     {
         if (countedQty < 0)
             throw new ArgumentException("الكمية الفعلية لا يمكن أن تكون سالبة.");
+        var breakdown = string.IsNullOrWhiteSpace(packagingBreakdown)
+            ? null
+            : PackagingUnitRules.BreakdownToJson(PackagingUnitRules.ValidateBreakdown(packagingBreakdown, countedQty,
+                "تفصيل الكمية المركّبة لا يطابق الكمية المعدودة."));
 
         return _uow.ExecuteImmediate((conn, tx) =>
         {
@@ -245,7 +253,7 @@ public sealed class InventoryCountRepository
 
             if (line.ObservationAccepted && line.ObservedThroughMovementSeq.HasValue)
             {
-                WriteAcceptedCount(conn, tx, line.Id, sessionId, countedQty, notes);
+                WriteAcceptedCount(conn, tx, line.Id, sessionId, countedQty, notes, breakdown);
                 UserActivityRepository.Insert(conn, tx, actingUserId, UserActivityActions.CountAccepted, line.BatchNumber);
                 return new InventoryCountEditResult
                 {
@@ -280,10 +288,11 @@ public sealed class InventoryCountRepository
                 notesCmd.Transaction = tx;
                 notesCmd.CommandText = """
                     UPDATE InventoryCountLines
-                    SET LineNotes = @Notes, CountedAtUtc = @Now
+                    SET LineNotes = @Notes, CountedAtUtc = @Now, PackagingBreakdown = @Breakdown
                     WHERE Id = @Id AND SessionId = @SessionId;
                     """;
                 notesCmd.Parameters.AddWithValue("@Notes", (object?)notes?.Trim() ?? DBNull.Value);
+                notesCmd.Parameters.AddWithValue("@Breakdown", (object?)breakdown ?? DBNull.Value);
                 notesCmd.Parameters.AddWithValue("@Now", UtcClock.NowIso());
                 notesCmd.Parameters.AddWithValue("@Id", lineId);
                 notesCmd.Parameters.AddWithValue("@SessionId", sessionId);
@@ -315,7 +324,8 @@ public sealed class InventoryCountRepository
                     ExpectedQtyAtObservation = NULL,
                     ObservationAccepted = 0,
                     CountedQty = NULL,
-                    CountedAtUtc = NULL
+                    CountedAtUtc = NULL,
+                    PackagingBreakdown = NULL
                 WHERE Id = @Id AND SessionId = @SessionId;
                 """;
             cmd.Parameters.AddWithValue("@Id", lineId);
@@ -473,7 +483,8 @@ public sealed class InventoryCountRepository
             SET ObservedThroughMovementSeq = @Seq,
                 ExpectedQtyAtObservation = @Expected,
                 ObservationAccepted = @Accepted,
-                CountedQty = @Counted
+                CountedQty = @Counted,
+                PackagingBreakdown = NULL
             WHERE Id = @Id AND SessionId = @SessionId;
             """;
         cmd.Parameters.AddWithValue("@Seq", seq);
@@ -486,17 +497,19 @@ public sealed class InventoryCountRepository
         TouchSession(conn, tx, sessionId, UtcClock.NowIso());
     }
 
-    private static void WriteAcceptedCount(SqliteConnection conn, SqliteTransaction tx, string lineId, string sessionId, int counted, string? notes)
+    private static void WriteAcceptedCount(SqliteConnection conn, SqliteTransaction tx, string lineId, string sessionId, int counted, string? notes,
+        string? breakdown)
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
             UPDATE InventoryCountLines
-            SET CountedQty = @Counted, LineNotes = @Notes
+            SET CountedQty = @Counted, LineNotes = @Notes, PackagingBreakdown = @Breakdown
             WHERE Id = @Id AND SessionId = @SessionId AND ObservationAccepted = 1;
             """;
         cmd.Parameters.AddWithValue("@Counted", counted);
         cmd.Parameters.AddWithValue("@Notes", (object?)notes?.Trim() ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Breakdown", (object?)breakdown ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Id", lineId);
         cmd.Parameters.AddWithValue("@SessionId", sessionId);
         cmd.ExecuteNonQuery();
@@ -566,7 +579,7 @@ public sealed class InventoryCountRepository
         cmd.CommandText = """
             SELECT Id, SessionId, MedicineId, BatchId, BatchNumber, ExpiryDate,
                    BookQty, CountedQty, LineNotes, UnitCostMinor, MedicineArabicName, MedicineBarcode,
-                   ObservedThroughMovementSeq, ExpectedQtyAtObservation, ObservationAccepted, CountedAtUtc
+                   ObservedThroughMovementSeq, ExpectedQtyAtObservation, ObservationAccepted, CountedAtUtc, PackagingBreakdown
             FROM InventoryCountLines
             WHERE SessionId = @SessionId
             ORDER BY MedicineArabicName ASC, ExpiryDate ASC, BatchNumber ASC;
@@ -593,7 +606,8 @@ public sealed class InventoryCountRepository
                 ObservedThroughMovementSeq = r.IsDBNull(12) ? null : r.GetInt64(12),
                 ExpectedQtyAtObservation = r.IsDBNull(13) ? null : r.GetInt32(13),
                 ObservationAccepted = !r.IsDBNull(14) && r.GetInt32(14) == 1,
-                CountedAtUtc = r.IsDBNull(15) ? null : r.GetString(15)
+                CountedAtUtc = r.IsDBNull(15) ? null : r.GetString(15),
+                PackagingBreakdown = r.IsDBNull(16) ? null : r.GetString(16)
             });
         }
 
