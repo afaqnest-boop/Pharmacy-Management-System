@@ -60,7 +60,7 @@ public sealed class SaleReturnReportTests
         Assert.Equal(20_000, invoice.RemainingMinor);
         var stored = fx.Sales.GetById(sale.Id)!;
         Assert.Equal(SaleStatuses.Completed, stored.Status);
-        Assert.Equal(SalePaymentStatuses.Unpaid, stored.PaymentStatus);
+        Assert.Equal(SalePaymentStatuses.Paid, stored.PaymentStatus);
         Assert.Equal(20_000, stored.NetTotalMinor);
         Assert.Equal(0, stored.PaidAmountMinor);
     }

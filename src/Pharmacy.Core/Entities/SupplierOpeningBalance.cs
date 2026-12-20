@@ -1,0 +1,17 @@
+namespace Pharmacy.Core.Entities;
+
+/// <summary>Amount owed to a supplier before the system was used. Paid down through supplier payments.</summary>
+public sealed class SupplierOpeningBalance
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("D");
+    public string SupplierId { get; set; } = string.Empty;
+    public long AmountMinor { get; set; }
+    public long PaidAmountMinor { get; set; }
+    public string RecordedByUserId { get; set; } = string.Empty;
+    public string CreatedAtUtc { get; set; } = string.Empty;
+    public string UpdatedAtUtc { get; set; } = string.Empty;
+
+    public long RemainingMinor => Math.Max(0, AmountMinor - PaidAmountMinor);
+
+    public const string DisplayName = "رصيد افتتاحي";
+}

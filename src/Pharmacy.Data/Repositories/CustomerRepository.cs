@@ -55,7 +55,8 @@ public sealed class CustomerRepository
                    COALESCE((SELECT SUM(s.PaidAmountMinor) FROM Sales s
                              WHERE s.CustomerId = c.Id AND s.Status = 'Completed'), 0) AS TotalPaid,
                    COALESCE((SELECT COUNT(*) FROM Sales s
-                             WHERE s.CustomerId = c.Id AND s.Status = 'Completed'), 0) AS SalesCount
+                             WHERE s.CustomerId = c.Id AND s.Status = 'Completed'), 0) AS SalesCount,
+                   c.CreditLimitMinor
             FROM Customers c
             WHERE c.DeletedAtUtc IS NULL
             {filter}
@@ -82,7 +83,8 @@ public sealed class CustomerRepository
                    COALESCE((SELECT SUM(s.PaidAmountMinor) FROM Sales s
                              WHERE s.CustomerId = c.Id AND s.Status = 'Completed'), 0),
                    COALESCE((SELECT COUNT(*) FROM Sales s
-                             WHERE s.CustomerId = c.Id AND s.Status = 'Completed'), 0)
+                             WHERE s.CustomerId = c.Id AND s.Status = 'Completed'), 0),
+                   c.CreditLimitMinor
             FROM Customers c
             WHERE c.Id = @Id
             LIMIT 1;
@@ -98,6 +100,8 @@ public sealed class CustomerRepository
             throw new ArgumentException("اسم العميل مطلوب.");
         if (customer.OpeningDebtMinor < 0)
             throw new ArgumentException("الدين الافتتاحي لا يمكن أن يكون سالباً.");
+        if (customer.CreditLimitMinor < 0)
+            throw new ArgumentException("حد الائتمان لا يمكن أن يكون سالباً. اتركه صفراً لإلغاء الحد.");
 
         return _uow.ExecuteImmediate((conn, tx) =>
         {
@@ -132,8 +136,8 @@ public sealed class CustomerRepository
                 using var ins = conn.CreateCommand();
                 ins.Transaction = tx;
                 ins.CommandText = """
-                    INSERT INTO Customers (Id, Name, Phone, Address, Notes, BalanceMinor, ClientRequestId, RowVersion, CreatedAtUtc, UpdatedAtUtc)
-                    VALUES (@Id, @Name, @Phone, @Address, @Notes, @Balance, @ClientRequestId, 1, @Now, @Now);
+                    INSERT INTO Customers (Id, Name, Phone, Address, Notes, BalanceMinor, CreditLimitMinor, ClientRequestId, RowVersion, CreatedAtUtc, UpdatedAtUtc)
+                    VALUES (@Id, @Name, @Phone, @Address, @Notes, @Balance, @CreditLimit, @ClientRequestId, 1, @Now, @Now);
                     """;
                 Bind(ins, customer, now);
                 ins.Parameters.AddWithValue("@Balance", customer.OpeningDebtMinor);
@@ -161,6 +165,7 @@ public sealed class CustomerRepository
                         Phone = @Phone,
                         Address = @Address,
                         Notes = @Notes,
+                        CreditLimitMinor = @CreditLimit,
                         RowVersion = @RowVersion,
                         UpdatedAtUtc = @Now
                     WHERE Id = @Id AND DeletedAtUtc IS NULL;
@@ -223,7 +228,7 @@ public sealed class CustomerRepository
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc
+            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc, CreditLimitMinor
             FROM Customers WHERE Id = @Id LIMIT 1;
             """;
         cmd.Parameters.AddWithValue("@Id", customerId);
@@ -241,7 +246,8 @@ public sealed class CustomerRepository
             RowVersion = r.GetInt64(6),
             CreatedAtUtc = r.GetString(7),
             UpdatedAtUtc = r.GetString(8),
-            DeletedAtUtc = r.IsDBNull(9) ? null : r.GetString(9)
+            DeletedAtUtc = r.IsDBNull(9) ? null : r.GetString(9),
+            CreditLimitMinor = r.GetInt64(10)
         };
     }
 
@@ -347,6 +353,7 @@ public sealed class CustomerRepository
         cmd.Parameters.AddWithValue("@Phone", (object?)c.Phone?.Trim() ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Address", (object?)c.Address?.Trim() ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Notes", (object?)c.Notes?.Trim() ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@CreditLimit", Math.Max(0, c.CreditLimitMinor));
         cmd.Parameters.AddWithValue("@Now", now);
     }
 
@@ -364,6 +371,7 @@ public sealed class CustomerRepository
         DeletedAtUtc = r.IsDBNull(9) ? null : r.GetString(9),
         TotalSalesMinor = r.FieldCount > 10 ? r.GetInt64(10) : 0,
         TotalPaidMinor = r.FieldCount > 11 ? r.GetInt64(11) : 0,
-        SalesCount = r.FieldCount > 12 ? Convert.ToInt32(r.GetInt64(12)) : 0
+        SalesCount = r.FieldCount > 12 ? Convert.ToInt32(r.GetInt64(12)) : 0,
+        CreditLimitMinor = r.FieldCount > 13 ? r.GetInt64(13) : 0
     };
 }

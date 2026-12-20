@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Sales;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Repositories;
@@ -18,6 +19,7 @@ public sealed class DemoSeedReport
     public int PurchasesInserted { get; set; }
     public int SalesInserted { get; set; }
     public int AdjustmentsInserted { get; set; }
+    public int ReturnsInserted { get; set; }
     public int OutboxInserted { get; set; }
     public int ActivityInserted { get; set; }
     public Dictionary<string, int> TotalsAfter { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -109,6 +111,28 @@ public sealed class DemoSeedService
         var live = Path.GetFullPath(SqliteConnectionFactory.GetDefaultDatabasePath());
         if (string.Equals(full, live, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("لا يمكن تعبئة البيانات التجريبية في قاعدة بيانات الصيدلية الحية.");
+    }
+
+    /// <summary>
+    /// Demo DB only: if the accounting period is closed through a date inside the seed history window,
+    /// move the close date back to just before that window so back-dated demo documents can post.
+    /// Returns the previous value when it was changed, otherwise null. Nothing is deleted.
+    /// </summary>
+    public static string? ReopenPeriodForDemoHistory(string dbPath)
+    {
+        EnsureNotLiveDatabase(dbPath);
+        var factory = new SqliteConnectionFactory(dbPath);
+        new DatabaseInitializer(factory).Initialize();
+        var windowStart = DateTime.Today.AddDays(-20).ToString("yyyy-MM-dd");
+        using var conn = factory.OpenConnection();
+        using var read = conn.CreateCommand();
+        read.CommandText = "SELECT Value FROM AppSettings WHERE Key = 'ClosedThroughBusinessDate' LIMIT 1;";
+        var current = read.ExecuteScalar()?.ToString();
+        conn.Close();
+        if (string.IsNullOrWhiteSpace(current) || string.CompareOrdinal(current, windowStart) <= 0)
+            return null;
+        UpsertSetting(factory, "ClosedThroughBusinessDate", windowStart);
+        return current;
     }
 
     public static DemoSeedReport Run(string? databasePath = null)
@@ -220,6 +244,8 @@ public sealed class DemoSeedService
             customerIds.Add(c.Id);
             report.CustomersInserted++;
         }
+
+        EnsureDemoCapital(factory, admin.Id);
 
         // ≥15 purchases → multiple FEFO lots (healthy / near-expiry) + some AP
         for (var p = 0; p < 18; p++)
@@ -452,6 +478,7 @@ public sealed class DemoSeedService
             }
         }
 
+        report.ReturnsInserted += EnsureReturns(factory, sales, admin.Id);
         report.OutboxInserted += EnsureOutboxSamples(factory, 24);
         report.ActivityInserted += EnsureActivitySamples(factory, admin.Id, cashier.Id, 35);
         TryOpenDemoCashbox(factory, admin.Id);
@@ -460,6 +487,39 @@ public sealed class DemoSeedService
         UpsertSetting(factory, "FirstRunCompleted", "true");
         FillTotals(factory, report);
         return report;
+    }
+
+    /// <summary>
+    /// Cash purchases cannot drive the drawer negative, so a one-time owner cash deposit (idempotent voucher)
+    /// funds the demo drawer. Skipped silently when the accounting module rejects it.
+    /// </summary>
+    private static void EnsureDemoCapital(SqliteConnectionFactory factory, string adminUserId)
+    {
+        try
+        {
+            var cashbox = new CashboxRepository(factory, new SqliteUnitOfWork(factory));
+            var category = cashbox.ListCategories(Pharmacy.Core.Accounting.VoucherCategoryKinds.Receipt)
+                .Where(c => c.IsActive)
+                .OrderBy(c => c.Id == "cat-oi" ? 0 : 1)
+                .FirstOrDefault();
+            if (category is null)
+                return;
+            cashbox.PostVoucher(new Pharmacy.Core.Accounting.CashVoucherRequest
+            {
+                VoucherType = Pharmacy.Core.Accounting.CashVoucherTypes.Receipt,
+                AmountMinor = 20_000_000,
+                PaymentMethod = PaymentMethods.Cash,
+                CategoryId = category.Id,
+                PartyName = "صاحب الصيدلية",
+                Description = "إيداع نقدي تجريبي لتمويل مشتريات العرض DEMO",
+                ActingUserId = adminUserId,
+                ClientRequestId = "DEMO-CAPITAL-01"
+            });
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine("Demo capital skipped: " + ex.Message);
+        }
     }
 
     private static void TryOpenDemoCashbox(SqliteConnectionFactory factory, string adminUserId)
@@ -503,6 +563,120 @@ public sealed class DemoSeedService
     private static Customer? FindCustomerByPhone(CustomerRepository customers, string phone) =>
         customers.Search(phone).FirstOrDefault(c =>
             string.Equals(c.Phone, phone, StringComparison.OrdinalIgnoreCase));
+
+    private static readonly string[] ReturnReasons =
+    [
+        "رد دواء لعدم الحاجة إليه",
+        "طلب الطبيب تغيير العلاج",
+        "خطأ في صرف الصنف",
+        "عبوة غير مناسبة للمريض"
+    ];
+
+    /// <summary>Adds invoice returns and quick returns on demo sales. Idempotent by ClientRequestId; never deletes.</summary>
+    private static int EnsureReturns(SqliteConnectionFactory factory, SalesRepository sales, string adminId)
+    {
+        var inserted = 0;
+
+        var candidates = new List<(string SaleId, string ItemId, int Qty)>();
+        using (var conn = factory.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT s.Id, i.Id, i.Quantity
+                FROM Sales s
+                JOIN SaleItems i ON i.SaleId = s.Id
+                WHERE s.ClientRequestId LIKE 'DEMO-SALE-%'
+                  AND s.Status = 'Completed'
+                  AND s.CustomerId IS NULL
+                  AND s.PaidAmountMinor >= s.NetTotalMinor
+                ORDER BY s.ClientRequestId, i.Id;
+                """;
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                candidates.Add((reader.GetString(0), reader.GetString(1), reader.GetInt32(2)));
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var n = 0;
+        foreach (var (saleId, itemId, qty) in candidates)
+        {
+            if (!seen.Add(saleId))
+                continue;
+            if (n >= 8)
+                break;
+            n++;
+            var clientId = $"DEMO-RET-{n:00}";
+            if (ReturnExists(factory, "SaleReturns", clientId))
+                continue;
+            try
+            {
+                sales.PostSaleReturn(new SaleReturnRequest
+                {
+                    SaleId = saleId,
+                    ActingUserId = adminId,
+                    ClientRequestId = clientId,
+                    Reason = ReturnReasons[n % ReturnReasons.Length],
+                    RefundMethod = PaymentMethods.Cash,
+                    Lines = [new SaleReturnQuantityRequest { SaleItemId = itemId, ResellableQuantity = Math.Max(1, qty / 2) }]
+                });
+                inserted++;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Demo return skipped {clientId}: {ex.Message}");
+            }
+        }
+
+        var medicineIds = new List<string>();
+        using (var conn = factory.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT DISTINCT i.MedicineId
+                FROM SaleItems i JOIN Sales s ON s.Id = i.SaleId
+                WHERE s.ClientRequestId LIKE 'DEMO-SALE-%' AND s.Status = 'Completed'
+                ORDER BY i.MedicineId
+                LIMIT 12;
+                """;
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                medicineIds.Add(reader.GetString(0));
+        }
+
+        for (var q = 0; q < 3 && q < medicineIds.Count; q++)
+        {
+            var clientId = $"DEMO-QRET-{q + 1:00}";
+            if (ReturnExists(factory, "QuickSaleReturns", clientId))
+                continue;
+            try
+            {
+                sales.PostQuickSaleReturn(new QuickSaleReturnRequest
+                {
+                    ActingUserId = adminId,
+                    ClientRequestId = clientId,
+                    Reason = "مرتجع سريع تجريبي — " + ReturnReasons[q % ReturnReasons.Length],
+                    RefundMethod = PaymentMethods.Cash,
+                    Lines = [new QuickSaleReturnMedicineRequest { MedicineId = medicineIds[q * 3 % medicineIds.Count], ResellableQuantity = 1 }]
+                });
+                inserted++;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Demo quick return skipped {clientId}: {ex.Message}");
+            }
+        }
+
+        return inserted;
+    }
+
+    private static bool ReturnExists(SqliteConnectionFactory factory, string table, string clientRequestId)
+    {
+        using var conn = factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT 1 FROM {table} WHERE ClientRequestId = @Id LIMIT 1;";
+        cmd.Parameters.AddWithValue("@Id", clientRequestId);
+        return cmd.ExecuteScalar() is not null;
+    }
 
     private static bool PurchaseExists(SqliteConnectionFactory factory, string clientRequestId)
     {
@@ -650,6 +824,8 @@ public sealed class DemoSeedService
         Add("Suppliers", "SELECT COUNT(*) FROM Suppliers WHERE DeletedAtUtc IS NULL");
         Add("Purchases", "SELECT COUNT(*) FROM Purchases");
         Add("Sales", "SELECT COUNT(*) FROM Sales");
+        Add("SaleReturns", "SELECT COUNT(*) FROM SaleReturns");
+        Add("QuickSaleReturns", "SELECT COUNT(*) FROM QuickSaleReturns");
         Add("StockMovements", "SELECT COUNT(*) FROM StockMovements");
         Add("SyncOutbox", "SELECT COUNT(*) FROM SyncOutbox");
         Add("UserActivityLogs", "SELECT COUNT(*) FROM UserActivityLogs");

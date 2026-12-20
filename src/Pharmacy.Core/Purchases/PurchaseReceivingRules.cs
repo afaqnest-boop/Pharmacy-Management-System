@@ -79,8 +79,8 @@ public static class PurchaseReceivingRules
     }
 
     /// <summary>
-    /// Invoice subtotal exactly as stored on receive: each line is normalized to per-base (حبة)
-    /// cost × base quantity, so a pack price not divisible by its factor drops the remainder.
+    /// Invoice subtotal exactly as stored on receive: each line is the entered unit cost × entered quantity, so a pack
+    /// price that does not divide by its factor keeps its full value (see <see cref="CostRounding"/> for the stock side).
     /// </summary>
     public static long ComputeSubtotal(IEnumerable<(int Quantity, long UnitCostMinor, int PackagingFactor)> lines)
     {
@@ -88,15 +88,77 @@ public static class PurchaseReceivingRules
         foreach (var (quantity, unitCostMinor, packagingFactor) in lines)
         {
             var factor = packagingFactor < 1 ? 1 : packagingFactor;
-            var baseQty = PackagingUnitRules.ToBaseQuantity(quantity, factor);
-            var baseCost = PackagingUnitRules.ToBaseUnitPrice(unitCostMinor, factor);
-            subtotal = checked(subtotal + baseCost * baseQty);
+            PackagingUnitRules.ToBaseQuantity(quantity, factor);
+            subtotal = checked(subtotal + PackagingUnitRules.LineTotal(unitCostMinor, quantity));
         }
         return subtotal;
     }
 
-    public static long ComputeSubtotal(IEnumerable<PurchaseCreateItemRequest> items) =>
-        ComputeSubtotal(items.Select(i => (i.Quantity, i.UnitCostMinor, i.PackagingFactor)));
+    /// <summary>
+    /// Stock is valued per حبة in whole minor units, so a line whose cost does not divide by its factor stocks slightly
+    /// less than it costs. This is that difference over all lines (always ≥ 0, below one minor unit per حبة); the
+    /// receive journal books it to cost of goods so inventory matches the batches and payables match the invoice.
+    /// </summary>
+    public static long CostRounding(IEnumerable<(int Quantity, long UnitCostMinor, int PackagingFactor)> lines)
+    {
+        long rounding = 0;
+        foreach (var (quantity, unitCostMinor, packagingFactor) in lines)
+        {
+            var factor = packagingFactor < 1 ? 1 : packagingFactor;
+            var baseQty = PackagingUnitRules.ToBaseQuantity(quantity, factor);
+            var stocked = checked(PackagingUnitRules.ToBaseUnitPrice(unitCostMinor, factor) * baseQty);
+            rounding = checked(rounding + PackagingUnitRules.LineTotal(unitCostMinor, quantity) - stocked);
+        }
+        return rounding;
+    }
+
+    public static long CostRounding(IEnumerable<PurchaseCreateItemRequest> items)
+    {
+        long rounding = 0;
+        foreach (var item in items)
+        {
+            var stocked = checked(BaseCostOf(item) * BaseQuantityOf(item));
+            rounding = checked(rounding + LineTotalOf(item) - stocked);
+        }
+        return rounding;
+    }
+
+    public static long ComputeSubtotal(IEnumerable<PurchaseCreateItemRequest> items)
+    {
+        long subtotal = 0;
+        foreach (var item in items)
+            subtotal = checked(subtotal + LineTotalOf(item));
+        return subtotal;
+    }
+
+    private static int QuantityFactor(PurchaseCreateItemRequest item) => item.PackagingFactor < 1 ? 1 : item.PackagingFactor;
+
+    /// <summary>Factor of the unit the line's cost and sale price are quoted in.</summary>
+    public static int PriceFactorOf(PurchaseCreateItemRequest item) =>
+        item.PriceUnitFactor >= 1 ? item.PriceUnitFactor : QuantityFactor(item);
+
+    public static int BaseQuantityOf(PurchaseCreateItemRequest item) =>
+        PackagingUnitRules.ToBaseQuantity(item.Quantity, QuantityFactor(item));
+
+    /// <summary>Stock cost per base unit (rounded down; the remainder is <see cref="CostRounding(IEnumerable{PurchaseCreateItemRequest})"/>).</summary>
+    public static long BaseCostOf(PurchaseCreateItemRequest item) =>
+        PackagingUnitRules.ToBaseUnitPrice(item.UnitCostMinor, PriceFactorOf(item));
+
+    public static long BaseSalePriceOf(PurchaseCreateItemRequest item) =>
+        item.UnitSalePriceMinor <= 0 ? 0 : PackagingUnitRules.ToBaseUnitPrice(item.UnitSalePriceMinor, PriceFactorOf(item));
+
+    /// <summary>
+    /// Stored line total: entered cost × entered quantity when both use the same unit (unchanged behaviour); for a mixed
+    /// quantity priced per a larger unit, cost × base quantity ÷ that unit's factor, rounded half up.
+    /// </summary>
+    public static long LineTotalOf(PurchaseCreateItemRequest item)
+    {
+        var baseQty = BaseQuantityOf(item);
+        var priceFactor = PriceFactorOf(item);
+        return priceFactor == QuantityFactor(item)
+            ? PackagingUnitRules.LineTotal(item.UnitCostMinor, item.Quantity)
+            : PackagingUnitRules.ProratedLineTotal(item.UnitCostMinor, priceFactor, baseQty);
+    }
 
     /// <summary>
     /// Paid amount for a receive, decided against the net total the caller just calculated

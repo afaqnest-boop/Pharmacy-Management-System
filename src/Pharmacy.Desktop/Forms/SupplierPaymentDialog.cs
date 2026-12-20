@@ -23,6 +23,26 @@ public sealed class SupplierPaymentDialog : KryptonForm
     private readonly Panel _body = new();
     private readonly Panel _footer = new();
     private readonly string _clientRequestId = Guid.NewGuid().ToString("D");
+    private readonly string? _openingBalanceId;
+
+    /// <summary>Pays down the supplier opening balance instead of a purchase invoice.</summary>
+    public SupplierPaymentDialog(AppServices services, Supplier supplier, SupplierOpeningBalance opening)
+        : this(services, supplier, new Purchase
+        {
+            Id = opening.Id,
+            InvoiceNumber = SupplierOpeningBalance.DisplayName,
+            TotalCostMinor = opening.AmountMinor,
+            PaidAmountMinor = opening.PaidAmountMinor
+        })
+    {
+        _openingBalanceId = opening.Id;
+        _lblSummary.Text =
+            $"\u200Fالمورد: {supplier.Name}\nالمتبقي من الرصيد الافتتاحي: {Money.Format(opening.RemainingMinor, services.CurrentSettings.CurrencySymbol)}";
+    }
+
+    public void SetAmountForTests(decimal amount) => _numAmount.Value = amount;
+
+    public void SaveForTests() => Save();
 
     public SupplierPaymentDialog(AppServices services, Supplier supplier, Purchase purchase)
     {
@@ -224,14 +244,19 @@ public sealed class SupplierPaymentDialog : KryptonForm
                 _ => PaymentMethods.Cash
             };
 
-            _services.SupplierAccounts.CollectPaymentForPurchase(
-                _supplier.Id,
-                _purchase.Id,
-                Money.FromDecimal(_numAmount.Value),
-                method,
-                _services.RequireUserId(),
-                string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim(),
-                _clientRequestId);
+            var notes = string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim();
+            if (_openingBalanceId is not null)
+            {
+                _services.SupplierAccounts.CollectPaymentForOpeningBalance(
+                    _supplier.Id, _openingBalanceId, Money.FromDecimal(_numAmount.Value), method,
+                    _services.RequireUserId(), notes, _clientRequestId);
+            }
+            else
+            {
+                _services.SupplierAccounts.CollectPaymentForPurchase(
+                    _supplier.Id, _purchase.Id, Money.FromDecimal(_numAmount.Value), method,
+                    _services.RequireUserId(), notes, _clientRequestId);
+            }
 
             DialogResult = DialogResult.OK;
             Close();

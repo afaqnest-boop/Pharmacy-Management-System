@@ -21,6 +21,8 @@ public sealed class CustomerEditorForm : KryptonForm
     private readonly KryptonTextBox _txtNotes = new();
     private readonly Label _lblOpeningDebt = new();
     private readonly KryptonNumericUpDown _numOpeningDebt = new();
+    private readonly Label _lblCreditLimit = new();
+    private readonly KryptonNumericUpDown _numCreditLimit = new();
     private readonly KryptonButton _btnSave = new() { Text = "حفظ" };
     private readonly string _clientRequestId = Guid.NewGuid().ToString("D");
     private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
@@ -30,6 +32,8 @@ public sealed class CustomerEditorForm : KryptonForm
     public Customer? SavedCustomer { get; private set; }
     public bool OpeningDebtVisible => _lblOpeningDebt.Visible && _numOpeningDebt.Visible;
     public long OpeningDebtMinor => Money.FromDecimal(_numOpeningDebt.Value);
+    public bool CreditLimitVisible => _lblCreditLimit.Visible && _numCreditLimit.Visible;
+    public long CreditLimitMinor => Money.FromDecimal(_numCreditLimit.Value);
 
     public void FillForTests(string name, decimal openingDebt)
     {
@@ -37,6 +41,8 @@ public sealed class CustomerEditorForm : KryptonForm
         if (_numOpeningDebt.Enabled)
             _numOpeningDebt.Value = openingDebt;
     }
+
+    public void SetCreditLimitForTests(decimal limit) => _numCreditLimit.Value = limit;
 
     public void SaveForTests() => Save();
 
@@ -46,8 +52,8 @@ public sealed class CustomerEditorForm : KryptonForm
         _existing = existing;
 
         Text = existing is null ? "إضافة عميل جديد" : "تعديل العميل";
-        Size = new Size(520, 740);
-        MinimumSize = new Size(500, 680);
+        Size = new Size(520, 800);
+        MinimumSize = new Size(500, 700);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -68,6 +74,12 @@ public sealed class CustomerEditorForm : KryptonForm
         StyleFieldLabel(_lblAddress, "\u200Fالعنوان — اختياري");
         StyleFieldLabel(_lblNotes, "\u200Fملاحظات — اختياري");
         StyleFieldLabel(_lblOpeningDebt, $"\u200Fالدين الافتتاحي ({_services.CurrentSettings.CurrencySymbol}) — اختياري");
+        StyleFieldLabel(_lblCreditLimit, $"\u200Fحد الائتمان ({_services.CurrentSettings.CurrencySymbol}) — اختياري، 0 = بلا حد");
+        _txtName.AccessibleName = "اسم العميل (إلزامي)";
+        _txtName.CueHint.CueHintText = "إلزامي";
+        _numOpeningDebt.AccessibleName = "الدين الافتتاحي";
+        _numCreditLimit.AccessibleName = "حد الائتمان";
+        _numCreditLimit.AccessibleDescription = "صفر يعني بلا حد. يُفحص عند البيع الآجل أو الجزئي.";
 
         AppTheme.StyleTextBox(_txtName);
         AppTheme.StyleTextBox(_txtPhone);
@@ -84,6 +96,12 @@ public sealed class CustomerEditorForm : KryptonForm
         _numOpeningDebt.Maximum = 1_000_000_000m;
         _numOpeningDebt.Value = 0;
         AppTheme.StyleNumeric(_numOpeningDebt);
+
+        _numCreditLimit.DecimalPlaces = 2;
+        _numCreditLimit.Minimum = 0;
+        _numCreditLimit.Maximum = 1_000_000_000m;
+        _numCreditLimit.Value = existing is null ? 0 : Money.ToDecimal(existing.CreditLimitMinor);
+        AppTheme.StyleNumeric(_numCreditLimit);
 
         if (existing is not null)
         {
@@ -110,6 +128,8 @@ public sealed class CustomerEditorForm : KryptonForm
         _body.Controls.Add(_txtNotes);
         _body.Controls.Add(_lblOpeningDebt);
         _body.Controls.Add(_numOpeningDebt);
+        _body.Controls.Add(_lblCreditLimit);
+        _body.Controls.Add(_numCreditLimit);
         _body.Resize += (_, _) => LayoutBody();
 
         const int btnH = 46;
@@ -176,7 +196,7 @@ public sealed class CustomerEditorForm : KryptonForm
                  {
                      _lblSubtitle, _lblName, _txtName, _lblPhone, _txtPhone,
                      _lblAddress, _txtAddress, _lblNotes, _txtNotes,
-                     _lblOpeningDebt, _numOpeningDebt
+                     _lblOpeningDebt, _numOpeningDebt, _lblCreditLimit, _numCreditLimit
                  })
         {
             c.Visible = true;
@@ -199,6 +219,7 @@ public sealed class CustomerEditorForm : KryptonForm
         Place(_lblAddress, _txtAddress);
         Place(_lblNotes, _txtNotes);
         Place(_lblOpeningDebt, _numOpeningDebt);
+        Place(_lblCreditLimit, _numCreditLimit);
 
         _body.AutoScrollMinSize = new Size(0, y + pad.Bottom);
     }
@@ -248,6 +269,7 @@ public sealed class CustomerEditorForm : KryptonForm
             cust.Address = string.IsNullOrWhiteSpace(_txtAddress.Text) ? null : _txtAddress.Text.Trim();
             cust.Notes = string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim();
             cust.OpeningDebtMinor = Money.FromDecimal(_numOpeningDebt.Value);
+            cust.CreditLimitMinor = Money.FromDecimal(_numCreditLimit.Value);
             cust.ClientRequestId = _clientRequestId;
             SavedCustomer = _services.CustomerAccounts.RegisterOrUpdate(cust, _services.RequireUserId());
             DialogResult = DialogResult.OK;

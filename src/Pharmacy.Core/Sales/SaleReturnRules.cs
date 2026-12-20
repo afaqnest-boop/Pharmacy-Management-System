@@ -15,6 +15,18 @@ public static class SaleReturnWriteOffReasons
     public const string Unfit = "Unfit";
 }
 
+/// <summary>
+/// Which return screen serves an invoice. Fully paid invoices use «مرتجع سريع»; partially paid ones use
+/// «مرتجع الفاتورة», which credits the remaining debt first and refunds only what was collected.
+/// </summary>
+public static class SaleReturnRoutes
+{
+    public const string InvoiceReturnTitle = "مرتجع الفاتورة";
+
+    public static bool UsesInvoiceReturn(string? status, long netTotalMinor, long paidAmountMinor) =>
+        status == SaleStatuses.Completed && paidAmountMinor > 0 && paidAmountMinor < netTotalMinor;
+}
+
 /// <summary>One original sale line and what has already been returned against it.</summary>
 public sealed class SaleReturnLineState
 {

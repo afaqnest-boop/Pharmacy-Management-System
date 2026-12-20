@@ -3,6 +3,7 @@ using System.Drawing.Printing;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Sales;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
 using Pharmacy.Desktop.Services;
@@ -23,6 +24,11 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     private readonly KryptonTextBox _txtFooter = new();
     private readonly KryptonComboBox _cmbPaperFormat = new();
     private readonly KryptonComboBox _cmbPrinter = new();
+
+    // Sales controls
+    private readonly KryptonNumericUpDown _numDiscountAlert = new();
+    private readonly KryptonNumericUpDown _numExpiryAlertDays = new();
+    private readonly KryptonComboBox _cmbCreditLimitMode = new();
 
     // Cloud Sync
     private readonly KryptonTextBox _txtCloudUrl = new();
@@ -52,6 +58,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
     public SettingsControl(AppServices services, Action onSettingsSaved)
     {
+        services.RequireScreen(AppNavKeys.Settings);
         _services = services;
         _onSettingsSaved = onSettingsSaved;
 
@@ -104,21 +111,42 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _cmbPrinter.DropDownStyle = ComboBoxStyle.DropDownList;
         AppTheme.StyleCombo(_cmbPrinter);
 
+        _numDiscountAlert.DecimalPlaces = 1;
+        _numDiscountAlert.Minimum = 1;
+        _numDiscountAlert.Maximum = SaleAlertRules.MaxDiscountAlertPercent;
+        _numDiscountAlert.Value = SaleAlertRules.DefaultDiscountAlertPercent;
+        AppTheme.StyleNumeric(_numDiscountAlert);
+        _numDiscountAlert.AccessibleName = "حد تنبيه الخصم بالنسبة المئوية";
+
+        _numExpiryAlertDays.DecimalPlaces = 0;
+        _numExpiryAlertDays.Minimum = 1;
+        _numExpiryAlertDays.Maximum = SaleAlertRules.MaxExpiryAlertDays;
+        _numExpiryAlertDays.Value = SaleAlertRules.DefaultExpiryAlertDays;
+        AppTheme.StyleNumeric(_numExpiryAlertDays);
+        _numExpiryAlertDays.AccessibleName = "مدة تنبيه قرب انتهاء الصلاحية بالأيام";
+
+        _cmbCreditLimitMode.DropDownStyle = ComboBoxStyle.DropDownList;
+        _cmbCreditLimitMode.Items.AddRange(["تحذير مع إمكانية الإتمام", "منع البيع الآجل فوق الحد"]);
+        _cmbCreditLimitMode.SelectedIndex = 0;
+        AppTheme.StyleCombo(_cmbCreditLimitMode);
+        _cmbCreditLimitMode.AccessibleName = "عند تجاوز حد ائتمان العميل";
+
         var captionH = AppTheme.FontBold(10.5f).Height + 4;
         var fieldH = AppTheme.InputHeight();
         var rowH = captionH + fieldH + 16;
+        const int rows = 5;
         var table = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = rowH * 4,
+            Height = rowH * rows,
             ColumnCount = 2,
-            RowCount = 4,
+            RowCount = rows,
             BackColor = Color.White,
             RightToLeft = RightToLeft.Yes
         };
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < rows; i++)
             table.RowStyles.Add(new RowStyle(SizeType.Absolute, rowH));
 
         AddTableField(table, "اسم الصيدلية (يظهر على الفواتير) *", _txtPharmacyName, 0, 0, captionH, fieldH);
@@ -128,6 +156,9 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         AddTableField(table, "رسالة أسفل الفاتورة", _txtFooter, 0, 2, captionH, fieldH);
         AddTableField(table, "حجم ورق الفاتورة المختصرة", _cmbPaperFormat, 1, 2, captionH, fieldH);
         AddTableField(table, "الطابعة (الافتراضي: طابعة ويندوز الافتراضية)", _cmbPrinter, 0, 3, captionH, fieldH);
+        AddTableField(table, "تنبيه الخصم إذا تجاوز (%)", _numDiscountAlert, 1, 3, captionH, fieldH);
+        AddTableField(table, "تنبيه قرب انتهاء الصلاحية قبل (يوم)", _numExpiryAlertDays, 0, 4, captionH, fieldH);
+        AddTableField(table, "عند تجاوز حد ائتمان العميل", _cmbCreditLimitMode, 1, 4, captionH, fieldH);
 
         _btnSaveProfile = new KryptonButton { Text = "حفظ الإعدادات" };
         AppTheme.StylePrimaryButton(_btnSaveProfile, 10.5f);
@@ -775,7 +806,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         FitBackupActionButton(btnOpenDir, actionBtnH);
         btnOpenDir.Click += (_, _) =>
         {
-            var dir = SqliteConnectionFactory.GetDefaultBackupDirectory();
+            var dir = _services.ConnectionFactory.AutoBackupDirectory;
             Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
         };
 
@@ -933,6 +964,12 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         var idx = string.IsNullOrWhiteSpace(s.PrinterName) ? 0 : _cmbPrinter.Items.IndexOf(s.PrinterName);
         _cmbPrinter.SelectedIndex = idx >= 0 ? idx : 0;
 
+        _numDiscountAlert.Value = Math.Clamp(SaleAlertRules.NormalizeDiscountAlertPercent(s.DiscountAlertPercent),
+            _numDiscountAlert.Minimum, _numDiscountAlert.Maximum);
+        _numExpiryAlertDays.Value = Math.Clamp(SaleAlertRules.NormalizeExpiryAlertDays(s.ExpiryAlertDays),
+            (int)_numExpiryAlertDays.Minimum, (int)_numExpiryAlertDays.Maximum);
+        _cmbCreditLimitMode.SelectedIndex = CustomerCreditRules.NormalizeMode(s.CreditLimitMode) == CustomerCreditRules.ModeBlock ? 1 : 0;
+
         _txtCloudUrl.Text = s.CloudBaseUrl;
         SetCloudTokenDisplay(s.CloudApiToken);
         _chkSyncEnabled.Checked = s.SyncEnabled;
@@ -1033,8 +1070,10 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
     private void SetSyncFeedback(string message, Color color)
     {
-        _lblSyncFeedback.Text = message;
-        _lblSyncFeedback.ForeColor = color;
+        var isError = color == AppTheme.SidebarBg;
+        _lblSyncFeedback.Text = isError ? "خطأ: " + message : message;
+        _lblSyncFeedback.ForeColor = isError ? Color.White : color;
+        _lblSyncFeedback.BackColor = isError ? AppTheme.SidebarBg : Color.White;
     }
 
     private void SaveProfileAndCloudSettings(KryptonButton source)
@@ -1075,6 +1114,9 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             s.CloudBaseUrl = _txtCloudUrl.Text.Trim();
             s.CloudApiToken = ResolveCloudTokenForSave();
             s.SyncEnabled = _chkSyncEnabled.Checked;
+            s.DiscountAlertPercent = _numDiscountAlert.Value;
+            s.ExpiryAlertDays = (int)_numExpiryAlertDays.Value;
+            s.CreditLimitMode = _cmbCreditLimitMode.SelectedIndex == 1 ? CustomerCreditRules.ModeBlock : CustomerCreditRules.ModeWarn;
 
             _services.Settings.SaveSettings(s, actingUserId: _services.RequireUserId());
             _services.RefreshSettings();
@@ -1104,8 +1146,9 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
     private void ShowSaveResult(string text, bool success)
     {
-        _lblSaveState.Text = text;
-        _lblSaveState.ForeColor = success ? AppTheme.PrimaryDark : AppTheme.SidebarBg;
+        _lblSaveState.Text = success || string.IsNullOrEmpty(text) ? text : "خطأ: " + text;
+        _lblSaveState.ForeColor = success ? AppTheme.PrimaryDark : Color.White;
+        _lblSaveState.BackColor = success || string.IsNullOrEmpty(text) ? Color.White : AppTheme.SidebarBg;
     }
 
     private bool ConfirmTabChange(int from, int to)
@@ -1130,7 +1173,10 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _cmbPrinter.SelectedIndex,
         _txtCloudUrl.Text.Trim(),
         ResolveCloudTokenForSave(),
-        _chkSyncEnabled.Checked);
+        _chkSyncEnabled.Checked,
+        _numDiscountAlert.Value,
+        (int)_numExpiryAlertDays.Value,
+        _cmbCreditLimitMode.SelectedIndex);
 
     private readonly record struct ProfileSnapshot(
         string Name,
@@ -1142,9 +1188,12 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         int Printer,
         string Url,
         string Token,
-        bool Sync)
+        bool Sync,
+        decimal DiscountAlert,
+        int ExpiryDays,
+        int CreditMode)
     {
-        public static ProfileSnapshot Empty { get; } = new("", "", "", "", "", -1, -1, "", "", false);
+        public static ProfileSnapshot Empty { get; } = new("", "", "", "", "", -1, -1, "", "", false, 0, 0, -1);
     }
 
     private void ApplyPairingToken()
@@ -1364,6 +1413,8 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         SyncAggregateTypes.Medicine => "دواء",
         SyncAggregateTypes.MedicineBatch => "تشغيلة",
         SyncAggregateTypes.Supplier => "مورد",
+        SyncAggregateTypes.SupplierOpeningBalance => "رصيد افتتاحي لمورد",
+        SyncAggregateTypes.Customer => "عميل",
         SyncAggregateTypes.Sale => "بيع",
         SyncAggregateTypes.Purchase => "مشتريات",
         SyncAggregateTypes.StockMovement => "حركة مخزون",

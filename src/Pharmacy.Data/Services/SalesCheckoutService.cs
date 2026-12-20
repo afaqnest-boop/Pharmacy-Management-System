@@ -43,6 +43,10 @@ public sealed class SalesCheckoutService
 
     public IReadOnlyList<Sale> Search(SaleHistoryQuery query) => _sales.Search(query);
 
+    public int CountSearch(SaleHistoryQuery query) => _sales.CountSearch(query);
+
+    public (DateTime? OldestLocal, DateTime? NewestLocal) GetSaleDateBounds() => _sales.GetSaleDateBounds();
+
     public void VoidSale(string saleId, string reason, string actingUserId) =>
         _sales.VoidSale(saleId, reason, actingUserId);
 

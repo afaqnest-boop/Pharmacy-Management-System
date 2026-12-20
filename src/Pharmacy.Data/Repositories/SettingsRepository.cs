@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Sales;
 using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Database;
@@ -51,7 +53,10 @@ public sealed class SettingsRepository
             CloudBaseUrl = Get("CloudBaseUrl"),
             CloudApiToken = Get("CloudApiToken"),
             SyncEnabled = !bool.TryParse(Get("SyncEnabled", "true"), out var se) || se,
-            LastAutoBackupDate = Get("LastAutoBackupDate")
+            LastAutoBackupDate = Get("LastAutoBackupDate"),
+            ExpiryAlertDays = SaleAlertRules.ParseExpiryAlertDays(Get("ExpiryAlertDays")),
+            DiscountAlertPercent = SaleAlertRules.ParseDiscountAlertPercent(Get("DiscountAlertPercent")),
+            CreditLimitMode = CustomerCreditRules.NormalizeMode(Get("CreditLimitMode"))
         };
     }
 
@@ -73,6 +78,11 @@ public sealed class SettingsRepository
             Upsert(conn, tx, "CloudApiToken", SecretProtector.Protect(settings.CloudApiToken.Trim()), true, now);
             Upsert(conn, tx, "SyncEnabled", settings.SyncEnabled ? "true" : "false", false, now);
             Upsert(conn, tx, "LastAutoBackupDate", settings.LastAutoBackupDate, false, now);
+            Upsert(conn, tx, "ExpiryAlertDays",
+                SaleAlertRules.NormalizeExpiryAlertDays(settings.ExpiryAlertDays).ToString(CultureInfo.InvariantCulture), false, now);
+            Upsert(conn, tx, "DiscountAlertPercent",
+                SaleAlertRules.NormalizeDiscountAlertPercent(settings.DiscountAlertPercent).ToString(CultureInfo.InvariantCulture), false, now);
+            Upsert(conn, tx, "CreditLimitMode", CustomerCreditRules.NormalizeMode(settings.CreditLimitMode), false, now);
 
             using var syncCmd = conn.CreateCommand();
             syncCmd.Transaction = tx;

@@ -9,11 +9,12 @@ namespace Pharmacy.Tests;
 
 public sealed class PurchasePaymentModeTests
 {
-    // 2 cartons × 10.00, 3 tablets per carton: per-tablet cost 3.33 → stored subtotal 19.98 (not 20.00).
+    // 2 cartons × 10.00, 3 tablets per carton: per-tablet cost 3.33 does not divide evenly, yet the stored subtotal
+    // stays 20.00 (entered cost × entered quantity); only the stock valuation rounds down.
     private const long CartonCost = 1000;
     private const int CartonFactor = 3;
     private const int Cartons = 2;
-    private const long StoredSubtotal = 333 * 6;
+    private const long StoredSubtotal = Cartons * CartonCost;
 
     [Fact]
     public void ComputeSubtotal_MatchesStoredPerBaseNormalization()
@@ -58,9 +59,9 @@ public sealed class PurchasePaymentModeTests
         using var fx = new TestDatabaseFixture();
         var (med, supplier) = Seed(fx);
 
-        // UI estimate (2000) is above the stored net (1998); full mode must not use it.
+        // A stale UI amount (2500) is above the stored net (2000); full mode must not use it.
         var purchase = fx.Purchases.CreatePurchase(Request(fx, med.Id, supplier.Id, PurchasePaymentMode.PayFullAmount,
-            manualPaid: Cartons * CartonCost));
+            manualPaid: Cartons * CartonCost + 500));
 
         Assert.Equal(StoredSubtotal, purchase.PaidAmountMinor);
         Assert.Equal(PurchasePaymentStatuses.Paid, purchase.PaymentStatus);
@@ -126,14 +127,14 @@ public sealed class PurchasePaymentModeTests
         var (med, supplier) = Seed(fx);
 
         var full = fx.Purchases.CreatePurchase(Request(fx, med.Id, supplier.Id, PurchasePaymentMode.PayFullAmount,
-            manualPaid: 0, discount: 198, batch: "D1"));
+            manualPaid: 0, discount: 200, batch: "D1"));
         Assert.Equal(1800, full.TotalCostMinor);
-        Assert.Equal(198, full.DiscountMinor);
+        Assert.Equal(200, full.DiscountMinor);
         Assert.Equal(1800, full.PaidAmountMinor);
         AssertPayments(fx, full.Id, count: 1, allocated: 1800);
 
         var debt = fx.Purchases.CreatePurchase(Request(fx, med.Id, supplier.Id, PurchasePaymentMode.SupplierDebt,
-            manualPaid: 0, discount: 198, batch: "D2"));
+            manualPaid: 0, discount: 200, batch: "D2"));
         Assert.Equal(1800, debt.RemainingMinor);
         Assert.Equal(1800, fx.Suppliers.GetById(supplier.Id)!.BalanceMinor);
         AssertBalancedJournal(fx);

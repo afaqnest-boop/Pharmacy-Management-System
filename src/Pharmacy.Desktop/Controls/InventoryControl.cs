@@ -62,7 +62,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             DropDownStyle = ComboBoxStyle.DropDownList,
             Margin = new Padding(8, 0, 0, 0)
         };
-        _cmbFilter.Items.AddRange(["جميع الأدوية", "نواقص المخزون", "قريبة الانتهاء (90 يوم)", "منتهية الصلاحية"]);
+        _cmbFilter.Items.AddRange(["جميع الأدوية", "نواقص المخزون", $"قريبة الانتهاء ({services.CurrentSettings.ExpiryAlertDays} يوم)", "منتهية الصلاحية"]);
         AppTheme.StyleCombo(_cmbFilter);
         StyleArabicCombo(_cmbFilter);
         _cmbFilter.SelectedIndex = 0;
@@ -238,7 +238,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         var q = _txtSearch.Text.Trim();
         var cur = _services.CurrentSettings.CurrencySymbol;
         var today = DateTime.Today;
-        var cutoff90 = today.AddDays(90).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var cutoff90 = today.AddDays(_services.CurrentSettings.ExpiryAlertDays).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var todayStr = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
         IEnumerable<Medicine> filtered = _allMedicines;
@@ -357,7 +357,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             {
                 var days = (exp - DateTime.Today).Days;
                 status = days < 0 ? $"منتهية منذ {-days} يوم"
-                    : days <= 90 ? $"تنتهي خلال {days} يوم"
+                    : days <= _services.CurrentSettings.ExpiryAlertDays ? $"تنتهي خلال {days} يوم"
                     : $"سارية ({days} يوم)";
             }
 

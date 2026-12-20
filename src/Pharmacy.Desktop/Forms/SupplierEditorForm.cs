@@ -1,4 +1,5 @@
 using Krypton.Toolkit;
+using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
@@ -18,12 +19,26 @@ public sealed class SupplierEditorForm : KryptonForm
     private readonly KryptonTextBox _txtPhone = new();
     private readonly KryptonTextBox _txtAddress = new();
     private readonly KryptonTextBox _txtNotes = new();
+    private readonly Label _lblOpeningBalance = new();
+    private readonly KryptonNumericUpDown _numOpeningBalance = new();
     private readonly KryptonButton _btnSave = new() { Text = "حفظ" };
     private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
     private readonly Panel _body = new();
     private readonly Panel _footer = new();
 
     public Supplier? SavedSupplier { get; private set; }
+    public bool OpeningBalanceVisible => _lblOpeningBalance.Visible && _numOpeningBalance.Visible;
+    public bool OpeningBalanceEditable => _numOpeningBalance.Enabled;
+    public long OpeningBalanceMinor => Money.FromDecimal(_numOpeningBalance.Value);
+
+    public void FillForTests(string name, decimal openingBalance)
+    {
+        _txtName.Text = name;
+        if (_numOpeningBalance.Enabled)
+            _numOpeningBalance.Value = openingBalance;
+    }
+
+    public void SaveForTests() => Save();
 
     public SupplierEditorForm(AppServices services, Supplier? existing = null)
     {
@@ -31,8 +46,8 @@ public sealed class SupplierEditorForm : KryptonForm
         _existing = existing;
 
         Text = existing is null ? "إضافة مورد جديد" : "تعديل المورد";
-        Size = new Size(520, 640);
-        MinimumSize = new Size(500, 600);
+        Size = new Size(520, 720);
+        MinimumSize = new Size(500, 640);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -52,6 +67,17 @@ public sealed class SupplierEditorForm : KryptonForm
         StyleFieldLabel(_lblPhone, "\u200Fرقم الهاتف (اختياري)");
         StyleFieldLabel(_lblAddress, "\u200Fالعنوان (اختياري)");
         StyleFieldLabel(_lblNotes, "\u200Fملاحظات (اختياري)");
+        StyleFieldLabel(_lblOpeningBalance, $"\u200Fالرصيد الافتتاحي المستحق للمورد ({_services.CurrentSettings.CurrencySymbol}) — اختياري");
+        _txtName.AccessibleName = "اسم المورد (إلزامي)";
+        _txtName.CueHint.CueHintText = "إلزامي";
+        _numOpeningBalance.AccessibleName = "الرصيد الافتتاحي للمورد";
+        _numOpeningBalance.AccessibleDescription = "يُسجَّل مرة واحدة ويُسدَّد من حساب المورد.";
+
+        _numOpeningBalance.DecimalPlaces = 2;
+        _numOpeningBalance.Minimum = 0;
+        _numOpeningBalance.Maximum = 1_000_000_000m;
+        _numOpeningBalance.Value = 0;
+        AppTheme.StyleNumeric(_numOpeningBalance);
 
         AppTheme.StyleTextBox(_txtName);
         AppTheme.StyleTextBox(_txtPhone);
@@ -69,6 +95,12 @@ public sealed class SupplierEditorForm : KryptonForm
             _txtPhone.Text = existing.Phone ?? "";
             _txtAddress.Text = existing.Address ?? "";
             _txtNotes.Text = existing.Notes ?? "";
+            var opening = _services.SupplierAccounts.GetOpeningBalance(existing.Id);
+            if (opening is not null)
+            {
+                _numOpeningBalance.Value = Money.ToDecimal(opening.AmountMinor);
+                _numOpeningBalance.Enabled = false;
+            }
         }
 
         _body.Controls.Add(_lblSubtitle);
@@ -80,6 +112,8 @@ public sealed class SupplierEditorForm : KryptonForm
         _body.Controls.Add(_txtAddress);
         _body.Controls.Add(_lblNotes);
         _body.Controls.Add(_txtNotes);
+        _body.Controls.Add(_lblOpeningBalance);
+        _body.Controls.Add(_numOpeningBalance);
         _body.Resize += (_, _) => LayoutBody();
 
         const int btnH = 46;
@@ -146,7 +180,8 @@ public sealed class SupplierEditorForm : KryptonForm
         foreach (Control c in new Control[]
                  {
                      _lblSubtitle, _lblName, _txtName, _lblPhone, _txtPhone,
-                     _lblAddress, _txtAddress, _lblNotes, _txtNotes
+                     _lblAddress, _txtAddress, _lblNotes, _txtNotes,
+                     _lblOpeningBalance, _numOpeningBalance
                  })
         {
             c.Visible = true;
@@ -168,6 +203,7 @@ public sealed class SupplierEditorForm : KryptonForm
         Place(_lblPhone, _txtPhone);
         Place(_lblAddress, _txtAddress);
         Place(_lblNotes, _txtNotes);
+        Place(_lblOpeningBalance, _numOpeningBalance);
 
         _body.AutoScrollMinSize = new Size(0, y + pad.Bottom);
     }
@@ -213,6 +249,7 @@ public sealed class SupplierEditorForm : KryptonForm
             supplier.Phone = string.IsNullOrWhiteSpace(_txtPhone.Text) ? null : _txtPhone.Text.Trim();
             supplier.Address = string.IsNullOrWhiteSpace(_txtAddress.Text) ? null : _txtAddress.Text.Trim();
             supplier.Notes = string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim();
+            supplier.OpeningBalanceMinor = _numOpeningBalance.Enabled ? Money.FromDecimal(_numOpeningBalance.Value) : 0;
             SavedSupplier = _services.SupplierAccounts.RegisterOrUpdate(supplier, _services.RequireUserId());
             DialogResult = DialogResult.OK;
             Close();

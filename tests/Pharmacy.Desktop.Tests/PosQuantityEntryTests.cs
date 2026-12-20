@@ -1,4 +1,5 @@
-using System.Reflection;
+﻿using System.Reflection;
+using Krypton.Toolkit;
 using Pharmacy.Core.Entities;
 using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Services;
@@ -23,6 +24,11 @@ public sealed class PosQuantityEntryTests
             pos.QuantityText = "4";
             Assert.True(pos.HandleShortcut(Keys.Enter));
 
+            // After Enter the caret returns to the blank entry row; reselect the line to read it.
+            Assert.True(pos.EntryInputFocused);
+            var cart = Flatten(pos).OfType<KryptonDataGridView>().Single(g => g.Columns.Contains("Qty"));
+            cart.EndEdit();
+            cart.Rows[0].Selected = true;
             Assert.Equal(4, pos.SelectedLineQuantity);
             Assert.Equal(4, pos.SelectedLineBaseQuantity);
             Assert.False(pos.QuantityInputFocused);
@@ -95,6 +101,100 @@ public sealed class PosQuantityEntryTests
             Assert.Equal(1, pos.SelectedLineQuantity);
             Assert.Empty(services.Sales.GetRecent(10));
         });
+    }
+
+    [Fact]
+    public void GridCashier_SearchDropdownAndBarcode_AddRows_WithFiveVisibleColumns()
+    {
+        Run((services, pos) =>
+        {
+            var admin = services.CurrentUser!;
+            var first = Seed(services, stock: 10);
+            var second = services.MedicineRegistration.RegisterOrUpdate(new Medicine
+            {
+                ArabicName = "بانادول",
+                Barcode = "7001",
+                SalePriceMinor = 300,
+                IsActive = true
+            }, admin.Id);
+            services.Medicines.AddOrAdjustBatch(
+                second.Id, "LOT", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"),
+                10, 100, StockMovementTypes.PurchaseIn, null, admin.Id);
+            pos.RefreshData();
+            Application.DoEvents();
+
+            var all = Flatten(pos).ToList();
+            Assert.DoesNotContain(all.OfType<TableLayoutPanel>(), t => t.ColumnCount == 2 && t.RowCount == 1);
+            var quick = all.OfType<KryptonTextBox>().First(t => t.CueHint.CueHintText == "باركود أو اسم الدواء");
+            var cart = all.OfType<KryptonDataGridView>().Single(g => g.Columns.Contains("Qty"));
+            Assert.False(pos.SuggestionsVisible);
+
+            // Empty cart: headers visible, one blank entry row holding the caret.
+            Assert.True(cart.Visible);
+            Assert.True(cart.ColumnHeadersVisible);
+            Assert.Equal(1, cart.Rows.Count);
+            Assert.True(pos.EntryInputFocused);
+
+            quick.Text = "تجري";
+            Application.DoEvents();
+            Assert.True(pos.SuggestionsVisible);
+            Assert.Equal(1, pos.SuggestionCount);
+            Invoke(pos, "HandleQuickEnter");
+            Assert.Equal("", quick.Text);
+            Assert.False(pos.SuggestionsVisible);
+            Assert.Equal(2, cart.Rows.Count);
+            Assert.True(pos.EntryInputFocused);
+
+            // Barcode typed into the entry row fills it; a new blank entry row follows.
+            pos.EntryText = "7001";
+            Assert.True(pos.HandleShortcut(Keys.Enter));
+            Assert.Equal(3, cart.Rows.Count);
+            Assert.Equal("بانادول", cart.Rows[1].Cells["Name"].Value);
+            Assert.Null(cart.Rows[2].Cells["Name"].Value);
+            Assert.True(pos.EntryInputFocused);
+            Assert.Equal("", pos.EntryText);
+
+            // Unknown text in the entry row does not add anything and keeps the caret there.
+            pos.EntryText = "zzz-none";
+            pos.HandleShortcut(Keys.Enter);
+            Assert.Equal(3, cart.Rows.Count);
+            Assert.True(pos.EntryInputFocused);
+
+            quick.Text = "7001";
+            Invoke(pos, "HandleQuickEnter");
+            Assert.Equal("", quick.Text);
+            Assert.Equal(3, cart.Rows.Count);
+
+            pos.HandleShortcut(Keys.F4);
+            Application.DoEvents();
+            Assert.True(pos.QuantityInputFocused);
+            Assert.Equal(2, pos.SelectedLineQuantity);
+            pos.QuantityText = "1";
+            pos.HandleShortcut(Keys.Enter);
+            Assert.Equal(
+                ["الصنف", "العبوة", "الكمية", "السعر", "الإجمالي"],
+                cart.Columns.Cast<DataGridViewColumn>().Where(c => c.Visible).OrderBy(c => c.DisplayIndex).Select(c => c.HeaderText));
+            var checkout = all.OfType<KryptonButton>().Single(c => c.Text == "حفظ [F9]");
+            Application.DoEvents();
+            Assert.True(checkout.Enabled);
+            var labelW = TextRenderer.MeasureText(checkout.Text, checkout.StateCommon.Content.ShortText.Font!).Width;
+            Assert.True(checkout.Width >= labelW + 60, $"{checkout.Width} < {labelW + 60}");
+            Assert.True(checkout.Left >= 0 && checkout.Right <= checkout.Parent!.ClientSize.Width);
+            Assert.True(checkout.Bottom <= checkout.Parent!.ClientSize.Height);
+            Assert.Equal(4, cart.Rows[^1].Cells["Name"].Style.Padding.Left);
+            Assert.Contains(all.OfType<Label>(), l => l.Text.Contains("المجموع الفرعي"));
+            Assert.Contains(all.OfType<Label>(), l => l.Text.Contains("الصافي"));
+            Assert.Empty(services.Sales.GetRecent(10));
+            _ = first;
+        });
+    }
+
+    private static IEnumerable<Control> Flatten(Control root)
+    {
+        yield return root;
+        foreach (Control child in root.Controls)
+            foreach (var nested in Flatten(child))
+                yield return nested;
     }
 
     private static void FocusQuantity(PosControl pos)

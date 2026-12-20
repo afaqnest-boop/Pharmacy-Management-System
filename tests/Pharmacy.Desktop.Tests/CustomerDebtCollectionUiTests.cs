@@ -80,6 +80,97 @@ public sealed class CustomerDebtCollectionUiTests
         });
     }
 
+    [Fact]
+    public void Layout_IsRtl_CardIsBounded_FieldsShareOneRow_AndButtonIsNotStretched()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            var customer = services.Customers.Save(new Customer { Name = "زبون التخطيط", Phone = "777444", OpeningDebtMinor = 5_000 }, admin.Id);
+
+            int? summaryHeight = null;
+            foreach (var width in new[] { 800, 1000, 1300, 1700 })
+            {
+                using var screen = new CustomerDebtCollectionControl(services);
+                using var host = new Form { Size = new Size(1100, 760), StartPosition = FormStartPosition.Manual, Location = new Point(-2400, -2400) };
+                // Sized directly: a Form is clamped to the test machine's screen width.
+                screen.SetBounds(0, 0, 1100, 720);
+                host.Controls.Add(screen);
+                AppTheme.PolishText(host);
+                host.Show();
+                Application.DoEvents();
+                // Resize after PolishText: the RTL direction must survive both.
+                screen.Dock = DockStyle.None;
+                screen.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+                screen.Size = new Size(width, 720);
+                Application.DoEvents();
+                Assert.Equal(width, screen.ClientSize.Width);
+
+                // Nothing selected yet: compact two-column card, RTL captions on the right, values on the left.
+                Assert.True(screen.SummaryIsRtl, $"summary flipped to LTR at {width}");
+                Assert.True(screen.CaptionsAreRtl);
+                Assert.True(screen.SummaryCaptionsRightOfValues);
+                Assert.Equal(["العميل:", "الدين المستحق:"], screen.SummaryCaptionTexts);
+                Assert.Equal("لم يتم اختيار عميل.", screen.CustomerValueText);
+                Assert.Equal("—", screen.OutstandingValueText);
+                Assert.True(screen.SummaryFullyVisible);
+                summaryHeight ??= screen.SummaryBounds.Height;
+                Assert.Equal(summaryHeight, screen.SummaryBounds.Height);
+                Assert.True(screen.SummaryBounds.Height <= 80, screen.SummaryBounds.Height.ToString());
+
+                Assert.True(screen.SearchCueFits);
+                Assert.True(screen.SearchCueFontSize <= 11f);
+                Assert.True(screen.SearchTextPadding.Horizontal >= 20, screen.SearchTextPadding.ToString());
+
+                var card = screen.CardBounds;
+                var left = card.Left;
+                var right = screen.ClientSize.Width - card.Right;
+                Assert.True(Math.Abs(left - right) <= 2, $"margins {left}/{right} at {width}");
+                Assert.Equal(width < 960 ? 16 : 24, CustomerDebtCollectionControl.SideMargin(width));
+                // The card fills the workspace: the same margin on all four sides, at every width.
+                var margin = CustomerDebtCollectionControl.SideMargin(width);
+                Assert.Equal(margin, left);
+                Assert.Equal(width - 2 * margin, card.Width);
+                Assert.Equal(margin, card.Top);
+                Assert.True(Math.Abs(screen.ClientSize.Height - card.Bottom - margin) <= 2, $"bottom gap {screen.ClientSize.Height - card.Bottom} at {width}");
+
+                // A late PolishText (as MainForm may run) must not flip the summary back to LTR.
+                AppTheme.PolishText(host);
+                Application.DoEvents();
+                Assert.True(screen.SummaryIsRtl, $"summary flipped by a late PolishText at {width}");
+                Assert.True(screen.CaptionsAreRtl);
+                Assert.True(screen.SummaryCaptionsRightOfValues);
+
+                var amount = screen.AmountBounds;
+                var method = screen.MethodBounds;
+                Assert.True(Math.Abs(amount.Top - method.Top) <= 2 && Math.Abs(amount.Height - method.Height) <= 2, $"{amount} vs {method}");
+                Assert.True(amount.Left > method.Right, "amount sits at the right (reading start), method to its left");
+                Assert.True(amount.Left >= card.Left && method.Right <= card.Right);
+
+                var button = screen.CollectButtonBounds;
+                Assert.True(button.Width < card.Width / 2, $"button {button.Width} vs card {card.Width}");
+                Assert.True(button.Width >= 200 && button.Height >= 44);
+                Assert.True(button.Right <= card.Right && button.Left >= card.Left);
+                Assert.True(button.Top > amount.Bottom);
+
+                screen.SearchForTests("زبون التخطيط");
+                screen.SelectMatchForTests(0);
+                Application.DoEvents();
+                Assert.Equal(customer.Id, screen.SelectedCustomerId);
+                Assert.Equal("زبون التخطيط", screen.CustomerValueText);
+                Assert.Contains("50.00", screen.OutstandingValueText);
+                Assert.True(screen.SummaryFullyVisible);
+                Assert.True(screen.SummaryIsRtl);
+                Assert.Equal(summaryHeight, screen.SummaryBounds.Height);
+                screen.Size = new Size(width + 37, 720);
+                Application.DoEvents();
+                Assert.True(screen.SummaryIsRtl, "RTL survives a later resize");
+                Assert.True(screen.SummaryCaptionsRightOfValues);
+                Assert.Equal(button.Size, screen.CollectButtonBounds.Size);
+            }
+        });
+    }
+
     private static SidebarNavItem Nav(Control root, string name) =>
         root.Controls.OfType<Control>().SelectMany(Flatten).OfType<SidebarNavItem>().Single(item => item.Name == name);
 

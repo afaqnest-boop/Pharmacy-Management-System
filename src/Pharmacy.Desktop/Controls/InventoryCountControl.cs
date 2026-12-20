@@ -11,6 +11,9 @@ namespace Pharmacy.Desktop.Controls;
 
 public sealed class InventoryCountControl : UserControl, IRefreshableScreen
 {
+    private const string CompositeColumn = "Composite";
+    private const string CompositePlaceholder = "تحديد…";
+    private const int CompositeMaxWidth = 300;
     private readonly AppServices _services;
     private readonly bool _isAdmin;
     private readonly KryptonDataGridView _gridSessions;
@@ -185,6 +188,13 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _gridLines.Columns.Add("Expiry", "الصلاحية");
         _gridLines.Columns.Add("Book", "دفتري");
         _gridLines.Columns.Add("Counted", "فعلي");
+        _gridLines.Columns.Add(new DataGridViewButtonColumn
+        {
+            Name = CompositeColumn,
+            HeaderText = "عدّ مركّب",
+            FlatStyle = FlatStyle.Flat,
+            ToolTipText = "عدّ بعدة وحدات معاً، مثل 2 كرتون + 3 باكت + 5 حبة"
+        });
         _gridLines.Columns.Add("Variance", "فرق (حبة)");
         _gridLines.Columns.Add("Notes", "ملاحظة");
         foreach (DataGridViewColumn col in _gridLines.Columns)
@@ -196,6 +206,11 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _gridLines.CellBeginEdit += OnLineBeginEdit;
         _gridLines.CellEndEdit += OnLineEndEdit;
         _gridLines.CellClick += OnBookClick;
+        _gridLines.CellContentClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0 && _gridLines.Columns[e.ColumnIndex].Name == CompositeColumn)
+                EditComposite(_gridLines.Rows[e.RowIndex]);
+        };
         detailCard.Controls.Add(_gridLines);
 
         _emptyHint = new Label
@@ -332,19 +347,22 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
                 countedDisp = factor <= 1
                     ? l.CountedQty.Value
                     : PackagingUnitRules.FloorPacksFromBase(l.CountedQty.Value, factor);
-            _gridLines.Rows.Add(
+            var index = _gridLines.Rows.Add(
                 l.Id,
                 l.MedicineArabicName,
                 l.BatchNumber,
                 l.ExpiryDate,
                 bookDisp,
                 countedDisp,
+                "",
                 l.ObservationAccepted ? l.Variance : "",
                 l.LineNotes ?? "");
+            ShowComposite(_gridLines.Rows[index], l, editable);
         }
 
         // حد أقصى أقل لاسم الدواء حتى تبقى أعمدة دفتري/فعلي/فرق ظاهرة.
         AppTheme.FitArabicGridColumns(_gridLines, maxColWidth: 200);
+        FitCompositeColumn();
         if (_gridLines.Columns["Medicine"] is { } med)
             med.MinimumWidth = Math.Min(med.MinimumWidth, 160);
         foreach (var key in new[] { "Book", "Counted", "Variance" })
@@ -404,28 +422,8 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
 
         var row = _gridLines.Rows[e.RowIndex];
         var line = FindLine(row.Cells["Id"].Value?.ToString());
-        if (line is null)
-        {
+        if (line is null || !TryArm(row, line))
             e.Cancel = true;
-            return;
-        }
-
-        try
-        {
-            var armed = _services.InventoryCounts.ArmLine(_active.Id, line.Id, _services.CurrentUser.Id);
-            line.ExpectedQtyAtObservation = armed.ExpectedQty;
-            line.ObservedThroughMovementSeq = armed.ObservedThroughMovementSeq;
-            line.ObservationAccepted = armed.AlreadyAccepted;
-            var factor = FactorFor(line);
-            row.Cells["Book"].Value = factor <= 1
-                ? armed.ExpectedQty
-                : PackagingUnitRules.FloorPacksFromBase(armed.ExpectedQty, factor);
-        }
-        catch (Exception ex)
-        {
-            e.Cancel = true;
-            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر بدء العد", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
     }
 
     private void OnLineEndEdit(object? sender, DataGridViewCellEventArgs e)
@@ -453,10 +451,18 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             return;
         }
 
+        CommitCount(row, line, DisplayToBase(line, display), breakdown: null);
+    }
+
+    /// <summary>Saves a counted base quantity for the line; <paramref name="breakdown"/> is the mixed-count note or null.</summary>
+    private void CommitCount(DataGridViewRow row, InventoryCountLine line, int baseQty, string? breakdown)
+    {
+        if (_active is null || _services.CurrentUser is null)
+            return;
         try
         {
             var result = _services.InventoryCounts.AcceptLineEdit(
-                _active.Id, line.Id, DisplayToBase(line, display), line.LineNotes, _services.CurrentUser.Id);
+                _active.Id, line.Id, baseQty, line.LineNotes, _services.CurrentUser.Id, breakdown);
             var factor = FactorFor(line);
             line.ExpectedQtyAtObservation = result.ExpectedQty;
             line.ObservedThroughMovementSeq = result.ObservedThroughMovementSeq;
@@ -467,8 +473,10 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             {
                 line.CountedQty = null;
                 line.ObservationAccepted = false;
+                line.PackagingBreakdown = null;
                 row.Cells["Counted"].Value = "";
                 row.Cells["Variance"].Value = "";
+                ShowComposite(row, line, editable: true);
                 _recountRequired = true;
                 AppTheme.ShowRtlMessage(this,
                     "تغيّر المخزون بعد بدء العد. أُلغي الرقم المدخل. أعد العد على الكمية الدفترية الجديدة.",
@@ -478,7 +486,11 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
 
             line.CountedQty = result.CountedQty;
             line.ObservationAccepted = true;
+            line.PackagingBreakdown = breakdown;
+            row.Cells["Counted"].Value = factor <= 1 ? baseQty : PackagingUnitRules.FloorPacksFromBase(baseQty, factor);
             row.Cells["Variance"].Value = line.Variance;
+            ShowComposite(row, line, editable: true);
+            FitCompositeColumn();
             _recountRequired = false;
         }
         catch (Exception ex)
@@ -486,6 +498,108 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             row.Cells["Counted"].Value = "";
             AppTheme.ShowRtlMessage(this, ex.Message, "تعذر حفظ العد", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    private bool TryArm(DataGridViewRow row, InventoryCountLine line)
+    {
+        if (_active is null || !InventoryCountRules.CanEdit(_active) || _services.CurrentUser is null)
+            return false;
+        try
+        {
+            var armed = _services.InventoryCounts.ArmLine(_active.Id, line.Id, _services.CurrentUser.Id);
+            line.ExpectedQtyAtObservation = armed.ExpectedQty;
+            line.ObservedThroughMovementSeq = armed.ObservedThroughMovementSeq;
+            line.ObservationAccepted = armed.AlreadyAccepted;
+            var factor = FactorFor(line);
+            row.Cells["Book"].Value = factor <= 1
+                ? armed.ExpectedQty
+                : PackagingUnitRules.FloorPacksFromBase(armed.ExpectedQty, factor);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر بدء العد", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+    }
+
+    private void EditComposite(DataGridViewRow row)
+    {
+        var line = FindLine(row.Cells["Id"].Value?.ToString());
+        if (line is null || _active is null || !InventoryCountRules.CanEdit(_active))
+            return;
+        if (!TryArm(row, line))
+            return;
+        using var dlg = new CompositeQuantityForm(CompositeUnitsFor(line), PartsOf(line));
+        AppTheme.PolishText(dlg);
+        if (dlg.ShowDialog(FindForm()) != DialogResult.OK)
+            return;
+        CommitCount(row, line, dlg.BaseQuantity, PackagingUnitRules.BreakdownToJson(dlg.Parts));
+    }
+
+    private List<MedicineUnit> ActiveUnitsFor(string medicineId)
+    {
+        if (!_unitsByMedicine.TryGetValue(medicineId, out var units))
+        {
+            units = _services.MedicineUnits.ListForMedicine(medicineId).ToList();
+            _unitsByMedicine[medicineId] = units;
+        }
+        return units.Where(u => u.IsActive).ToList();
+    }
+
+    /// <summary>The medicine's units down to its smallest sellable one (حبة, باكت, أمبولة or a custom name).</summary>
+    private IEnumerable<(string Name, int Factor)> CompositeUnitsFor(InventoryCountLine line) =>
+        PackagingUnitRules.SelectableUnits(ActiveUnitsFor(line.MedicineId))
+            .Select(u => (u.UnitNameAr, Math.Max(1, u.FactorToBase)));
+
+    private string BaseNameFor(InventoryCountLine line) =>
+        PackagingUnitRules.BaseDisplayName(ActiveUnitsFor(line.MedicineId).Select(u => (u.UnitNameAr, u.FactorToBase)));
+
+    private static IReadOnlyList<PackagingBreakdownPart>? PartsOf(InventoryCountLine line)
+    {
+        if (string.IsNullOrWhiteSpace(line.PackagingBreakdown) || !line.CountedQty.HasValue)
+            return null;
+        try
+        {
+            return PackagingUnitRules.ValidateBreakdown(line.PackagingBreakdown, line.CountedQty.Value);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private void ShowComposite(DataGridViewRow row, InventoryCountLine line, bool editable)
+    {
+        var cell = row.Cells[CompositeColumn];
+        var parts = line.ObservationAccepted ? PartsOf(line) : null;
+        if (parts is { Count: > 0 })
+        {
+            cell.Value = "\u200F" + PackagingUnitRules.FormatComposite(parts);
+            cell.ToolTipText = $"\u200Fالمجموع: {PackagingUnitRules.FormatComposite(parts)} = {line.CountedQty} {BaseNameFor(line)}";
+        }
+        else
+        {
+            cell.Value = editable ? CompositePlaceholder : "";
+            cell.ToolTipText = editable ? "\u200Fعدّ بعدة وحدات معاً، مثل 2 كرتون + 3 باكت + 5 حبة" : "";
+        }
+    }
+
+    /// <summary>Wide enough for the longest mixed count up to a cap; longer ones keep the full text in the tooltip.</summary>
+    private void FitCompositeColumn()
+    {
+        if (_gridLines.Columns[CompositeColumn] is not { } col)
+            return;
+        var font = _gridLines.DefaultCellStyle.Font ?? _gridLines.StateCommon.DataCell.Content.Font ?? AppTheme.FontRegular(10.5f);
+        var width = 110;
+        foreach (DataGridViewRow row in _gridLines.Rows)
+        {
+            var text = Convert.ToString(row.Cells[CompositeColumn].Value) ?? "";
+            if (text.Length > 0)
+                width = Math.Max(width, TextRenderer.MeasureText(text, font).Width + 32);
+        }
+        col.MinimumWidth = Math.Min(width, CompositeMaxWidth);
+        col.FillWeight = col.MinimumWidth;
     }
 
     private void OnBookClick(object? sender, DataGridViewCellEventArgs e)
@@ -505,10 +619,12 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             line.ExpectedQtyAtObservation = null;
             line.ObservationAccepted = false;
             line.CountedQty = null;
+            line.PackagingBreakdown = null;
             var factor = FactorFor(line);
             row.Cells["Book"].Value = factor <= 1 ? line.BookQty : PackagingUnitRules.FloorPacksFromBase(line.BookQty, factor);
             row.Cells["Counted"].Value = "";
             row.Cells["Variance"].Value = "";
+            ShowComposite(row, line, editable: true);
         }
         catch (Exception ex)
         {
@@ -695,6 +811,71 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             return "\"" + value.Replace("\"", "\"\"") + "\"";
         return value;
     }
+
+    public void SelectSessionForTests(string sessionId)
+    {
+        foreach (DataGridViewRow row in _gridSessions.Rows)
+        {
+            if (row.Cells["Id"].Value?.ToString() == sessionId)
+            {
+                _gridSessions.ClearSelection();
+                row.Selected = true;
+            }
+        }
+        LoadSelectedSession();
+    }
+
+    /// <summary>Same path as accepting the dialog: arms the line, then saves the parts' base total with the note.</summary>
+    public void ApplyCompositeForTests(string lineId, IEnumerable<(string Unit, int Quantity)> quantities)
+    {
+        var row = RowForTests(lineId);
+        var line = FindLine(lineId)!;
+        var factors = CompositeUnitsFor(line).ToDictionary(u => u.Name, u => u.Factor);
+        var parts = quantities.Select(q => new PackagingBreakdownPart(q.Unit, factors[q.Unit], q.Quantity)).ToList();
+        if (!TryArm(row, line))
+            throw new InvalidOperationException("تعذر بدء العد.");
+        CommitCount(row, line, PackagingUnitRules.CompositeToBase(parts.Select(p => (p.Quantity, p.FactorToBase))),
+            PackagingUnitRules.BreakdownToJson(parts));
+    }
+
+    /// <summary>Types a plain count into فعلي (in the selected display unit) and ends the edit.</summary>
+    public void TypeCountedForTests(string lineId, int displayQty)
+    {
+        var row = RowForTests(lineId);
+        var line = FindLine(lineId)!;
+        if (!TryArm(row, line))
+            throw new InvalidOperationException("تعذر بدء العد.");
+        row.Cells["Counted"].Value = displayQty;
+        OnLineEndEdit(_gridLines, new DataGridViewCellEventArgs(_gridLines.Columns["Counted"]!.Index, row.Index));
+    }
+
+    public IReadOnlyList<string> CompositeUnitNamesForTests(string lineId)
+    {
+        using var dlg = new CompositeQuantityForm(CompositeUnitsFor(FindLine(lineId)!));
+        return dlg.UnitNamesForTests;
+    }
+
+    public string LineCellForTests(string lineId, string column) =>
+        (Convert.ToString(RowForTests(lineId).Cells[column].Value) ?? "").Replace("\u200F", "", StringComparison.Ordinal);
+
+    public string CompositeTooltipForTests(string lineId) =>
+        RowForTests(lineId).Cells[CompositeColumn].ToolTipText.Replace("\u200F", "", StringComparison.Ordinal);
+
+    /// <summary>The mixed-count cell is an RTL paragraph wide enough for its text.</summary>
+    public bool CompositeCellFitsForTests(string lineId)
+    {
+        var text = Convert.ToString(RowForTests(lineId).Cells[CompositeColumn].Value) ?? "";
+        var font = _gridLines.DefaultCellStyle.Font ?? _gridLines.StateCommon.DataCell.Content.Font ?? AppTheme.FontRegular(10.5f);
+        return _gridLines.RightToLeft == RightToLeft.Yes
+            && text.StartsWith('\u200F')
+            && _gridLines.Columns[CompositeColumn]!.Width >= TextRenderer.MeasureText(text, font).Width + 16;
+    }
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<InventoryCountLine> LinesForTests => _lines;
+
+    private DataGridViewRow RowForTests(string lineId) =>
+        _gridLines.Rows.Cast<DataGridViewRow>().Single(r => r.Cells["Id"].Value?.ToString() == lineId);
 
     private static Label MakeTitle(string text) => new()
     {

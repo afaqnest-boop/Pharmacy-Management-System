@@ -104,10 +104,14 @@ public static class PostingRules
         return Compact(lines);
     }
 
-    public static List<JournalLineDraft> Purchase(long subtotalMinor, long discountMinor, long netMinor, string? supplierId)
+    /// <param name="costRoundingMinor">Part of the subtotal that per-حبة batch costs cannot carry (see PurchaseReceivingRules.CostRounding).</param>
+    public static List<JournalLineDraft> Purchase(long subtotalMinor, long discountMinor, long netMinor, string? supplierId, long costRoundingMinor = 0)
     {
+        if (costRoundingMinor < 0 || costRoundingMinor > subtotalMinor)
+            throw new ArgumentException("فرق تقريب التكلفة غير صالح.", nameof(costRoundingMinor));
         var lines = new List<JournalLineDraft>();
-        Add(lines, AccountCodes.Inventory, subtotalMinor, 0, memo: "استلام مخزون");
+        Add(lines, AccountCodes.Inventory, subtotalMinor - costRoundingMinor, 0, memo: "استلام مخزون");
+        Add(lines, AccountCodes.Cogs, costRoundingMinor, 0, memo: "فرق تقريب تكلفة الحبة");
         Add(lines, AccountCodes.Payables, 0, netMinor, partyType: supplierId is null ? null : "Supplier", partyId: supplierId, memo: "ذمم موردين");
         Add(lines, AccountCodes.PurchaseDiscount, 0, discountMinor, memo: "خصم مكتسب");
         return Compact(lines);
@@ -229,6 +233,14 @@ public static class PostingRules
         var lines = new List<JournalLineDraft>();
         Add(lines, AccountCodes.Receivables, amountMinor, 0, partyType: "Customer", partyId: customerId, memo: "دين افتتاحي للعميل");
         Add(lines, AccountCodes.OpeningEquity, 0, amountMinor, memo: "دين افتتاحي للعميل");
+        return Compact(lines);
+    }
+
+    public static List<JournalLineDraft> SupplierOpeningBalance(long amountMinor, string supplierId)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.OpeningEquity, amountMinor, 0, memo: "رصيد افتتاحي للمورد");
+        Add(lines, AccountCodes.Payables, 0, amountMinor, partyType: "Supplier", partyId: supplierId, memo: "رصيد افتتاحي للمورد");
         return Compact(lines);
     }
 

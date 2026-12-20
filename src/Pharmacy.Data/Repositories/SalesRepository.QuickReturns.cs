@@ -16,7 +16,13 @@ public sealed partial class SalesRepository
     public const string QuickReturnClientRequestRequiredMessage = "أدخل معرف طلب المرتجع.";
     public const string QuickReturnReasonRequiredMessage = "أدخل سبب المرتجع.";
 
-    public static string? QuickReturnPostingFaultForTests { get; set; }
+    public static string? QuickReturnPostingFaultForTests
+    {
+        get => QuickReturnFault.Value;
+        set => QuickReturnFault.Value = value;
+    }
+
+    private static readonly AsyncLocal<string?> QuickReturnFault = new();
 
     public List<QuickSaleReturnMedicineOption> SearchQuickReturnMedicines(string? query)
     {
@@ -165,6 +171,8 @@ public sealed partial class SalesRepository
                 if (string.IsNullOrWhiteSpace(record.CustomerId))
                     throw new ArgumentException(QuickSaleReturnRules.CustomerRequiredMessage);
                 AdjustCustomerBalance(conn, tx, record.CustomerId, -record.DebtCancelledMinor, now);
+                foreach (var sale in record.Sales.Where(sale => sale.DebtCancelledMinor > 0))
+                    RefreshSalePaymentStatus(conn, tx, sale.SaleId);
             }
 
             ThrowIfQuickReturnFault("activity");
@@ -179,6 +187,7 @@ public sealed partial class SalesRepository
             });
 
             AccountingPoster.PostQuickSaleReturn(conn, tx, record);
+            ThrowIfQuickReturnFault("journal");
             return record;
         });
     }

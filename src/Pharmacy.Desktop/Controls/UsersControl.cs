@@ -18,6 +18,7 @@ public sealed class UsersControl : UserControl, IRefreshableScreen
 
     public UsersControl(AppServices services)
     {
+        services.RequireScreen(AppNavKeys.Users);
         _services = services;
         Dock = DockStyle.Fill;
         BackColor = AppTheme.CanvasBg;

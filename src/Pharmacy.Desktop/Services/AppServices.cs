@@ -1,4 +1,5 @@
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Security;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Repositories;
 using Pharmacy.Data.Services;
@@ -49,7 +50,28 @@ public sealed class AppServices : IDisposable
             throw new InvalidOperationException("يجب تسجيل الدخول قبل تنفيذ العملية.");
         return id;
     }
+
+    /// <summary>
+    /// Screen access through <see cref="AccessPolicy"/>: tab and role on the signed-in user, and for
+    /// role-restricted screens the same check again on the stored user.
+    /// </summary>
+    public bool CanOpenScreen(string navKey)
+    {
+        if (!AccessPolicy.CanOpen(CurrentUser, navKey))
+            return false;
+        return !AccessPolicy.RuleFor(navKey).RequiresDatabaseCheck || Users.CanOpenScreen(CurrentUser!.Id, navKey);
+    }
+
+    public void RequireScreen(string navKey)
+    {
+        if (!CanOpenScreen(navKey))
+            throw new UnauthorizedAccessException(AccessPolicy.DeniedMessage);
+    }
+
     public PharmacySettings CurrentSettings { get; private set; }
+
+    /// <summary>True when running on pharmacy-demo.db (launched with --demo).</summary>
+    public bool IsDemo => ConnectionFactory.IsDemoDatabase;
 
     public AppServices(string? databasePath = null)
     {
@@ -91,7 +113,7 @@ public sealed class AppServices : IDisposable
         // Silent automatic daily backup (14-day retention)
         try
         {
-            var backupDir = SqliteConnectionFactory.GetDefaultBackupDirectory();
+            var backupDir = ConnectionFactory.AutoBackupDirectory;
             var backedUpDate = BackupService.RunAutoDailyBackupIfDue(backupDir, CurrentSettings.LastAutoBackupDate);
             if (!string.IsNullOrEmpty(backedUpDate))
             {

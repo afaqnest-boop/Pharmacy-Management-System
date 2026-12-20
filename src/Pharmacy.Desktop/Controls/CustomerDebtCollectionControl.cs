@@ -10,6 +10,12 @@ namespace Pharmacy.Desktop.Controls;
 
 public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScreen
 {
+    /// <summary>The form is a focused task, so it keeps a readable width instead of stretching across a wide window.</summary>
+    private const int GridHeight = 160;
+    private bool _restoringRtl;
+    private bool _layingOut;
+    private const int SectionGap = 10;
+
     private readonly AppServices _services;
     private readonly KryptonTextBox _txtSearch = new();
     private readonly KryptonDataGridView _gridMatches = new();
@@ -20,6 +26,12 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
     private readonly KryptonComboBox _cmbMethod = new();
     private readonly KryptonButton _btnCollect = new() { Text = "تسجيل التحصيل" };
     private readonly List<Customer> _matches = [];
+    private readonly Panel _stage;
+    private readonly Panel _card;
+    private readonly SummaryCard _summary;
+    private readonly TableLayoutPanel _payment;
+    private readonly Panel _buttonRow;
+    private readonly List<Label> _captions = [];
     private Customer? _selected;
     private string _clientRequestId = Guid.NewGuid().ToString("D");
     private bool _busy;
@@ -54,28 +66,78 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Func<string, bool>? ConfirmForTests { get; set; }
 
+    // ---- layout probes for UI tests (all rectangles are in the control's coordinates) ----
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Rectangle CardBounds => RectOf(_card);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Rectangle AmountBounds => RectOf(_numAmount);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Rectangle MethodBounds => RectOf(_cmbMethod);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Rectangle CollectButtonBounds => RectOf(_btnCollect);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Rectangle SummaryBounds => RectOf(_summary);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool SummaryIsRtl => _summary.IsRtl && _lblRemaining.RightToLeft == RightToLeft.Yes;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool SummaryFullyVisible => _summary.FullyVisible;
+    /// <summary>Each caption sits to the right of its value (Arabic reading order), in both rows.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool SummaryCaptionsRightOfValues => _summary.CaptionsRightOfValues;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string CustomerValueText => Clean(_lblCustomer.Text);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string OutstandingValueText => Clean(_lblOutstanding.Text);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> SummaryCaptionTexts => _summary.CaptionTexts;
+
+    private static string Clean(string text) =>
+        text.Replace("\u200F", "", StringComparison.Ordinal).Replace("\u202A", "", StringComparison.Ordinal).Replace("\u202C", "", StringComparison.Ordinal);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool CaptionsAreRtl => _captions.All(label => label.RightToLeft == RightToLeft.Yes);
+    /// <summary>Horizontal room between the search box edge and its placeholder text on each side.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Padding SearchTextPadding => _txtSearch.StateCommon.Content.Padding;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public float SearchCueFontSize => _txtSearch.CueHint.Font.Size;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool SearchCueFits =>
+        TextRenderer.MeasureText(_txtSearch.CueHint.CueHintText, _txtSearch.CueHint.Font).Width
+        + _txtSearch.StateCommon.Content.Padding.Horizontal + 8 <= _txtSearch.Width;
+
+    private Rectangle RectOf(Control control) => RectangleToClient(control.RectangleToScreen(control.ClientRectangle));
+
     public CustomerDebtCollectionControl(AppServices services)
     {
         _services = services;
         Dock = DockStyle.Fill;
         BackColor = AppTheme.CanvasBg;
         RightToLeft = RightToLeft.No;
-        Padding = new Padding(16);
+        // Side margins are applied by LayoutCard so they can respond to the available width.
+        Padding = Padding.Empty;
 
-        var card = new Panel
+        _stage = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, AutoScroll = true, RightToLeft = RightToLeft.No };
+        _card = new Panel
         {
-            Dock = DockStyle.Fill,
             BackColor = Color.White,
-            Padding = new Padding(24, 18, 24, 18),
+            Padding = new Padding(24, 12, 24, 12),
             RightToLeft = RightToLeft.No
         };
+        _stage.Controls.Add(_card);
 
-        var caption = MakeCaption("\u200Fابحث باسم العميل أو الهاتف");
-        caption.Dock = DockStyle.Top;
+        // ---- search ----
+        var searchCaption = MakeCaption("ابحث باسم العميل أو الهاتف");
+        searchCaption.Dock = DockStyle.Top;
+        AppTheme.StyleTextBox(_txtSearch, 10.5f);
         _txtSearch.Dock = DockStyle.Top;
-        AppTheme.StyleTextBox(_txtSearch);
         _txtSearch.RightToLeft = RightToLeft.Yes;
+        // Placeholder: regular weight, muted, reading edge on the right, clear of the rounded border.
         _txtSearch.CueHint.CueHintText = "ابحث باسم العميل أو الهاتف";
+        _txtSearch.CueHint.Font = AppTheme.FontRegular(10.5f);
+        _txtSearch.CueHint.Color1 = AppTheme.TextMuted;
+        _txtSearch.CueHint.TextH = PaletteRelativeAlign.Near;
+        _txtSearch.CueHint.Padding = new Padding(6, 0, 6, 0);
+        _txtSearch.StateCommon.Content.Padding = new Padding(12, 6, 12, 6);
         AppTheme.ProtectInputBorders(_txtSearch);
         _txtSearch.TextChanged += (_, _) => Search();
         _txtSearch.KeyDown += (_, e) =>
@@ -89,7 +151,7 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         };
 
         _gridMatches.Dock = DockStyle.Top;
-        _gridMatches.Height = 160;
+        _gridMatches.Height = GridHeight;
         _gridMatches.ReadOnly = true;
         AppTheme.StyleDataGrid(_gridMatches);
         _gridMatches.RightToLeft = RightToLeft.Yes;
@@ -103,66 +165,99 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
             if (e.RowIndex >= 0)
                 SelectMatch(e.RowIndex);
         };
+        _gridMatches.VisibleChanged += (_, _) => LayoutCard();
 
-        _lblCustomer.Dock = DockStyle.Top;
-        _lblCustomer.Height = 36;
-        _lblCustomer.TextAlign = ContentAlignment.MiddleRight;
-        _lblCustomer.Font = AppTheme.FontBold(11f);
-        _lblCustomer.ForeColor = AppTheme.TextPrimary;
-        _lblCustomer.RightToLeft = RightToLeft.No;
+        // ---- selected customer: a small card instead of free-floating labels ----
+        StyleSummaryLabel(_lblCustomer, AppTheme.FontBold(11f), AppTheme.TextPrimary);
+        StyleSummaryLabel(_lblOutstanding, AppTheme.FontBold(11.5f), AppTheme.PrimaryDark);
+        _summary = new SummaryCard(_lblCustomer, _lblOutstanding) { Dock = DockStyle.Top };
 
-        _lblOutstanding.Dock = DockStyle.Top;
-        _lblOutstanding.Height = 36;
-        _lblOutstanding.TextAlign = ContentAlignment.MiddleRight;
-        _lblOutstanding.Font = AppTheme.FontBold(12f);
-        _lblOutstanding.ForeColor = AppTheme.TextPrimary;
-        _lblOutstanding.RightToLeft = RightToLeft.No;
-
-        var amountCaption = MakeCaption($"\u200Fالمبلغ المستلم ({_services.CurrentSettings.CurrencySymbol})");
-        amountCaption.Dock = DockStyle.Top;
-        _numAmount.Dock = DockStyle.Top;
+        // ---- payment: amount and method share one row (RTL table: column 0 is the right edge) ----
+        var amountCaption = MakeCaption($"المبلغ المستلم ({_services.CurrentSettings.CurrencySymbol})");
+        var methodCaption = MakeCaption("طريقة الدفع");
         _numAmount.DecimalPlaces = 2;
         _numAmount.Minimum = 0;
         _numAmount.Maximum = 1_000_000_000m;
         AppTheme.StyleNumeric(_numAmount, 12f);
-
-        var methodCaption = MakeCaption("\u200Fطريقة الدفع");
-        methodCaption.Dock = DockStyle.Top;
-        _cmbMethod.Dock = DockStyle.Top;
         _cmbMethod.DropDownStyle = ComboBoxStyle.DropDownList;
         _cmbMethod.Items.AddRange(["نقدي", "بطاقة", "تحويل بنكي", "أخرى"]);
         _cmbMethod.SelectedIndex = 0;
-        AppTheme.StyleCombo(_cmbMethod);
+        // Base size: a larger font gives the combo an intrinsic height taller than the amount field beside it.
+        AppTheme.StyleCombo(_cmbMethod, 10.5f);
         _cmbMethod.RightToLeft = RightToLeft.No;
         _cmbMethod.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
+        _cmbMethod.MinimumSize = new Size(0, _cmbMethod.MinimumSize.Height);
 
+        var fieldH = Math.Max(AppTheme.InputHeight(12f), 44);
+        // Pin both heights: the combo otherwise picks its own taller height from the font after layout.
+        _numAmount.MinimumSize = new Size(0, fieldH);
+        _numAmount.MaximumSize = new Size(4096, fieldH);
+        _cmbMethod.MinimumSize = new Size(0, fieldH);
+        _cmbMethod.MaximumSize = new Size(4096, fieldH);
+        _payment = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 2,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.Yes,
+            Height = amountCaption.Height + fieldH + 6
+        };
+        _payment.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        _payment.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        _payment.RowStyles.Add(new RowStyle(SizeType.Absolute, amountCaption.Height));
+        _payment.RowStyles.Add(new RowStyle(SizeType.Absolute, fieldH + 6));
+        foreach (var (control, column, row) in new (Control, int, int)[]
+                 { (amountCaption, 0, 0), (_numAmount, 0, 1), (methodCaption, 1, 0), (_cmbMethod, 1, 1) })
+        {
+            control.Dock = DockStyle.Fill;
+            control.Margin = column == 0 ? new Padding(0, 0, 8, 0) : new Padding(8, 0, 0, 0);
+            _payment.Controls.Add(control, column, row);
+        }
+
+        // ---- action: sized to its label, at the reading start, not stretched over the card ----
         AppTheme.StyleSuccessButton(_btnCollect, 10.5f);
-        _btnCollect.Dock = DockStyle.Top;
-        _btnCollect.Height = 46;
         _btnCollect.Click += (_, _) => Collect();
+        _buttonRow = new Panel { Dock = DockStyle.Top, Height = 46 + SectionGap * 2, BackColor = Color.White };
+        _buttonRow.Padding = new Padding(0, SectionGap, 0, SectionGap);
+        _buttonRow.Controls.Add(_btnCollect);
+        _buttonRow.Resize += (_, _) => PlaceCollectButton();
 
         _lblRemaining.Dock = DockStyle.Top;
-        _lblRemaining.Height = 40;
-        _lblRemaining.TextAlign = ContentAlignment.MiddleRight;
+        _lblRemaining.Height = 36;
         _lblRemaining.Font = AppTheme.FontBold(11f);
         _lblRemaining.ForeColor = AppTheme.TextMuted;
-        _lblRemaining.RightToLeft = RightToLeft.No;
+        _lblRemaining.BackColor = Color.White;
+        _lblRemaining.TextAlign = ContentAlignment.MiddleLeft;
+        _lblRemaining.RightToLeft = RightToLeft.Yes;
+        _lblRemaining.UseCompatibleTextRendering = false;
+        KeepRtl(_lblRemaining);
 
         // Dock.Top stacks in reverse add order.
-        card.Controls.Add(_lblRemaining);
-        card.Controls.Add(_btnCollect);
-        card.Controls.Add(_cmbMethod);
-        card.Controls.Add(methodCaption);
-        card.Controls.Add(_numAmount);
-        card.Controls.Add(amountCaption);
-        card.Controls.Add(_lblOutstanding);
-        card.Controls.Add(_lblCustomer);
-        card.Controls.Add(_gridMatches);
-        card.Controls.Add(_txtSearch);
-        card.Controls.Add(caption);
-        Controls.Add(card);
+        _card.Controls.Add(_lblRemaining);
+        _card.Controls.Add(_buttonRow);
+        _card.Controls.Add(Spacer());
+        _card.Controls.Add(_payment);
+        _card.Controls.Add(Spacer());
+        _card.Controls.Add(_summary);
+        _card.Controls.Add(Spacer());
+        _card.Controls.Add(_gridMatches);
+        _card.Controls.Add(_txtSearch);
+        _card.Controls.Add(searchCaption);
+        Controls.Add(_stage);
 
         ClearSelection();
+
+        // PolishText and some resize paths flip labels back to LTR, which moves the colon and full stop to the wrong end.
+        _stage.Resize += (_, _) => { RestoreRtl(); LayoutCard(); };
+        HandleCreated += (_, _) => { RestoreRtl(); LayoutCard(); };
+        VisibleChanged += (_, _) =>
+        {
+            if (!Visible)
+                return;
+            RestoreRtl();
+            LayoutCard();
+        };
     }
 
     public void RefreshData()
@@ -195,6 +290,101 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         SuppressDialogsForTests = true;
         ConfirmForTests ??= _ => true;
         Collect();
+    }
+
+    private static Panel Spacer() => new() { Dock = DockStyle.Top, Height = SectionGap, BackColor = Color.White };
+
+    // AppTheme.PolishText forces labels to LTR; the Arabic phrases here need an RTL base direction.
+    private void RestoreRtl()
+    {
+        if (_restoringRtl)
+            return;
+        _restoringRtl = true;
+        try
+        {
+            foreach (var label in new[] { _lblRemaining }.Concat(_captions))
+            {
+                if (label.RightToLeft != RightToLeft.Yes)
+                    label.RightToLeft = RightToLeft.Yes;
+                if (label.TextAlign != ContentAlignment.MiddleLeft)
+                    label.TextAlign = ContentAlignment.MiddleLeft;
+                label.UseCompatibleTextRendering = false;
+            }
+            if (_payment.RightToLeft != RightToLeft.Yes)
+                _payment.RightToLeft = RightToLeft.Yes;
+            _summary?.RestoreRtl();
+        }
+        finally
+        {
+            _restoringRtl = false;
+        }
+    }
+
+    private void KeepRtl(Label label)
+    {
+        label.RightToLeftChanged += (_, _) => RestoreRtl();
+        label.TextAlignChanged += (_, _) => RestoreRtl();
+    }
+
+    /// <summary>Side margin for the available width: 16px on narrow screens, 24px from medium widths up.</summary>
+    public static int SideMargin(int availableWidth) => availableWidth < 960 ? 16 : 24;
+
+    /// <summary>The card fills the workspace width minus the balanced side margins.</summary>
+    public static int CardWidth(int availableWidth) =>
+        Math.Max(320, availableWidth - 2 * SideMargin(availableWidth));
+
+    private void LayoutCard()
+    {
+        if (_stage is null || _card is null || _layingOut)
+            return;
+        _layingOut = true;
+        try
+        {
+            // A scrollbar can appear or vanish while the card is resized, which changes the width; settle in a few passes.
+            for (var pass = 0; pass < 3; pass++)
+            {
+                var available = _stage.ClientSize.Width;
+                var availableHeight = _stage.ClientSize.Height;
+                var margin = SideMargin(available);
+                // Same breathing room on every side of the card (the bottom one also holds when the stage scrolls).
+                if (_stage.AutoScrollMargin.Height != margin)
+                    _stage.AutoScrollMargin = new Size(0, margin);
+                var width = CardWidth(available);
+
+                // Content height with the matches list at its base height; any spare workspace height goes to that list.
+                if (_gridMatches.Height != GridHeight)
+                    _gridMatches.Height = GridHeight;
+                var content = _card.Padding.Vertical + _card.Controls.Cast<Control>().Where(c => c.Visible).Sum(c => c.Height);
+                var workspace = availableHeight - 2 * margin;
+                var height = Math.Max(content, workspace);
+                if (_gridMatches.Visible && height > content)
+                    _gridMatches.Height = GridHeight + (height - content);
+                _card.SetBounds(Math.Max(0, (available - width) / 2), margin, width, height);
+                PlaceCollectButton();
+                // AutoScroll only retires a stale scrollbar once it re-lays out.
+                _stage.PerformLayout();
+                if (_stage.ClientSize.Width == available && _stage.ClientSize.Height == availableHeight)
+                    break;
+            }
+        }
+        finally
+        {
+            _layingOut = false;
+        }
+    }
+
+    private void PlaceCollectButton()
+    {
+        var font = _btnCollect.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10.5f);
+        // Krypton renders Cairo wider than TextRenderer measures.
+        var width = Math.Max(200, TextRenderer.MeasureText(_btnCollect.Text, font).Width + 72);
+        width = Math.Min(width, Math.Max(120, _buttonRow.ClientSize.Width));
+        var size = new Size(width, 46);
+        _btnCollect.MinimumSize = _btnCollect.MaximumSize = Size.Empty;
+        _btnCollect.Size = size;
+        _btnCollect.MinimumSize = _btnCollect.MaximumSize = size;
+        // Reading start in Arabic is the right edge.
+        _btnCollect.Location = new Point(_buttonRow.ClientSize.Width - _buttonRow.Padding.Right - size.Width, _buttonRow.Padding.Top);
     }
 
     private void Search()
@@ -234,8 +424,8 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         OutstandingMinor = CollectibleTotal(account);
         RemainingMinor = OutstandingMinor;
         var cur = _services.CurrentSettings.CurrencySymbol;
-        _lblCustomer.Text = $"\u200Fالعميل: {_selected.Name}";
-        _lblOutstanding.Text = $"\u200Fالدين المستحق: {Money.Format(OutstandingMinor, cur)}";
+        _lblCustomer.Text = "\u200F" + _selected.Name;
+        _lblOutstanding.Text = Isolated(Money.Format(OutstandingMinor, cur));
         _lblRemaining.Text = OutstandingMinor > 0
             ? "\u200Fأدخل المبلغ المستلم ثم سجّل التحصيل."
             : "\u200Fلا يوجد دين مستحق على هذا العميل.";
@@ -244,6 +434,7 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         _numAmount.Value = OutstandingMinor > 0 ? Money.ToDecimal(OutstandingMinor) : 0;
         _btnCollect.Enabled = OutstandingMinor > 0;
         _gridMatches.Visible = false;
+        _summary.Selected = true;
     }
 
     private void ClearSelection()
@@ -252,10 +443,11 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         OutstandingMinor = 0;
         RemainingMinor = 0;
         _lblCustomer.Text = "\u200Fلم يتم اختيار عميل.";
-        _lblOutstanding.Text = "\u200Fالدين المستحق: —";
+        _lblOutstanding.Text = "—";
         _lblRemaining.Text = "";
         _btnCollect.Enabled = false;
         _gridMatches.Visible = false;
+        _summary.Selected = false;
     }
 
     private void Collect()
@@ -354,21 +546,174 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         return sales + opening;
     }
 
-    private static Label MakeCaption(string text) => new()
+    private Label MakeCaption(string text)
     {
-        Text = text,
-        Height = Math.Max(AppTheme.CaptionHeight(10.5f), 30),
-        Font = AppTheme.FontBold(10.5f),
-        ForeColor = AppTheme.TextPrimary,
-        TextAlign = ContentAlignment.MiddleRight,
-        RightToLeft = RightToLeft.No,
-        BackColor = Color.White
-    };
+        var label = new Label
+        {
+            Text = "\u200F" + text,
+            Height = Math.Max(AppTheme.CaptionHeight(10.5f), 30),
+            Font = AppTheme.FontBold(10.5f),
+            ForeColor = AppTheme.TextPrimary,
+            TextAlign = ContentAlignment.MiddleLeft,
+            RightToLeft = RightToLeft.Yes,
+            UseCompatibleTextRendering = false,
+            BackColor = Color.White
+        };
+        _captions.Add(label);
+        KeepRtl(label);
+        return label;
+    }
+
+    /// <summary>RLM on both sides keeps an amount such as "50.00 ر.ي" as one RTL unit next to its caption.</summary>
+    private static string Isolated(string value) => "\u200F" + value + "\u200F";
+
+    private static void StyleSummaryLabel(Label label, Font font, Color color)
+    {
+        label.Font = font;
+        label.ForeColor = color;
+        label.BackColor = Color.FromArgb(248, 250, 252);
+        label.TextAlign = ContentAlignment.MiddleLeft;
+        label.RightToLeft = RightToLeft.Yes;
+        label.UseCompatibleTextRendering = false;
+        label.AutoSize = false;
+    }
 
     private void AddColumn(string name, string header, float weight)
     {
         var index = _gridMatches.Columns.Add(name, header);
         _gridMatches.Columns[index].FillWeight = weight;
         _gridMatches.Columns[index].SortMode = DataGridViewColumnSortMode.NotSortable;
+    }
+
+    /// <summary>
+    /// Selected-customer summary: compact two-column card (RTL caption on the right, value on the left) with a side
+    /// accent that turns teal once a customer is chosen. Its height depends only on the fonts, never on the width.
+    /// </summary>
+    private sealed class SummaryCard : Panel
+    {
+        private static readonly string[] Captions = ["العميل", "الدين المستحق"];
+        private readonly Label _customer;
+        private readonly Label _outstanding;
+        private readonly Label[] _captions;
+        private readonly TableLayoutPanel _table;
+        private bool _selected;
+        private bool _restoring;
+
+        public SummaryCard(Label customer, Label outstanding)
+        {
+            _customer = customer;
+            _outstanding = outstanding;
+            BackColor = Color.FromArgb(248, 250, 252);
+            Padding = new Padding(14, 4, 18, 4);
+            _captions = Captions.Select(text =>
+            {
+                var label = new Label { Text = "\u200F" + text + ":", AutoSize = false, Dock = DockStyle.Fill, Margin = new Padding(0) };
+                StyleSummaryLabel(label, AppTheme.FontRegular(10.5f), AppTheme.TextMuted);
+                return label;
+            }).ToArray();
+            customer.Dock = outstanding.Dock = DockStyle.Fill;
+            customer.Margin = outstanding.Margin = new Padding(0);
+            customer.AutoEllipsis = true;
+
+            // RTL table: column 0 is the right edge.
+            _table = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 2,
+                BackColor = BackColor,
+                RightToLeft = RightToLeft.Yes,
+                Margin = new Padding(0)
+            };
+            _table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,
+                _captions.Max(label => TextRenderer.MeasureText(label.Text, label.Font).Width) + 16));
+            _table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            var rowH = new[] { customer, outstanding, _captions[0] }
+                .Max(label => TextRenderer.MeasureText("أبجد 0.00", label.Font).Height) + 6;
+            _table.RowStyles.Add(new RowStyle(SizeType.Absolute, rowH));
+            _table.RowStyles.Add(new RowStyle(SizeType.Absolute, rowH));
+            _table.Controls.Add(_captions[0], 0, 0);
+            _table.Controls.Add(customer, 1, 0);
+            _table.Controls.Add(_captions[1], 0, 1);
+            _table.Controls.Add(outstanding, 1, 1);
+            Controls.Add(_table);
+            Height = Padding.Vertical + 2 * rowH;
+            RestoreRtl();
+            foreach (var label in _captions.Append(customer).Append(outstanding))
+                KeepRtl(label);
+        }
+
+        public bool IsRtl => _table.RightToLeft == RightToLeft.Yes
+            && _captions.Append(_customer).Append(_outstanding).All(label => label.RightToLeft == RightToLeft.Yes);
+
+        public bool CaptionsRightOfValues =>
+            _captions[0].Left > _customer.Left && _captions[1].Left > _outstanding.Left;
+
+        public IReadOnlyList<string> CaptionTexts => _captions.Select(label => label.Text.Replace("\u200F", "", StringComparison.Ordinal)).ToList();
+
+        public void RestoreRtl()
+        {
+            if (_restoring)
+                return;
+            _restoring = true;
+            try
+            {
+                if (_table.RightToLeft != RightToLeft.Yes)
+                    _table.RightToLeft = RightToLeft.Yes;
+                // Under RTL, MiddleLeft draws at the right edge (captions) and MiddleRight at the left edge (values).
+                foreach (var (label, align) in _captions.Select(c => (c, ContentAlignment.MiddleLeft))
+                             .Append((_customer, ContentAlignment.MiddleRight))
+                             .Append((_outstanding, ContentAlignment.MiddleRight)))
+                {
+                    if (label.RightToLeft != RightToLeft.Yes)
+                        label.RightToLeft = RightToLeft.Yes;
+                    if (label.TextAlign != align)
+                        label.TextAlign = align;
+                    label.UseCompatibleTextRendering = false;
+                }
+            }
+            finally
+            {
+                _restoring = false;
+            }
+        }
+
+        // AppTheme.PolishText can run after the screen is built (e.g. when MainForm re-polishes its pages); undo it at once.
+        private void KeepRtl(Label label)
+        {
+            label.RightToLeftChanged += (_, _) => RestoreRtl();
+            label.TextAlignChanged += (_, _) => RestoreRtl();
+        }
+
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public bool Selected
+        {
+            get => _selected;
+            set
+            {
+                _selected = value;
+                _customer.ForeColor = value ? AppTheme.TextPrimary : AppTheme.TextMuted;
+                _outstanding.ForeColor = value ? AppTheme.PrimaryDark : AppTheme.TextMuted;
+                Invalidate();
+            }
+        }
+
+        public bool FullyVisible =>
+            _captions.All(Fits) && Fits(_customer) && Fits(_outstanding);
+
+        private static bool Fits(Label label)
+        {
+            var size = TextRenderer.MeasureText(label.Text.Replace("\u200F", "", StringComparison.Ordinal), label.Font);
+            return size.Width <= label.Width && size.Height <= label.Height;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using var pen = new Pen(AppTheme.BorderColor);
+            e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            using var accent = new SolidBrush(_selected ? AppTheme.Primary : AppTheme.InputBorder);
+            e.Graphics.FillRectangle(accent, Width - 5, 0, 5, Height);
+        }
     }
 }

@@ -247,6 +247,7 @@ public sealed class UserActivityForm : KryptonForm
         UserActivityActions.SaleReturnRecorded => "تسجيل مرتجع",
         UserActivityActions.QuickSaleReturnRecorded => "تسجيل مرتجع سريع",
         UserActivityActions.CustomerPaymentRecorded => "تحصيل دفعة من العميل",
+        UserActivityActions.SupplierOpeningBalanceRecorded => "تسجيل رصيد افتتاحي لمورد",
         UserActivityActions.PurchaseReturnRecorded => "تسجيل مرتجع مشتريات",
         UserActivityActions.UserCreated => "إضافة مستخدم",
         UserActivityActions.UserUpdated => "تعديل مستخدم",

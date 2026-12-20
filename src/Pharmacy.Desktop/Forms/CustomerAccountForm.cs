@@ -193,6 +193,9 @@ public sealed class CustomerAccountForm : KryptonForm
         _lblSummary.Text =
             $"\u200F{c.Name}" +
             (string.IsNullOrWhiteSpace(c.Phone) ? "" : $"  |  هاتف: {c.Phone}") +
+            (c.CreditLimitMinor > 0
+                ? $"  |  حد الائتمان: {Money.Format(c.CreditLimitMinor, cur)}" + (c.BalanceMinor > c.CreditLimitMinor ? " (متجاوز)" : "")
+                : "") +
             $"\nإجمالي المبيعات: {Money.Format(c.TotalSalesMinor, cur)}" +
             $"  ·  المدفوع: {Money.Format(c.TotalPaidMinor, cur)}" +
             $"  ·  المستحق: {Money.Format(c.BalanceMinor, cur)}" +

@@ -6,59 +6,92 @@ namespace Pharmacy.Desktop.Forms;
 
 public sealed class SaleVoidReasonForm : KryptonForm
 {
-    private readonly KryptonTextBox _txt;
+    private const int ButtonHeight = 46;
+    private const int ReasonHeight = 104;
+    private readonly KryptonTextBox _txt = new();
+    private readonly Label _lblInvoice = new();
+    private readonly Label _lblReason = new();
     private readonly KryptonButton _btnOk = new() { Text = "تأكيد" };
     private readonly KryptonButton _btnCancel = new() { Text = "رجوع" };
+    private readonly Panel _body = new();
+    private readonly Panel _footer = new();
 
     public string Reason => _txt.Text.Trim();
 
-    public SaleVoidReasonForm()
+    public SaleVoidReasonForm(string? invoiceNumber = null)
     {
         Text = "سبب إلغاء الفاتورة";
-        Size = new Size(520, 280);
+        Size = new Size(540, 350);
+        MinimumSize = new Size(520, 340);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
         MaximizeBox = false;
         AppTheme.ConfigureRtlForm(this);
         RightToLeftLayout = false;
-        AppTheme.ApplyFormHeader(this, lightChrome: true);
+        AppTheme.ApplyFormHeader(this);
 
-        _txt = new KryptonTextBox
-        {
-            Multiline = true,
-            ScrollBars = ScrollBars.Vertical,
-            Dock = DockStyle.Fill
-        };
+        _body.Dock = DockStyle.Fill;
+        _body.BackColor = Color.White;
+        _body.Padding = new Padding(28, 20, 28, 12);
+        _body.RightToLeft = RightToLeft.No;
+
+        _lblInvoice.Text = string.IsNullOrWhiteSpace(invoiceNumber)
+            ? "\u200Fسيتم إلغاء الفاتورة وإرجاع الكميات إلى المخزون."
+            : $"\u200Fالفاتورة: {invoiceNumber}";
+        _lblInvoice.Font = AppTheme.FontRegular(10f);
+        _lblInvoice.ForeColor = AppTheme.TextMuted;
+        StyleCaption(_lblInvoice);
+
+        _lblReason.Text = "\u200Fسبب الإلغاء *";
+        _lblReason.Font = AppTheme.FontBold(10f);
+        _lblReason.ForeColor = AppTheme.TextPrimary;
+        StyleCaption(_lblReason);
+
         AppTheme.StyleTextBox(_txt, 10.5f);
-        _txt.CueHint.CueHintText = "اكتب سبب الإلغاء…";
+        _txt.Multiline = true;
+        _txt.WordWrap = true;
+        _txt.ScrollBars = ScrollBars.None;
         _txt.RightToLeft = RightToLeft.Yes;
+        _txt.CueHint.CueHintText = "اكتب سبب الإلغاء";
+        _txt.CueHint.Font = AppTheme.FontRegular(10.5f);
+        _txt.CueHint.Color1 = AppTheme.TextMuted;
+        _txt.CueHint.Padding = new Padding(6, 0, 6, 0);
+        AppTheme.ProtectInputBorders(_txt);
 
-        var footer = new Panel
-        {
-            Dock = DockStyle.Bottom,
-            Height = 64,
-            BackColor = Color.White,
-            Padding = new Padding(16, 10, 16, 10),
-            RightToLeft = RightToLeft.No
-        };
-        AppTheme.StyleSuccessButton(_btnOk, 10.5f);
-        AppTheme.StyleSecondaryButton(_btnCancel, 10.5f);
+        _body.Controls.Add(_lblInvoice);
+        _body.Controls.Add(_lblReason);
+        _body.Controls.Add(_txt);
+        _body.Resize += (_, _) => LayoutBody();
+
+        _footer.Dock = DockStyle.Bottom;
+        _footer.Height = ButtonHeight + 32;
+        _footer.BackColor = Color.White;
+        _footer.Padding = new Padding(28, 14, 28, 14);
+        _footer.RightToLeft = RightToLeft.No;
+        AppTheme.StylePrimaryButton(_btnOk, 10f);
+        AppTheme.StyleSecondaryButton(_btnCancel, 10f);
+        PolishDialogButton(_btnOk, ButtonHeight, 128);
+        PolishDialogButton(_btnCancel, ButtonHeight, 128);
         _btnCancel.DialogResult = DialogResult.Cancel;
         _btnOk.Click += (_, _) => AcceptReason();
-        footer.Controls.Add(_btnOk);
-        footer.Controls.Add(_btnCancel);
-        footer.Resize += (_, _) => LayoutFooter(footer);
+        _footer.Controls.Add(_btnCancel);
+        _footer.Controls.Add(_btnOk);
+        _footer.Resize += (_, _) => LayoutFooter();
 
         var host = AppTheme.ClientHost(this);
-        var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 8, 16, 8), BackColor = Color.White };
-        body.Controls.Add(_txt);
-        host.Controls.Add(body);
-        host.Controls.Add(footer);
+        host.Controls.Add(_body);
+        host.Controls.Add(_footer);
         CancelButton = _btnCancel;
         Shown += (_, _) =>
         {
-            AppTheme.ApplyFormHeader(this, lightChrome: true);
-            LayoutFooter(footer);
+            AppTheme.ApplyFormHeader(this);
+            StyleCaption(_lblInvoice);
+            StyleCaption(_lblReason);
+            PolishDialogButton(_btnOk, ButtonHeight, 128);
+            PolishDialogButton(_btnCancel, ButtonHeight, 128);
+            LayoutBody();
+            LayoutFooter();
             _txt.Focus();
         };
     }
@@ -76,23 +109,56 @@ public sealed class SaleVoidReasonForm : KryptonForm
         Close();
     }
 
-    private void LayoutFooter(Panel footer)
+    // Re-applied on Shown because AppTheme.PolishText resets labels to left-to-right, which misplaces ":" and "*".
+    private static void StyleCaption(Label label)
     {
-        const int h = 40;
-        Fit(footer, _btnOk, h, 120);
-        Fit(footer, _btnCancel, h, 110);
-        _btnOk.Top = footer.Padding.Top;
-        _btnCancel.Top = footer.Padding.Top;
-        _btnOk.Left = footer.ClientSize.Width - footer.Padding.Right - _btnOk.Width;
-        _btnCancel.Left = _btnOk.Left - 8 - _btnCancel.Width;
+        label.AutoSize = false;
+        label.AutoEllipsis = false;
+        label.RightToLeft = RightToLeft.Yes;
+        label.TextAlign = ContentAlignment.MiddleLeft;
+        label.Padding = new Padding(8, 0, 8, 0);
     }
 
-    private static void Fit(Control parent, KryptonButton btn, int height, int minWidth)
+    private void LayoutBody()
+    {
+        var pad = _body.Padding;
+        var w = Math.Max(40, _body.ClientSize.Width - pad.Horizontal);
+        var x = pad.Left;
+        var y = pad.Top;
+        _lblInvoice.SetBounds(x, y, w, 28);
+        y += 28 + 12;
+        _lblReason.SetBounds(x, y, w, 28);
+        y += 28 + 8;
+        _txt.SetBounds(x, y, w, ReasonHeight);
+    }
+
+    private void LayoutFooter()
+    {
+        var pad = _footer.Padding;
+        var y = pad.Top;
+        _btnOk.Location = new Point(_footer.ClientSize.Width - pad.Right - _btnOk.Width, y);
+        _btnCancel.Location = new Point(pad.Left, y);
+    }
+
+    private static void PolishDialogButton(KryptonButton btn, int height, int minWidth)
     {
         var font = btn.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10.5f);
-        var textW = TextRenderer.MeasureText(btn.Text, font).Width;
-        var width = Math.Max(minWidth, textW + 36);
+        var textW = TextRenderer.MeasureText(
+            btn.Text,
+            font,
+            new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+
+        var pad = new Padding(20, 8, 20, 8);
+        btn.StateCommon.Content.Padding = pad;
+        btn.StateNormal.Content.Padding = pad;
+        btn.StateTracking.Content.Padding = pad;
+        btn.StatePressed.Content.Padding = pad;
+        btn.StateCommon.Content.ShortText.TextV = PaletteRelativeAlign.Center;
+        btn.StateCommon.Content.ShortText.TextH = PaletteRelativeAlign.Center;
+
+        var width = Math.Max(minWidth, textW + pad.Horizontal + 12);
+        btn.MinimumSize = new Size(width, height);
         btn.Size = new Size(width, height);
-        _ = parent;
     }
 }

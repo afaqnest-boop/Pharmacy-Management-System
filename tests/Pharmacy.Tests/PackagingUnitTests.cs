@@ -120,7 +120,7 @@ public sealed class PackagingUnitTests
         // Counted packs → base via rules; Complete path already tested in InventoryCountTests.
         var countedBase = PackagingUnitRules.CountedToBase(enteredCounted: 3, factorToBase: 10);
         Assert.Equal(30, countedBase);
-        Assert.Equal(-5, InventoryCountRules.ComputeAppliedDelta(bookQty: 35, countedQty: countedBase));
+        Assert.Equal(-5, InventoryShortageCapPolicy.CapShortageAtBook(bookQty: 35, countedQty: countedBase));
     }
 
     [Fact]

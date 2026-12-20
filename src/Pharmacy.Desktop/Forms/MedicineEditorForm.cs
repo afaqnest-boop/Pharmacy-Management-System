@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -15,7 +17,15 @@ public sealed class MedicineEditorForm : KryptonForm
     private readonly AppServices _services;
     private readonly Medicine? _existing;
 
-    private readonly Panel _body = new();
+    private readonly Panel _body = new ScrollKeepingPanel();
+
+    /// <summary>Ready-made unit names offered in the units grid; any other name can still be typed.</summary>
+    private static readonly string[] PresetUnitNames =
+        [PackagingUnitNames.Pack, PackagingUnitNames.Carton, "شريط", "علبة", "أمبولة", "قارورة"];
+
+    /// <summary>Ready choices for «أصغر وحدة بيع»; a custom name can be typed too.</summary>
+    private static readonly string[] PresetBaseNames =
+        [PackagingUnitNames.Base, PackagingUnitNames.Pack, "علبة", "أمبولة", "شريط", "قارورة"];
     private readonly Panel _footer = new();
     private readonly Label _lblSubtitle = new();
     private readonly Label _lblArabicName = new();
@@ -27,8 +37,11 @@ public sealed class MedicineEditorForm : KryptonForm
     private readonly Label _lblPurchase = new();
     private readonly Label _lblSale = new();
     private readonly Label _lblReorder = new();
-    private readonly Label _lblPackFactor = new();
-    private readonly Label _lblCartonFactor = new();
+    private readonly Label _lblUnits = new();
+    private readonly Label _lblBaseUnit = new();
+    private readonly KryptonComboBox _txtBaseUnit = new() { DropDownStyle = ComboBoxStyle.DropDown };
+    private string _lastBaseName = PackagingUnitNames.Base;
+    private readonly Label _lblUnitsStatus = new();
     private readonly Label _lblPackHint = new();
     private readonly Label _lblHint = new();
     private readonly Label _lblOpeningQty = new();
@@ -46,12 +59,19 @@ public sealed class MedicineEditorForm : KryptonForm
     private readonly KryptonNumericUpDown _numPurchasePrice = new();
     private readonly KryptonNumericUpDown _numSalePrice = new();
     private readonly KryptonNumericUpDown _numReorder = new();
-    private readonly KryptonNumericUpDown _numPackFactor = new();
-    private readonly KryptonNumericUpDown _numCartonFactor = new();
+    private readonly KryptonDataGridView _gridUnits = new();
+    private bool _refreshingUnits;
+    private string _nameBeforeEdit = "";
     private readonly KryptonButton _btnSave = new() { Text = "حفظ الدواء" };
     private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
 
     public Medicine? SavedMedicine { get; private set; }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool SuppressDialogsForTests { get; set; }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string? LastErrorForTests { get; private set; }
 
     public MedicineEditorForm(AppServices services, Medicine? existing = null)
     {
@@ -88,11 +108,40 @@ public sealed class MedicineEditorForm : KryptonForm
         StyleFieldLabel(_lblPurchase, "\u200Fسعر الشراء الافتراضي");
         StyleFieldLabel(_lblSale, "\u200Fسعر البيع للجمهور\u200E *");
         StyleFieldLabel(_lblReorder, "\u200Fحد إعادة الطلب للتنبيه");
-        StyleFieldLabel(_lblPackFactor, "\u200Fباكت = كم حبة (0 = بدون)");
-        StyleFieldLabel(_lblCartonFactor, "\u200Fكرتون = كم حبة (0 = بدون)");
+        StyleFieldLabel(_lblUnits, "\u200Fوحدات التعبئة");
+        StyleFieldLabel(_lblBaseUnit, "\u200Fأصغر وحدة بيع");
+        StyleFieldLabel(_lblUnitsStatus, "", muted: true);
         StyleFieldLabel(_lblPackHint,
-            "\u200Fالمخزون يُحفظ دائماً بالحبة. الباكت/الكرتون يحوّلان مباشرة إلى حبة (بدون تداخل).",
+            "\u200Fمثال: كرتون = 5 باكت، باكت = 20 حبة. المخزون يُحفظ بأصغر وحدة، والمعامل يُحوَّل إليها عند الحفظ.",
             muted: true);
+        // Multi-run Arabic sentences (numbers, «=», a closing full stop) need an RTL paragraph, or the runs and the full
+        // stop land in LTR order.
+        foreach (var sentence in new[] { _lblUnitsStatus, _lblPackHint })
+        {
+            sentence.RightToLeft = RightToLeft.Yes;
+            sentence.TextAlign = ContentAlignment.TopLeft;
+            sentence.Padding = new Padding(4, 6, 4, 8);
+        }
+        AppTheme.StyleCombo(_txtBaseUnit);
+        _txtBaseUnit.RightToLeft = RightToLeft.Yes;
+        _txtBaseUnit.Items.AddRange(PresetBaseNames.Cast<object>().ToArray());
+        _txtBaseUnit.SelectedItem = PackagingUnitNames.Base;
+        // A picked name applies at once; a typed one when Enter is pressed or the field is left, so half-typed names
+        // never reshape the units table.
+        _txtBaseUnit.SelectedIndexChanged += (_, _) =>
+        {
+            if (_txtBaseUnit.SelectedIndex >= 0)
+                OnBaseUnitChanged();
+        };
+        _txtBaseUnit.Validated += (_, _) => OnBaseUnitChanged();
+        _txtBaseUnit.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter)
+                return;
+            e.SuppressKeyPress = true;
+            OnBaseUnitChanged();
+        };
+        BuildUnitsGrid();
         StyleFieldLabel(_lblOpeningQty, "\u200Fالكمية الافتتاحية بالحبة");
         StyleFieldLabel(_lblBatch, "\u200Fرقم التشغيلة");
         StyleFieldLabel(_lblExpiry, "\u200Fتاريخ الانتهاء");
@@ -101,6 +150,9 @@ public sealed class MedicineEditorForm : KryptonForm
                 ? "\u200Fأدخل الكمية الافتتاحية مع الدواء. اتركها صفراً إذا سيُضاف المخزون لاحقاً من المشتريات."
                 : "\u200Fتعديل بيانات الكتالوج. لتغيير الكمية استخدم زر تعديل الكمية في المخزون.",
             muted: true);
+        _lblHint.RightToLeft = RightToLeft.Yes;
+        _lblHint.TextAlign = ContentAlignment.TopLeft;
+        _lblHint.Padding = new Padding(4, 6, 4, 8);
 
         AppTheme.StyleTextBox(_txtArabicName);
         AppTheme.StyleTextBox(_txtBarcode);
@@ -134,13 +186,6 @@ public sealed class MedicineEditorForm : KryptonForm
         _numReorder.Maximum = 100_000;
         _numReorder.Value = 10;
         AppTheme.StyleNumeric(_numReorder);
-        _numPackFactor.Maximum = 100_000;
-        _numPackFactor.Minimum = 0;
-        AppTheme.StyleNumeric(_numPackFactor);
-        _numCartonFactor.Maximum = 100_000;
-        _numCartonFactor.Minimum = 0;
-        AppTheme.StyleNumeric(_numCartonFactor);
-
         _numOpeningQty.Minimum = 0;
         _numOpeningQty.Maximum = 100_000;
         _numOpeningQty.DecimalPlaces = 0;
@@ -163,17 +208,14 @@ public sealed class MedicineEditorForm : KryptonForm
             _numPurchasePrice.Value = Money.ToDecimal(existing.DefaultPurchasePriceMinor);
             _numSalePrice.Value = Money.ToDecimal(existing.SalePriceMinor);
             _numReorder.Value = existing.ReorderLevel;
-            var units = _services.MedicineUnits.ListForMedicine(existing.Id);
-            var pack = units.FirstOrDefault(u => u.UnitNameAr == PackagingUnitNames.Pack);
-            var carton = units.FirstOrDefault(u => u.UnitNameAr == PackagingUnitNames.Carton);
-            if (pack is not null) _numPackFactor.Value = pack.FactorToBase;
-            if (carton is not null) _numCartonFactor.Value = carton.FactorToBase;
+            var units = _services.MedicineUnits.ListForMedicine(existing.Id).Select(u => (u.UnitNameAr, u.FactorToBase)).ToList();
+            SelectBaseUnit(PackagingUnitRules.BaseDisplayName(units));
+            SetUnitRows(PackagingUnitRules.ToNestedDefinitions(units));
         }
         else
         {
             _txtUnit.Text = "أقراص";
-            _numPackFactor.Value = 10;
-            _numCartonFactor.Value = 100;
+            SetUnitRows(SuggestedRows(PackagingUnitNames.Base));
         }
 
         foreach (Control c in new Control[]
@@ -184,7 +226,7 @@ public sealed class MedicineEditorForm : KryptonForm
                      _lblStrength, _txtStrength, _lblUnit, _txtUnit,
                      _lblPurchase, _numPurchasePrice, _lblSale, _numSalePrice,
                      _lblReorder, _numReorder,
-                     _lblPackFactor, _numPackFactor, _lblCartonFactor, _numCartonFactor,
+                     _lblBaseUnit, _txtBaseUnit, _lblUnits, _gridUnits, _lblUnitsStatus,
                      _lblPackHint, _lblOpeningQty, _numOpeningQty, _lblBatch, _txtBatch,
                      _lblExpiry, _dtExpiry, _lblHint
                  })
@@ -276,19 +318,23 @@ public sealed class MedicineEditorForm : KryptonForm
         {
             var openingField = c == _lblOpeningQty || c == _numOpeningQty || c == _lblBatch || c == _txtBatch || c == _lblExpiry || c == _dtExpiry;
             c.Visible = !openingField || adding;
-            c.BringToFront();
         }
 
-        _lblSubtitle.SetBounds(pad.Left, y, contentW, labelH);
+        // Children of a scrolled panel are positioned in view coordinates; placing them at their content offsets while
+        // scrolled made the whole form jump (e.g. after picking «أصغر وحدة بيع»).
+        var scroll = new Point(-_body.AutoScrollPosition.X, -_body.AutoScrollPosition.Y);
+        void Put(Control c, int x, int top, int w, int h) => c.SetBounds(x - scroll.X, top - scroll.Y, w, h);
+
+        Put(_lblSubtitle, pad.Left, y, contentW, labelH);
         y += labelH + 10;
 
         void PlacePair(Label l1, Control f1, Label l2, Control f2)
         {
-            l1.SetBounds(xPrimary, y, colW, labelH);
-            l2.SetBounds(xSecondary, y, colW, labelH);
+            Put(l1, xPrimary, y, colW, labelH);
+            Put(l2, xSecondary, y, colW, labelH);
             y += labelH + gapLabelField;
-            f1.SetBounds(xPrimary, y, colW, inputH);
-            f2.SetBounds(xSecondary, y, colW, inputH);
+            Put(f1, xPrimary, y, colW, inputH);
+            Put(f2, xSecondary, y, colW, inputH);
             y += inputH + gapRows;
         }
 
@@ -297,32 +343,74 @@ public sealed class MedicineEditorForm : KryptonForm
         PlacePair(_lblStrength, _txtStrength, _lblUnit, _txtUnit);
         PlacePair(_lblPurchase, _numPurchasePrice, _lblSale, _numSalePrice);
 
-        _lblReorder.SetBounds(xPrimary, y, colW, labelH);
+        PlacePair(_lblReorder, _numReorder, _lblBaseUnit, _txtBaseUnit);
+
+        Put(_lblUnits, pad.Left, y, contentW, labelH);
         y += labelH + gapLabelField;
-        _numReorder.SetBounds(xPrimary, y, colW, inputH);
-        y += inputH + gapRows;
+        var gridH = _gridUnits.ColumnHeadersHeight + 4 * _gridUnits.RowTemplate.Height + 4;
+        Put(_gridUnits, pad.Left, y, contentW, gridH);
+        y += gridH + 4;
+        var statusH = SentenceHeight(_lblUnitsStatus, contentW);
+        Put(_lblUnitsStatus, pad.Left, y, contentW, statusH);
+        y += statusH;
 
-        PlacePair(_lblPackFactor, _numPackFactor, _lblCartonFactor, _numCartonFactor);
-
-        _lblPackHint.SetBounds(pad.Left, y, contentW, 44);
-        _lblPackHint.TextAlign = ContentAlignment.TopRight;
-        y += 48;
+        var hintH = SentenceHeight(_lblPackHint, contentW);
+        Put(_lblPackHint, pad.Left, y, contentW, hintH);
+        y += hintH + 4;
 
         if (adding)
         {
             PlacePair(_lblOpeningQty, _numOpeningQty, _lblBatch, _txtBatch);
-            _lblExpiry.SetBounds(xPrimary, y, colW, labelH);
+            Put(_lblExpiry, xPrimary, y, colW, labelH);
             y += labelH + gapLabelField;
-            _dtExpiry.SetBounds(xPrimary, y, colW, Math.Max(inputH, _dtExpiry.Height));
+            Put(_dtExpiry, xPrimary, y, colW, Math.Max(inputH, _dtExpiry.Height));
             y += Math.Max(inputH, _dtExpiry.Height) + gapRows;
         }
 
-        _lblHint.SetBounds(pad.Left, y, contentW, 52);
-        _lblHint.TextAlign = ContentAlignment.TopRight;
-        y += 56 + pad.Bottom;
+        var bottomHintH = SentenceHeight(_lblHint, contentW);
+        Put(_lblHint, pad.Left, y, contentW, bottomHintH);
+        y += bottomHintH + pad.Bottom;
 
-        _body.AutoScrollMinSize = new Size(0, y);
+        if (_body.AutoScrollMinSize.Height != y)
+            _body.AutoScrollMinSize = new Size(0, y);
+        if (-_body.AutoScrollPosition.Y != scroll.Y)
+            _body.AutoScrollPosition = scroll;
     }
+
+    /// <summary>
+    /// Keeps the scroll position when a control that is already in view takes focus; the default scrolls a focused
+    /// control's container to its top, which threw the form upward when the base-unit list or the grid was used.
+    /// </summary>
+    private sealed class ScrollKeepingPanel : Panel
+    {
+        protected override Point ScrollToControl(Control activeControl)
+        {
+            var bounds = RectangleToClient(activeControl.RectangleToScreen(activeControl.ClientRectangle));
+            var view = ClientRectangle;
+            var fullyVisible = bounds.Top >= view.Top && bounds.Bottom <= view.Bottom;
+            var tallButShown = bounds.Height > view.Height && bounds.IntersectsWith(view);
+            return fullyVisible || tallButShown ? AutoScrollPosition : base.ScrollToControl(activeControl);
+        }
+    }
+
+    /// <summary>Height for a wrapped sentence label: its measured lines plus padding, never below one caption row.</summary>
+    private static int SentenceHeight(Label label, int width)
+    {
+        var text = string.IsNullOrEmpty(label.Text) ? "أبجد" : label.Text;
+        var measured = TextRenderer.MeasureText(text, label.Font, new Size(Math.Max(40, width - label.Padding.Horizontal), 0),
+            TextFormatFlags.WordBreak | TextFormatFlags.RightToLeft);
+        // A few extra pixels: the label's own wrap can break slightly later than the measurement, clipping the last line.
+        return Math.Max(Math.Max(AppTheme.CaptionHeight(10.5f), 34), measured.Height + label.Padding.Vertical + 12);
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool UnitSentencesAreRtl =>
+        _lblUnitsStatus.RightToLeft == RightToLeft.Yes && _lblPackHint.RightToLeft == RightToLeft.Yes;
+
+    /// <summary>True when the status label is tall enough for its wrapped text (no clipped bottom line).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool UnitsStatusFits =>
+        _lblUnitsStatus.Height >= SentenceHeight(_lblUnitsStatus, _lblUnitsStatus.Width);
 
     private void LayoutFooter(int btnH)
     {
@@ -359,10 +447,688 @@ public sealed class MedicineEditorForm : KryptonForm
         }
     }
 
+    // ---- packaging units: free names, each defined by what it contains; resolved to direct حبة factors on save ----
+
+    private void BuildUnitsGrid()
+    {
+        AppTheme.StyleDataGrid(_gridUnits);
+        _gridUnits.RightToLeft = RightToLeft.Yes;
+        _gridUnits.AllowUserToAddRows = true;
+        // Rows are removed by the حذف column and the Delete key (HandleUnitsKey), which keep dependent rows' factors.
+        _gridUnits.AllowUserToDeleteRows = false;
+        _gridUnits.ReadOnly = false;
+        _gridUnits.SelectionMode = DataGridViewSelectionMode.CellSelect;
+        _gridUnits.MultiSelect = false;
+        _gridUnits.EditMode = DataGridViewEditMode.EditOnEnter;
+        _gridUnits.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        _gridUnits.ScrollBars = ScrollBars.Vertical;
+        _gridUnits.ShowCellToolTips = true;
+        // A short editor table: compact rows, but tall enough that Arabic descenders and the combo editors are not clipped.
+        _gridUnits.ColumnHeadersHeight = 46;
+        _gridUnits.RowTemplate.Height = 46;
+        _gridUnits.StateCommon.DataCell.Content.Padding = new Padding(8, 2, 8, 2);
+        _gridUnits.StateCommon.HeaderColumn.Content.Padding = new Padding(8, 2, 8, 2);
+        _gridUnits.DefaultCellStyle.Padding = new Padding(6, 2, 6, 2);
+        _gridUnits.ColumnHeadersDefaultCellStyle.Padding = new Padding(6, 2, 6, 2);
+        var nameColumn = new DataGridViewComboBoxColumn
+        {
+            Name = "Name",
+            HeaderText = "الوحدة",
+            FillWeight = 32,
+            FlatStyle = FlatStyle.Flat,
+            DisplayStyle = DataGridViewComboBoxDisplayStyle.DropDownButton
+        };
+        nameColumn.Items.AddRange(PresetUnitNames.Cast<object>().ToArray());
+        _gridUnits.Columns.Add(nameColumn);
+        _gridUnits.Columns.Add(new DataGridViewTextBoxColumn { Name = "Count", HeaderText = "العدد", FillWeight = 18 });
+        _gridUnits.Columns.Add(new DataGridViewComboBoxColumn
+        {
+            Name = "Contains",
+            HeaderText = "تحتوي على",
+            FillWeight = 28,
+            FlatStyle = FlatStyle.Flat,
+            DisplayStyle = DataGridViewComboBoxDisplayStyle.DropDownButton
+        });
+        _gridUnits.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            Name = "Factor",
+            HeaderText = EquivalentHeader(PackagingUnitNames.Base),
+            ReadOnly = true,
+            // Sized to its longest sentence by FitEquivalentColumn; the other columns share the rest.
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+            MinimumWidth = EquivalentMinWidth,
+            Width = EquivalentMinWidth
+        });
+        _gridUnits.Columns.Add(new DataGridViewButtonColumn
+        {
+            Name = "Delete",
+            HeaderText = "",
+            Text = "حذف",
+            UseColumnTextForButtonValue = true,
+            FlatStyle = FlatStyle.Flat,
+            FillWeight = 14,
+            MinimumWidth = 56
+        });
+        _gridUnits.Columns["Delete"]!.DefaultCellStyle.ForeColor = Color.FromArgb(185, 28, 28);
+        _gridUnits.Columns["Delete"]!.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+        foreach (DataGridViewColumn column in _gridUnits.Columns)
+            column.SortMode = DataGridViewColumnSortMode.NotSortable;
+        foreach (var numeric in new[] { "Count", "Factor" })
+            _gridUnits.Columns[numeric]!.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+
+        // The unit name list also accepts a typed name: the editor turns editable and the typed text joins the cell's list.
+        _gridUnits.EditingControlShowing += (_, e) =>
+        {
+            if (e.Control is not ComboBox combo)
+                return;
+            var isName = _gridUnits.CurrentCell?.OwningColumn.Name == "Name";
+            combo.DropDownStyle = isName ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList;
+            combo.RightToLeft = RightToLeft.Yes;
+            // A name being typed already shows in «سيُحفظ» and in the other rows' «تحتوي على».
+            combo.TextUpdate -= EditingNameTyped;
+            if (isName)
+                combo.TextUpdate += EditingNameTyped;
+        };
+        _gridUnits.CellValidating += (_, e) =>
+        {
+            if (e.RowIndex < 0 || _gridUnits.Columns[e.ColumnIndex].Name != "Name")
+                return;
+            var typed = Convert.ToString(e.FormattedValue, CultureInfo.InvariantCulture)?.Trim() ?? "";
+            if (typed.Length == 0)
+                return;
+            var cell = (DataGridViewComboBoxCell)_gridUnits.Rows[e.RowIndex].Cells[e.ColumnIndex];
+            if (!cell.Items.Contains(typed))
+                cell.Items.Add(typed);
+            if (!Equals(cell.Value, typed))
+                cell.Value = typed;
+        };
+
+        // Container names follow the typed unit names; a stale value must not raise the grid's error dialog.
+        _gridUnits.DataError += (_, e) => e.ThrowException = false;
+        _gridUnits.CurrentCellDirtyStateChanged += (_, _) =>
+        {
+            if (!_gridUnits.IsCurrentCellDirty)
+                return;
+            // Counts commit on every key so «سيُحفظ» follows the typing, not only leaving the cell.
+            if (_gridUnits.CurrentCell?.OwningColumn.Name == "Count")
+            {
+                _gridUnits.CommitEdit(DataGridViewDataErrorContexts.Commit);
+                return;
+            }
+            if (_gridUnits.CurrentCell is not DataGridViewComboBoxCell)
+                return;
+            // A name still being typed is committed when the cell is left, not on every key.
+            if (_gridUnits.EditingControl is ComboBox { DropDownStyle: ComboBoxStyle.DropDown, SelectedIndex: < 0 })
+                return;
+            _gridUnits.CommitEdit(DataGridViewDataErrorContexts.Commit);
+        };
+        _gridUnits.CellBeginEdit += (_, e) =>
+        {
+            if (e.RowIndex >= 0 && _gridUnits.Columns[e.ColumnIndex].Name == "Name")
+                _nameBeforeEdit = CellText(_gridUnits.Rows[e.RowIndex], "Name");
+        };
+        _gridUnits.CellValueChanged += (_, e) =>
+        {
+            if (!_refreshingUnits && e.RowIndex >= 0 && _gridUnits.Columns[e.ColumnIndex].Name == "Name")
+            {
+                RenameContainer(_nameBeforeEdit, CellText(_gridUnits.Rows[e.RowIndex], "Name"));
+                _nameBeforeEdit = CellText(_gridUnits.Rows[e.RowIndex], "Name");
+            }
+            RefreshUnits();
+        };
+        _gridUnits.RowsRemoved += (_, _) => RefreshUnits();
+        _gridUnits.CellContentClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0 && _gridUnits.Columns[e.ColumnIndex].Name == "Delete")
+                BeginInvoke(() => DeleteUnitRow(e.RowIndex));
+        };
+        // Delete removes the row from a cell that is not being typed in (حذف / = columns); Ctrl+Delete works anywhere.
+        _gridUnits.KeyDown += (_, e) => HandleUnitsKey(e);
+        _gridUnits.EditingControlShowing += (_, e) =>
+        {
+            e.Control.KeyDown -= EditingControlKeyDown;
+            e.Control.KeyDown += EditingControlKeyDown;
+        };
+        _gridUnits.UserAddedRow += (_, e) =>
+        {
+            var row = e.Row.Index - 1;
+            if (row >= 0 && _gridUnits.Rows[row].Cells["Contains"].Value is null)
+            {
+                var cell = (DataGridViewComboBoxCell)_gridUnits.Rows[row].Cells["Contains"];
+                if (!cell.Items.Contains(BaseName))
+                    cell.Items.Add(BaseName);
+                cell.Value = BaseName;
+            }
+            RefreshUnits();
+        };
+    }
+
+    private void HandleUnitsKey(KeyEventArgs e)
+    {
+        if (e.KeyCode != Keys.Delete || _gridUnits.CurrentCell is not { } cell)
+            return;
+        var typing = _gridUnits.IsCurrentCellInEditMode && !cell.ReadOnly && cell.OwningColumn.Name != "Delete";
+        if (typing && !e.Control)
+            return;
+        e.Handled = true;
+        e.SuppressKeyPress = true;
+        var row = cell.RowIndex;
+        BeginInvoke(() => DeleteUnitRow(row));
+    }
+
+    private void EditingNameTyped(object? sender, EventArgs e) => RefreshUnits();
+
+    private void EditingControlKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Delete && e.Control)
+            HandleUnitsKey(e);
+    }
+
+    /// <summary>
+    /// Removes a unit row. Rows defined through it are re-pointed to what it contained, keeping their factors
+    /// (removing باكت = 10 حبة turns كرتون = 10 باكت into كرتون = 100 حبة).
+    /// </summary>
+    private void DeleteUnitRow(int index)
+    {
+        if (index < 0 || index >= _gridUnits.Rows.Count || _gridUnits.Rows[index].IsNewRow)
+            return;
+        if (_gridUnits.IsCurrentCellInEditMode)
+            _gridUnits.CancelEdit();
+        _gridUnits.EndEdit();
+
+        var removed = _gridUnits.Rows[index];
+        var name = CellText(removed, "Name");
+        var container = CellText(removed, "Contains");
+        var count = int.TryParse(CellText(removed, "Count"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var c) ? c : 0;
+        _refreshingUnits = true;
+        try
+        {
+            if (name.Length > 0 && count > 0 && container.Length > 0)
+            {
+                foreach (var row in UnitRows().Where(r => r != removed && CellText(r, "Contains") == name))
+                {
+                    if (!int.TryParse(CellText(row, "Count"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var own))
+                        continue;
+                    var merged = (long)own * count;
+                    if (merged > int.MaxValue)
+                        continue;
+                    row.Cells["Count"].Value = merged.ToString(CultureInfo.InvariantCulture);
+                    var cell = (DataGridViewComboBoxCell)row.Cells["Contains"];
+                    if (!cell.Items.Contains(container))
+                        cell.Items.Add(container);
+                    cell.Value = container;
+                }
+            }
+
+            _gridUnits.Rows.Remove(removed);
+        }
+        finally
+        {
+            _refreshingUnits = false;
+        }
+
+        RefreshUnits();
+    }
+
+    public void DeleteUnitRowForTests(int index) => DeleteUnitRow(index);
+
+    /// <summary>Simulates the Delete key on a cell (Ctrl for Ctrl+Delete); returns whether the row was removed.</summary>
+    public bool PressDeleteForTests(int row, string column, bool control = false)
+    {
+        _gridUnits.CurrentCell = _gridUnits.Rows[row].Cells[column];
+        var before = UnitRows().Count();
+        var e = new KeyEventArgs(Keys.Delete | (control ? Keys.Control : Keys.None));
+        HandleUnitsKey(e);
+        Application.DoEvents();
+        return UnitRows().Count() < before;
+    }
+
+    /// <summary>Types into a Count cell without leaving it, as a user does.</summary>
+    public void TypeCountForTests(int row, string text)
+    {
+        _gridUnits.CurrentCell = _gridUnits.Rows[row].Cells["Count"];
+        _gridUnits.BeginEdit(true);
+        if (_gridUnits.EditingControl is { } editor)
+            editor.Text = text;
+        Application.DoEvents();
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool HasDeleteColumnForTests => _gridUnits.Columns["Delete"] is DataGridViewButtonColumn;
+
+    /// <summary>Smallest sellable unit: حبة by default, or e.g. باكت for a medicine sold only by the pack.</summary>
+    private string BaseName => _lastBaseName;
+
+    private void SelectBaseUnit(string name)
+    {
+        // Older data may carry another alias as its base; keep it selectable.
+        if (!_txtBaseUnit.Items.Contains(name))
+            _txtBaseUnit.Items.Add(name);
+        _txtBaseUnit.SelectedItem = name;
+        OnBaseUnitChanged();
+    }
+
+    private void OnBaseUnitChanged()
+    {
+        var typed = _txtBaseUnit.Text.Trim();
+        var next = typed.Length == 0 ? PackagingUnitNames.Base : typed;
+        var previous = _lastBaseName;
+        if (next == previous)
+            return;
+        try
+        {
+            PackagingUnitRules.ValidateUnitName(next);
+        }
+        catch (ArgumentException)
+        {
+            _txtBaseUnit.Text = previous;
+            return;
+        }
+
+        if (!_txtBaseUnit.Items.Contains(next))
+            _txtBaseUnit.Items.Add(next);
+        _lastBaseName = next;
+
+        // Untouched suggestions follow the new base (حبة: باكت + كرتون; باكت: كرتون = 10 باكت).
+        if (UnitRowsForTests.SequenceEqual(SuggestedRows(previous).Select(d => (d.UnitNameAr, d.Count, d.ContainsUnitNameAr!))))
+        {
+            SetUnitRows(SuggestedRows(next));
+            return;
+        }
+
+        _refreshingUnits = true;
+        try
+        {
+            // A row redefining the new base goes; whatever it contained-in now sits directly on the base
+            // (كرتون = 10 باكت stays كرتون = 10 باكت once باكت is the base).
+            var replaced = new HashSet<string> { previous };
+            foreach (var row in UnitRows().Where(r => CellText(r, "Name") == next).ToList())
+            {
+                replaced.Add(next);
+                _gridUnits.Rows.Remove(row);
+            }
+
+            foreach (var row in UnitRows())
+            {
+                if (!replaced.Contains(CellText(row, "Contains")))
+                    continue;
+                var cell = (DataGridViewComboBoxCell)row.Cells["Contains"];
+                if (!cell.Items.Contains(next))
+                    cell.Items.Add(next);
+                cell.Value = next;
+            }
+        }
+        finally
+        {
+            _refreshingUnits = false;
+        }
+
+        RefreshUnits();
+    }
+
+    private static IReadOnlyList<NestedUnitDefinition> SuggestedRows(string baseName) =>
+        baseName == PackagingUnitNames.Base
+            ?
+            [
+                new NestedUnitDefinition(PackagingUnitNames.Pack, 10, PackagingUnitNames.Base),
+                new NestedUnitDefinition(PackagingUnitNames.Carton, 10, PackagingUnitNames.Pack)
+            ]
+            : baseName == PackagingUnitNames.Carton
+                ? []
+                : [new NestedUnitDefinition(PackagingUnitNames.Carton, 10, baseName)];
+
+    private void SetUnitRows(IEnumerable<NestedUnitDefinition> definitions)
+    {
+        _refreshingUnits = true;
+        try
+        {
+            _gridUnits.Rows.Clear();
+            foreach (var def in definitions)
+            {
+                var index = _gridUnits.Rows.Add();
+                var row = _gridUnits.Rows[index];
+                var nameCell = (DataGridViewComboBoxCell)row.Cells["Name"];
+                if (!nameCell.Items.Contains(def.UnitNameAr))
+                    nameCell.Items.Add(def.UnitNameAr);
+                nameCell.Value = def.UnitNameAr;
+                row.Cells["Count"].Value = def.Count.ToString(CultureInfo.InvariantCulture);
+                // Items first: a combo value outside its list is not shown.
+                var contains = string.IsNullOrWhiteSpace(def.ContainsUnitNameAr) ? BaseName : def.ContainsUnitNameAr.Trim();
+                ((DataGridViewComboBoxCell)row.Cells["Contains"]).Items.Add(contains);
+                row.Cells["Contains"].Value = contains;
+            }
+        }
+        finally
+        {
+            _refreshingUnits = false;
+        }
+
+        RefreshUnits();
+    }
+
+    private IEnumerable<DataGridViewRow> UnitRows() =>
+        _gridUnits.Rows.Cast<DataGridViewRow>().Where(row => !row.IsNewRow);
+
+    private static string CellText(DataGridViewRow row, string column) =>
+        Convert.ToString(row.Cells[column].Value, CultureInfo.InvariantCulture)?.Trim() ?? "";
+
+    /// <summary>A row's unit name, including a name still being typed in its cell.</summary>
+    private string NameOf(DataGridViewRow row)
+    {
+        if (_gridUnits.IsCurrentCellInEditMode && _gridUnits.CurrentCell?.RowIndex == row.Index
+            && _gridUnits.CurrentCell.OwningColumn.Name == "Name" && _gridUnits.EditingControl is ComboBox editor)
+            return editor.Text.Trim();
+        return CellText(row, "Name");
+    }
+
+    /// <summary>Rows defined through a renamed unit follow the new name, so a nested chain stays connected.</summary>
+    private void RenameContainer(string oldName, string newName)
+    {
+        if (oldName.Length == 0 || newName.Length == 0 || oldName == newName)
+            return;
+        var wasRefreshing = _refreshingUnits;
+        _refreshingUnits = true;
+        try
+        {
+            foreach (var row in UnitRows().Where(r => CellText(r, "Contains") == oldName))
+            {
+                var cell = (DataGridViewComboBoxCell)row.Cells["Contains"];
+                if (!cell.Items.Contains(newName))
+                    cell.Items.Add(newName);
+                cell.Value = newName;
+            }
+        }
+        finally
+        {
+            _refreshingUnits = wasRefreshing;
+        }
+    }
+
+    /// <summary>Rows with a name; a blank row is ignored so a half-typed new row does not block saving.</summary>
+    private List<NestedUnitDefinition> ReadUnitDefinitions()
+    {
+        var list = new List<NestedUnitDefinition>();
+        // While a name is being retyped, rows defined through its old name already follow the new one.
+        var renamingFrom = _gridUnits.IsCurrentCellInEditMode && _gridUnits.CurrentCell?.OwningColumn.Name == "Name"
+            ? _nameBeforeEdit
+            : "";
+        var renamingTo = renamingFrom.Length > 0 ? NameOf(_gridUnits.Rows[_gridUnits.CurrentCell!.RowIndex]) : "";
+        foreach (var row in UnitRows())
+        {
+            var name = NameOf(row);
+            var countText = CellText(row, "Count");
+            if (name.Length == 0 && countText.Length == 0)
+                continue;
+            if (name.Length == 0)
+                throw new ArgumentException("اكتب اسم الوحدة في كل سطر من وحدات التعبئة.");
+            if (name == BaseName || name == PackagingUnitNames.Base)
+                throw new ArgumentException(name == BaseName
+                    ? $"«{name}» هي أصغر وحدة بيع؛ لا تعرّفها مرة أخرى في الجدول."
+                    : $"«{name}» ليست أصغر وحدة بيع هنا؛ اختر «{name}» في أصغر وحدة بيع أو احذف هذا السطر.");
+            if (!int.TryParse(countText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var count))
+                throw new ArgumentException($"اكتب عدداً صحيحاً لما تحتويه «{name}».");
+            var contains = CellText(row, "Contains");
+            if (renamingTo.Length > 0 && contains == renamingFrom)
+                contains = renamingTo;
+            list.Add(new NestedUnitDefinition(name, count, contains.Length == 0 ? BaseName : contains));
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Factors to store, relative to the internal حبة (= 1). A base other than حبة is stored as an extra unit with
+    /// factor 1, which pickers and displays then show instead of حبة.
+    /// </summary>
+    private IReadOnlyList<(string UnitNameAr, int FactorToBase)> ResolveUnits()
+    {
+        var resolved = PackagingUnitRules.ResolveNestedFactors(ReadUnitDefinitions(), BaseName);
+        // A second unit worth exactly one base unit would be read back as the base (see BaseDisplayName).
+        var single = resolved.FirstOrDefault(u => u.FactorToBase == PackagingUnitRules.BaseFactor);
+        if (single.UnitNameAr is not null)
+            throw new ArgumentException(
+                $"«{single.UnitNameAr}» تساوي {BaseName} واحدة؛ اكتب عدداً أكبر من 1، أو اختر «{single.UnitNameAr}» كأصغر وحدة بيع.");
+        if (BaseName == PackagingUnitNames.Base)
+            return resolved;
+        PackagingUnitRules.ValidateUnitName(BaseName);
+        return resolved.Prepend((BaseName, PackagingUnitRules.BaseFactor)).ToList();
+    }
+
+    /// <summary>Refreshes the container choices and the computed base column, and shows any definition error.</summary>
+    private void RefreshUnits()
+    {
+        if (_refreshingUnits)
+            return;
+        _refreshingUnits = true;
+        try
+        {
+            var baseName = BaseName;
+            _gridUnits.Columns["Factor"]!.HeaderText = EquivalentHeader(baseName);
+            _lblOpeningQty.Text = $"\u200Fالكمية الافتتاحية ({baseName})";
+            var names = UnitRows().Select(NameOf).Where(n => n.Length > 0).Distinct().ToList();
+            foreach (var row in UnitRows())
+            {
+                var own = NameOf(row);
+                var cell = (DataGridViewComboBoxCell)row.Cells["Contains"];
+                var current = CellText(row, "Contains");
+                var choices = new List<string> { baseName };
+                choices.AddRange(names.Where(n => n != own && n != baseName && n != PackagingUnitNames.Base));
+                if (current.Length > 0 && !choices.Contains(current))
+                    choices.Add(current);
+                SetChoices(row, "Contains", choices);
+
+                // Ready names except the base (and the internal حبة); the row's own name stays listed unless it is the base.
+                var nameChoices = PresetUnitNames.Where(n => n != baseName).ToList();
+                if (own.Length > 0 && own != baseName && !nameChoices.Contains(own))
+                    nameChoices.Add(own);
+                SetChoices(row, "Name", nameChoices);
+
+                row.Cells["Factor"].Value = "";
+                row.Cells["Factor"].Tag = null;
+                row.Cells["Factor"].ToolTipText = "";
+            }
+
+            try
+            {
+                var resolved = ResolveUnits();
+                foreach (var row in UnitRows())
+                {
+                    var name = NameOf(row);
+                    var match = resolved.FirstOrDefault(u => u.UnitNameAr == name);
+                    if (match.UnitNameAr is null)
+                        continue;
+                    row.Cells["Factor"].Tag = match.FactorToBase;
+                    row.Cells["Factor"].Value = $"\u200F1 {name} = {match.FactorToBase} {baseName}";
+                    row.Cells["Factor"].ToolTipText = $"\u200F1 {name} = {match.FactorToBase} {baseName}";
+                }
+
+                // Each unit as entered, with its total in the base when it is defined through another unit:
+                // «1 كرتون = 10 باكت (100 حبة)».
+                var defined = ReadUnitDefinitions().ToDictionary(d => d.UnitNameAr);
+                string Describe((string UnitNameAr, int FactorToBase) unit)
+                {
+                    var def = defined[unit.UnitNameAr];
+                    var container = string.IsNullOrEmpty(def.ContainsUnitNameAr) ? baseName : def.ContainsUnitNameAr;
+                    return container == baseName
+                        ? $"1 {unit.UnitNameAr} = {unit.FactorToBase} {baseName}"
+                        : $"1 {unit.UnitNameAr} = {def.Count} {container} ({unit.FactorToBase} {baseName})";
+                }
+
+                var larger = resolved.Where(u => u.UnitNameAr != baseName).OrderBy(u => u.FactorToBase).ToList();
+                var baseNote = baseName == PackagingUnitNames.Base ? "" : $"وحدة الأساس: {baseName}. ";
+                _lblUnitsStatus.ForeColor = AppTheme.TextMuted;
+                _lblUnitsStatus.Text = "\u200F" + baseNote + (larger.Count == 0
+                    ? $"لا توجد وحدات أكبر من {baseName}."
+                    : "سيُحفظ: " + string.Join(" · ", larger.Select(Describe)));
+            }
+            catch (ArgumentException ex)
+            {
+                _lblUnitsStatus.ForeColor = Color.FromArgb(185, 28, 28);
+                _lblUnitsStatus.Text = "\u200F" + ex.Message;
+            }
+        }
+        finally
+        {
+            _refreshingUnits = false;
+        }
+
+        FitEquivalentColumn();
+        if (IsHandleCreated)
+            LayoutBody();
+    }
+
+    /// <summary>Replaces a combo cell's list unless the user is editing that very cell.</summary>
+    private void SetChoices(DataGridViewRow row, string column, IReadOnlyList<string> choices)
+    {
+        var cell = (DataGridViewComboBoxCell)row.Cells[column];
+        if (cell.Items.Cast<object>().Select(o => o.ToString()).SequenceEqual(choices))
+            return;
+        if (_gridUnits.IsCurrentCellInEditMode && _gridUnits.CurrentCell == cell)
+            return;
+        cell.Items.Clear();
+        foreach (var choice in choices)
+            cell.Items.Add(choice);
+    }
+
+    public void SetUnitRowsForTests(IEnumerable<(string Name, int Count, string Contains)> rows) =>
+        SetUnitRows(rows.Select(r => new NestedUnitDefinition(r.Name, r.Count, r.Contains)));
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<(string Name, int Count, string Contains)> UnitRowsForTests =>
+        UnitRows().Select(row => (CellText(row, "Name"),
+            int.TryParse(CellText(row, "Count"), out var count) ? count : 0, CellText(row, "Contains"))).ToList();
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> ComputedFactorsForTests =>
+        UnitRows().Select(row => row.Cells["Factor"].Tag is int factor ? factor.ToString(CultureInfo.InvariantCulture) : "").ToList();
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> EquivalentCellsForTests =>
+        UnitRows().Select(row => CellText(row, "Factor").Replace("\u200F", "", StringComparison.Ordinal)).ToList();
+
+    private const int EquivalentMinWidth = 150;
+
+    /// <summary>Width the «المعادل» column needs so its header and every sentence show whole.</summary>
+    private int EquivalentWidthNeeded()
+    {
+        var column = _gridUnits.Columns["Factor"]!;
+        var cellFont = _gridUnits.StateCommon.DataCell.Content.Font ?? _gridUnits.Font;
+        var headerFont = _gridUnits.StateCommon.HeaderColumn.Content.Font ?? _gridUnits.Font;
+        var cellPad = _gridUnits.StateCommon.DataCell.Content.Padding.Horizontal + column.DefaultCellStyle.Padding.Horizontal
+                      + _gridUnits.DefaultCellStyle.Padding.Horizontal;
+        var headerPad = _gridUnits.StateCommon.HeaderColumn.Content.Padding.Horizontal
+                        + _gridUnits.ColumnHeadersDefaultCellStyle.Padding.Horizontal;
+        var widest = TextRenderer.MeasureText(column.HeaderText, headerFont).Width + headerPad;
+        foreach (var row in UnitRows())
+            widest = Math.Max(widest, TextRenderer.MeasureText(CellText(row, "Factor"), cellFont).Width + cellPad);
+        return Math.Max(EquivalentMinWidth, widest + 16);
+    }
+
+    private void FitEquivalentColumn()
+    {
+        var column = _gridUnits.Columns["Factor"]!;
+        var needed = EquivalentWidthNeeded();
+        if (column.Width != needed)
+            column.Width = needed;
+    }
+
+    /// <summary>True when the «المعادل» column shows its header and every sentence without an ellipsis, with full tooltips.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool EquivalentCellsFitForTests =>
+        _gridUnits.Columns["Factor"]!.Width >= EquivalentWidthNeeded()
+        && UnitRows().All(row => row.Cells["Factor"].ToolTipText == Convert.ToString(row.Cells["Factor"].Value, CultureInfo.InvariantCulture));
+
+    /// <summary>«المعادل بالحبة», «المعادل بالباكت»; names that already carry «ال» take «بـ».</summary>
+    private static string EquivalentHeader(string baseName) =>
+        baseName.StartsWith("ال", StringComparison.Ordinal) ? $"المعادل بـ{baseName}" : $"المعادل بال{baseName}";
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string UnitsStatusForTests => _lblUnitsStatus.Text.Replace("\u200F", "", StringComparison.Ordinal);
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> ContainerChoicesForTests(int row) =>
+        ((DataGridViewComboBoxCell)UnitRows().ElementAt(row).Cells["Contains"]).Items.Cast<object>().Select(o => o.ToString()!).ToList();
+
+    public void SetBaseUnitForTests(string name) => SelectBaseUnit(name);
+
+    /// <summary>Types a custom base name and presses Enter.</summary>
+    public void TypeBaseUnitForTests(string text)
+    {
+        _txtBaseUnit.Text = text;
+        OnBaseUnitChanged();
+    }
+
+    /// <summary>Types a unit name into a row; <paramref name="commit"/> leaves the cell afterwards.</summary>
+    public void TypeNameForTests(int row, string text, bool commit)
+    {
+        _gridUnits.CurrentCell = _gridUnits.Rows[row].Cells["Name"];
+        _gridUnits.BeginEdit(true);
+        if (_gridUnits.EditingControl is ComboBox editor)
+            editor.Text = text;
+        RefreshUnits();
+        if (commit)
+            _gridUnits.EndEdit();
+        Application.DoEvents();
+    }
+
+    /// <summary>Picks the base unit the way a user does: focus the list, then change its selection.</summary>
+    public void PickBaseUnitForTests(string name)
+    {
+        _txtBaseUnit.Focus();
+        SelectBaseUnit(name);
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int BodyScrollForTests
+    {
+        get => -_body.AutoScrollPosition.Y;
+        set => _body.AutoScrollPosition = new Point(0, value);
+    }
+
+    /// <summary>True when the base-unit list is inside the visible part of the scrolled body.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool BaseUnitVisibleForTests => _body.ClientRectangle.Contains(_txtBaseUnit.Bounds);
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool UnitNameIsDropDownForTests => _gridUnits.Columns["Name"] is DataGridViewComboBoxColumn;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> NameChoicesForTests(int row) =>
+        ((DataGridViewComboBoxCell)UnitRows().ElementAt(row).Cells["Name"]).Items.Cast<object>().Select(o => o.ToString()!).ToList();
+
+    /// <summary>True when the «أصغر وحدة بيع» caption fits its label on one line.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool BaseUnitCaptionFits =>
+        TextRenderer.MeasureText(_lblBaseUnit.Text, _lblBaseUnit.Font).Width <= _lblBaseUnit.Width - _lblBaseUnit.Padding.Horizontal;
+
+    /// <summary>True when the bottom hint is an RTL paragraph tall enough for its wrapped text.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool BottomHintIsRtlAndFits =>
+        _lblHint.RightToLeft == RightToLeft.Yes && _lblHint.Height >= SentenceHeight(_lblHint, _lblHint.Width)
+        && _lblPackHint.Height >= SentenceHeight(_lblPackHint, _lblPackHint.Width);
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> BaseUnitChoicesForTests => _txtBaseUnit.Items.Cast<object>().Select(o => o.ToString()!).ToList();
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string BaseUnitForTests => BaseName;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string FactorHeaderForTests => _gridUnits.Columns["Factor"]!.HeaderText;
+
+    public void SaveForTests()
+    {
+        SuppressDialogsForTests = true;
+        SaveMedicine();
+    }
+
     private void SaveMedicine()
     {
         try
         {
+            // Resolve before touching the catalog so an invalid unit definition saves nothing.
+            var extras = ResolveUnits();
+            LastErrorForTests = null;
             var med = _existing ?? SavedMedicine ?? new Medicine();
             med.ArabicName = _txtArabicName.Text.Trim();
             med.Barcode = string.IsNullOrWhiteSpace(_txtBarcode.Text) ? null : _txtBarcode.Text.Trim();
@@ -378,12 +1144,7 @@ public sealed class MedicineEditorForm : KryptonForm
             var userId = _services.RequireUserId();
             SavedMedicine = _services.MedicineRegistration.RegisterOrUpdate(med, userId);
 
-            var extras = new List<(string NameAr, int Factor)>();
-            if (_numPackFactor.Value >= 1)
-                extras.Add((PackagingUnitNames.Pack, (int)_numPackFactor.Value));
-            if (_numCartonFactor.Value >= 1)
-                extras.Add((PackagingUnitNames.Carton, (int)_numCartonFactor.Value));
-            _services.MedicineUnits.ReplaceForMedicine(SavedMedicine.Id, extras, userId);
+            _services.MedicineUnits.ReplaceForMedicine(SavedMedicine.Id, extras.Select(u => (u.UnitNameAr, u.FactorToBase)), userId);
 
             if (_existing is null)
             {
@@ -414,6 +1175,9 @@ public sealed class MedicineEditorForm : KryptonForm
             var message = ex.Message;
             if (_existing is null && SavedMedicine is not null)
                 message += "\nتم حفظ الدواء. أعد الحفظ لإضافة الكمية، أو استخدم تعديل الكمية من المخزون.";
+            LastErrorForTests = message;
+            if (SuppressDialogsForTests)
+                return;
             AppTheme.ShowRtlMessage(this, message, "تعذر حفظ الدواء",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }

@@ -188,6 +188,7 @@ public sealed class UserRepository
             cmd.Parameters.AddWithValue("@Tabs", tabs);
             cmd.Parameters.AddWithValue("@Now", now);
             cmd.ExecuteNonQuery();
+            EnsureUserAdministratorRemains(conn, tx);
 
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.User, id, SyncOperations.Upsert, new
             {
@@ -204,6 +205,15 @@ public sealed class UserRepository
                 : activityAction;
             UserActivityRepository.Insert(conn, tx, actor.Id, action, id);
         });
+    }
+
+    public bool CanOpenScreen(string? userId, string navKey)
+    {
+        using var conn = _factory.OpenConnection();
+        using var tx = conn.BeginTransaction();
+        var ok = UserAccess.CanOpenScreen(conn, tx, userId, navKey);
+        tx.Commit();
+        return ok;
     }
 
     public int CountActiveAdmins()
@@ -239,9 +249,9 @@ public sealed class UserRepository
         if (parsed.Count == 0)
             return AppNavKeys.DefaultsCsvForRole(role);
 
-        // Keep only known keys.
+        // Keep only known keys the role may hold (admin-only tabs are dropped for other roles).
         var known = AppNavKeys.All.Select(x => x.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        parsed.RemoveWhere(k => !known.Contains(k));
+        parsed.RemoveWhere(k => !known.Contains(k) || !AccessPolicy.IsTabAssignableTo(role, k));
         if (parsed.Count == 0)
             return AppNavKeys.DefaultsCsvForRole(role);
         return AppNavKeys.Serialize(AppNavKeys.All.Select(x => x.Key).Where(parsed.Contains));
@@ -265,6 +275,28 @@ public sealed class UserRepository
         cmd.Parameters.AddWithValue("@Username", username);
         if (Convert.ToInt32(cmd.ExecuteScalar()) > 0)
             throw new ArgumentException("اسم المستخدم مسجّل مسبقاً. اختر اسماً آخر.");
+    }
+
+    public const string LastUserAdministratorMessage =
+        "يجب أن يبقى مدير نشط واحد على الأقل يملك صلاحية «المستخدمون».";
+
+    private static void EnsureUserAdministratorRemains(SqliteConnection conn, SqliteTransaction tx)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            SELECT Id FROM Users
+            WHERE Role = @Role AND IsActive = 1 AND DeletedAtUtc IS NULL;
+            """;
+        cmd.Parameters.AddWithValue("@Role", UserRoles.Admin);
+        var ids = new List<string>();
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read())
+                ids.Add(reader.GetString(0));
+        }
+        if (!ids.Any(id => UserAccess.CanOpenScreen(conn, tx, id, AppNavKeys.Users)))
+            throw new InvalidOperationException(LastUserAdministratorMessage);
     }
 
     private static void EnsureNotLastActiveAdmin(SqliteConnection conn, SqliteTransaction tx, string userId)

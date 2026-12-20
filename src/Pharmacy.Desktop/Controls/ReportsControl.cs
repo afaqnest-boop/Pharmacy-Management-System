@@ -38,6 +38,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
 
     public ReportsControl(AppServices services)
     {
+        services.RequireScreen(AppNavKeys.Reports);
         _services = services;
 
         Dock = DockStyle.Fill;
@@ -1099,7 +1100,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
 
             case 6:
                 var lowStock = _services.Reports.GetLowStockAlerts();
-                var expiry = _services.Reports.GetExpiryAlerts(90);
+                var expiry = _services.Reports.GetExpiryAlerts(_services.CurrentSettings.ExpiryAlertDays);
                 _lblTableTitle.Text =
                     $"\u200Fتنبيهات المخزون ({lowStock.Count} نواقص | {expiry.Count} تشغيلة قريبة/منتهية الصلاحية)";
                 _gridMain.Columns.Add("AlertType", "نوع التنبيه");

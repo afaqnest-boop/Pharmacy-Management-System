@@ -459,7 +459,7 @@ public sealed class SaleReturnPostingTests
         Assert.Equal(10_000, byId[cleared.Id].RemainingMinor);
         Assert.Equal(0, byId[cleared.Id].CollectibleRemainingMinor);
         Assert.Equal(0, byId[cleared.Id].PaidAmountMinor);
-        Assert.NotEqual(SalePaymentStatuses.Paid, byId[cleared.Id].PaymentStatus);
+        Assert.Equal(SalePaymentStatuses.Paid, byId[cleared.Id].PaymentStatus);
         Assert.DoesNotContain(account.OutstandingSales, s => s.Id == cleared.Id);
 
         Assert.Equal(15_000, account.Customer.BalanceMinor);

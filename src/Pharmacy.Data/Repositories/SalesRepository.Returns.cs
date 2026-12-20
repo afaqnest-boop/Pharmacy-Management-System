@@ -22,9 +22,16 @@ public sealed partial class SalesRepository
 
     /// <summary>
     /// Test-only fault injected after the return document is staged and before commit.
-    /// Production leaves this null. Values: stock, activity, outbox.
+    /// Production leaves this null. Values: stock, activity, outbox, journal.
     /// </summary>
-    public static string? ReturnPostingFaultForTests { get; set; }
+    public static string? ReturnPostingFaultForTests
+    {
+        get => ReturnFault.Value;
+        set => ReturnFault.Value = value;
+    }
+
+    // Scoped to the calling flow so a fault injected by one test cannot break returns posted by tests running in parallel.
+    private static readonly AsyncLocal<string?> ReturnFault = new();
 
     public SaleReturnRecord PostSaleReturn(SaleReturnRequest request)
     {
@@ -134,6 +141,7 @@ public sealed partial class SalesRepository
                 if (header.CustomerId is null)
                     throw new InvalidOperationException(ReturnDebtWithoutCustomerMessage);
                 AdjustCustomerBalance(conn, tx, header.CustomerId, -record.DebtCancelledMinor, now);
+                RefreshSalePaymentStatus(conn, tx, header.SaleId);
             }
 
             ThrowIfReturnFault("activity");
@@ -148,6 +156,7 @@ public sealed partial class SalesRepository
             });
 
             AccountingPoster.PostSaleReturn(conn, tx, record, header.CustomerId);
+            ThrowIfReturnFault("journal");
             return record;
         });
     }
@@ -627,6 +636,8 @@ public sealed partial class SalesRepository
             SELECT 1 FROM SaleReturns WHERE SaleId = @Id
             UNION ALL
             SELECT 1 FROM QuickSaleReturnAllocations WHERE SaleId = @Id
+            UNION ALL
+            SELECT 1 FROM QuickSaleReturnSales WHERE SaleId = @Id
             LIMIT 1;
             """;
         cmd.Parameters.AddWithValue("@Id", saleId.Trim());

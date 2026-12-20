@@ -19,6 +19,7 @@ public static class UserActivityActions
     public const string SupplierPaymentRecorded = "SupplierPaymentRecorded";
     public const string CustomerPaymentRecorded = "CustomerPaymentRecorded";
     public const string CustomerOpeningDebtRecorded = "CustomerOpeningDebtRecorded";
+    public const string SupplierOpeningBalanceRecorded = "SupplierOpeningBalanceRecorded";
     public const string CountStarted = "CountStarted";
     public const string CountAccepted = "CountAccepted";
     public const string CountCompleted = "CountCompleted";

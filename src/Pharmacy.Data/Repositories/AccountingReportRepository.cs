@@ -244,6 +244,7 @@ public sealed class AccountingReportRepository
         CheckMissing(conn, report, "SaleReturns", "SaleReturn", "SELECT Id FROM SaleReturns WHERE ReturnDateUtc >= @Cutover");
         CheckMissing(conn, report, "QuickSaleReturns", "QuickSaleReturn", "SELECT Id FROM QuickSaleReturns WHERE ReturnDateUtc >= @Cutover");
         CheckMissing(conn, report, "CustomerOpeningDebts", "CustomerOpeningDebt", "SELECT Id FROM CustomerOpeningDebts WHERE CreatedAtUtc >= @Cutover");
+        CheckMissing(conn, report, "SupplierOpeningBalances", "SupplierOpeningBalance", "SELECT Id FROM SupplierOpeningBalances WHERE CreatedAtUtc >= @Cutover");
         CheckMissing(conn, report, "Purchases", "Purchase", "SELECT Id FROM Purchases WHERE PurchaseDateUtc >= @Cutover");
         CheckMissing(conn, report, "PurchasePayments", "PurchasePayment", "SELECT Id FROM PurchasePayments WHERE PaidAtUtc >= @Cutover");
         CheckMissing(conn, report, "PurchaseReturns", "PurchaseReturn", "SELECT Id FROM PurchaseReturns WHERE ReturnDateUtc >= @Cutover");
@@ -260,13 +261,14 @@ public sealed class AccountingReportRepository
 
         var payablesCredit = -LedgerWriter.AccountBalance(conn, null, AccountCodes.Payables);
         var derivedAp = Scalar(conn, """
-            SELECT COALESCE(SUM(
+            SELECT (SELECT COALESCE(SUM(
                 CASE WHEN p.TotalCostMinor - p.PaidAmountMinor - COALESCE((
                     SELECT SUM(r.DebtCancelledMinor) FROM PurchaseReturns r WHERE r.PurchaseId = p.Id), 0) > 0
                 THEN p.TotalCostMinor - p.PaidAmountMinor - COALESCE((
                     SELECT SUM(r.DebtCancelledMinor) FROM PurchaseReturns r WHERE r.PurchaseId = p.Id), 0)
                 ELSE 0 END), 0)
-            FROM Purchases p;
+            FROM Purchases p)
+            + (SELECT COALESCE(SUM(AmountMinor - PaidAmountMinor), 0) FROM SupplierOpeningBalances);
             """);
         if (LedgerWriter.CashboxOpened(conn, null) && payablesCredit != derivedAp)
             report.Findings.Add(new IntegrityFinding { Code = "AP", Message = $"ذمم الموردين في الدفتر {payablesCredit} والمستندات {derivedAp}.", IsError = false });

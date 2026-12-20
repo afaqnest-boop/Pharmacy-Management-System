@@ -18,7 +18,7 @@ internal static class SaleVoidPrompt
 
         if (sale.PaidAmountMinor > 0)
         {
-            AppTheme.ShowRtlMessage(owner, SaleVoidRules.CollectedMoneyMessage, "إلغاء الفاتورة",
+            AppTheme.ShowRtlMessage(owner, SaleVoidRules.CollectedRejectionMessage(sale.NetTotalMinor, sale.PaidAmountMinor), "إلغاء الفاتورة",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
@@ -33,7 +33,7 @@ internal static class SaleVoidPrompt
             return false;
         }
 
-        using var reason = new SaleVoidReasonForm();
+        using var reason = new SaleVoidReasonForm(sale.InvoiceNumber);
         AppTheme.PolishText(reason);
         if (reason.ShowDialog(owner) != DialogResult.OK)
             return false;

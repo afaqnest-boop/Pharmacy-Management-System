@@ -21,7 +21,6 @@ public sealed class SaleReturnForm : KryptonForm
     private readonly KryptonComboBox _cmbMethod;
     private readonly KryptonButton _btnPost = new() { Text = "تسجيل المرتجع" };
     private readonly Label _lblHeader;
-    private readonly Label _lblPreview;
     private readonly string _clientRequestId = Guid.NewGuid().ToString("D");
     private bool _loading = true;
     private bool _busy;
@@ -62,6 +61,8 @@ public sealed class SaleReturnForm : KryptonForm
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Func<string, bool>? ConfirmForTests { get; set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string HeaderText => _lblHeader.Text + (_headerSummary.Length > 0 ? "\n" + _headerSummary : "");
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int LineCount => _edits.Count;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public IReadOnlyList<string> LineIds => _edits.Select(edit => edit.Line.SaleItemId).ToList();
@@ -77,49 +78,78 @@ public sealed class SaleReturnForm : KryptonForm
 
         Text = "إرجاع فاتورة";
         Size = new Size(1120, 760);
-        MinimumSize = new Size(960, 640);
+        MinimumSize = new Size(960, 720);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
         AppTheme.ConfigureRtlForm(this);
         RightToLeftLayout = false;
         AppTheme.ApplyFormHeader(this, lightChrome: true);
 
-        _lblHeader = new Label
+        // RTL base direction everywhere below: "قيمة البضاعة: 0.00 ر.ي" then reads label → amount → currency from the right.
+        _lblHeader = RtlLabel(AppTheme.FontBold(11f), AppTheme.TextPrimary);
+        _lblHeader.Dock = DockStyle.Top;
+        _lblHeader.Padding = new Padding(16, 10, 16, 6);
+        _summary = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 88,
-            Font = AppTheme.FontRegular(10.5f),
-            ForeColor = AppTheme.TextPrimary,
-            Padding = new Padding(16, 8, 16, 4),
-            TextAlign = ContentAlignment.TopRight,
+            ColumnCount = SummaryCaptions.Length,
+            RowCount = 1,
             BackColor = Color.White,
-            RightToLeft = RightToLeft.No
+            RightToLeft = RightToLeft.Yes,
+            Padding = new Padding(12, 0, 12, 4)
         };
-        var hint = new Label
+        _summary.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        foreach (var caption in SummaryCaptions)
         {
-            Dock = DockStyle.Top,
-            Height = 36,
-            Font = AppTheme.FontRegular(10f),
-            ForeColor = AppTheme.TextMuted,
-            Padding = new Padding(16, 0, 16, 4),
-            TextAlign = ContentAlignment.MiddleRight,
-            BackColor = Color.White,
-            RightToLeft = RightToLeft.No,
-            Text = "\u200Fالكميات بالوحدة الأساسية (حبة). يمكن الجمع بين الكمية القابلة للبيع وغير القابلة للبيع في نفس البند."
-        };
+            _summary.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / SummaryCaptions.Length));
+            var chip = new SummaryChip(caption) { Dock = DockStyle.Fill, Margin = new Padding(4, 0, 4, 0) };
+            _summaryChips.Add(chip);
+            _summary.Controls.Add(chip);
+        }
+        _summary.Height = _summaryChips[0].PreferredHeight + _summary.Padding.Vertical;
 
-        _txtReason = new KryptonTextBox { Dock = DockStyle.Fill };
+        var hint = RtlLabel(AppTheme.FontRegular(10f), AppTheme.TextMuted);
+        hint.Dock = DockStyle.Top;
+        hint.Padding = new Padding(16, 0, 16, 4);
+        hint.Text = "الكميات بالوحدة الأساسية (حبة). يمكن الجمع بين الكمية القابلة للبيع وغير القابلة للبيع في نفس البند.";
+        hint.Height = TextRenderer.MeasureText(hint.Text, hint.Font).Height + hint.Padding.Vertical + 6;
+
+        _txtReason = new KryptonTextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, Multiline = false, Margin = new Padding(0) };
         AppTheme.StyleTextBox(_txtReason, 10.5f);
-        _txtReason.CueHint.CueHintText = "سبب المرتجع…";
+        _txtReason.CueHint.CueHintText = "اكتب سبب المرتجع";
+        _txtReason.CueHint.Font = AppTheme.FontRegular(10.5f);
+        _txtReason.CueHint.Color1 = AppTheme.TextMuted;
+        _txtReason.CueHint.Padding = new Padding(6, 0, 6, 0);
+        _txtReason.StateCommon.Content.Padding = new Padding(10, 4, 10, 4);
         _txtReason.RightToLeft = RightToLeft.Yes;
-        var reasonHost = new Panel
+        var reasonCaption = RtlLabel(AppTheme.FontBold(10.5f), AppTheme.TextPrimary);
+        reasonCaption.AutoSize = true;
+        reasonCaption.Anchor = AnchorStyles.None;
+        reasonCaption.Margin = new Padding(12, 0, 0, 0);
+        reasonCaption.Text = "سبب المرتجع";
+        _reasonRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 4,
+            RowCount = 1,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.Yes
+        };
+        _reasonRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _reasonRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _reasonRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _reasonRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _reasonRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        _reasonRow.Controls.Add(reasonCaption, 0, 0);
+        _reasonRow.Controls.Add(_txtReason, 1, 0);
+        var reasonRow = _reasonRow;
+        _reasonHost = new Panel
         {
             Dock = DockStyle.Top,
-            Height = AppTheme.InputHeight(10.5f) + 16,
-            Padding = new Padding(16, 4, 16, 8),
+            Padding = new Padding(16, 2, 16, 6),
             BackColor = Color.White
         };
-        reasonHost.Controls.Add(_txtReason);
+        _reasonHost.Controls.Add(reasonRow);
 
         _grid = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_grid);
@@ -161,91 +191,284 @@ public sealed class SaleReturnForm : KryptonForm
             RefreshPreview();
         };
 
-        _cmbMethod = new KryptonComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
+        _cmbMethod = new KryptonComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.None, Margin = new Padding(0) };
         AppTheme.StyleCombo(_cmbMethod, 10.5f);
         _cmbMethod.Items.AddRange(new object[] { "—", "نقدي", "بطاقة", "تحويل بنكي", "أخرى" });
         _cmbMethod.SelectedIndex = 0;
+        var methodFont = _cmbMethod.StateCommon.ComboBox.Content.Font ?? AppTheme.FontRegular(10.5f);
+        var widestMethod = _cmbMethod.Items.Cast<object>().Max(item => TextRenderer.MeasureText(item.ToString(), methodFont).Width);
+        // Text + drop-down arrow + Krypton's wider Cairo rendering.
+        var methodW = Math.Max(180, widestMethod + 96);
+        _cmbMethod.MinimumSize = new Size(methodW, _cmbMethod.MinimumSize.Height);
+        _cmbMethod.Width = methodW;
+        _cmbMethod.DropDownWidth = methodW;
         _cmbMethod.SelectedIndexChanged += (_, _) =>
         {
             if (!_loading)
                 RefreshPreview();
         };
 
-        _lblPreview = new Label
+        _lblNotice = RtlLabel(AppTheme.FontBold(10f), Color.FromArgb(185, 28, 28));
+        _lblNotice.AutoSize = false;
+        _lblNotice.Dock = DockStyle.Fill;
+        _lblNotice.Margin = new Padding(0, 0, 0, 4);
+        _lblNote = RtlLabel(AppTheme.FontRegular(9.5f), AppTheme.TextMuted);
+        _lblNote.AutoSize = true;
+        _lblNote.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
+        _lblNote.Margin = new Padding(0, 0, 0, 4);
+        _lblNote.Text = "يُلغى دين العميل أولاً، ولا يُرد إلا ما يتبقى بعد إلغاء الدين.";
+        var methodCaption = RtlLabel(AppTheme.FontBold(10.5f), AppTheme.TextPrimary);
+        methodCaption.AutoSize = true;
+        methodCaption.Anchor = AnchorStyles.None;
+        methodCaption.Margin = new Padding(12, 0, 24, 0);
+        methodCaption.Text = "طريقة الرد";
+
+        _reasonRow.Controls.Add(methodCaption, 2, 0);
+        _reasonRow.Controls.Add(_cmbMethod, 3, 0);
+        const string methodTip = "تُستخدم فقط إذا بقي مبلغ يُرد للعميل بعد إلغاء دين الفاتورة.";
+        _tips.SetToolTip(_cmbMethod, methodTip);
+        _tips.SetToolTip(methodCaption, methodTip);
+
+        // RTL table, column 0 at the right: [caption][amount] for each total, the debt-first note at the far end.
+        _previewTable = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            Font = AppTheme.FontRegular(10.5f),
-            ForeColor = AppTheme.TextPrimary,
-            TextAlign = ContentAlignment.TopRight,
+            ColumnCount = 4,
+            RowCount = 4,
             BackColor = Color.White,
-            RightToLeft = RightToLeft.No
+            RightToLeft = RightToLeft.Yes
         };
-        var methodCaption = new Label
+        _previewTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _previewTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _previewTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _previewTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _previewTable.Controls.Add(_lblNotice, 0, 0);
+        _previewTable.SetColumnSpan(_lblNotice, 4);
+        var amountFont = AppTheme.FontBold(10.5f);
+        for (var i = 0; i < PreviewCaptions.Length; i++)
         {
-            AutoSize = true,
-            Text = "\u200Fطريقة الرد",
-            Font = AppTheme.FontBold(10.5f),
-            ForeColor = AppTheme.TextPrimary,
-            RightToLeft = RightToLeft.No
-        };
-        var previewHost = new Panel
+            var caption = RtlLabel(AppTheme.FontRegular(10.5f), AppTheme.TextPrimary);
+            caption.AutoSize = true;
+            caption.Anchor = AnchorStyles.Right;
+            caption.Margin = new Padding(0);
+            caption.Text = PreviewCaptions[i] + ":";
+            var amount = RtlLabel(amountFont, AppTheme.TextPrimary);
+            amount.AutoSize = true;
+            amount.Anchor = AnchorStyles.Right;
+            amount.Margin = new Padding(0, 0, 8, 0);
+            _previewAmounts.Add(amount);
+            _previewTable.Controls.Add(caption, 0, i + 1);
+            _previewTable.Controls.Add(amount, 1, i + 1);
+        }
+        _previewTable.Controls.Add(_lblNote, 3, 3);
+        _previewHost = new Panel
         {
             Dock = DockStyle.Bottom,
-            Height = 168,
             BackColor = Color.White,
-            Padding = new Padding(16, 8, 16, 8)
+            Padding = new Padding(16, 6, 16, 4)
         };
-        var methodRow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Bottom,
-            Height = 48,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false,
-            BackColor = Color.White,
-            Padding = new Padding(0, 8, 0, 0)
-        };
-        methodRow.Controls.Add(methodCaption);
-        methodRow.Controls.Add(_cmbMethod);
-        previewHost.Controls.Add(methodRow);
-        previewHost.Controls.Add(_lblPreview);
+        _previewHost.Controls.Add(_previewTable);
+        _previewHost.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = AppTheme.BorderColor });
 
-        var footer = new Panel
+        _footer = new Panel
         {
             Dock = DockStyle.Bottom,
-            Height = 64,
             BackColor = Color.White,
-            Padding = new Padding(16, 10, 16, 10),
+            Padding = new Padding(16, 10, 28, 14),
             RightToLeft = RightToLeft.No
         };
-        var btnClose = new KryptonButton { Text = "إغلاق" };
-        AppTheme.StyleSuccessButton(_btnPost, 10.5f);
-        AppTheme.StyleSecondaryButton(btnClose, 10.5f);
-        btnClose.DialogResult = DialogResult.Cancel;
+        _footer.Height = _footer.Padding.Vertical + FooterButtonHeight;
+        // Fixed-size buttons: the theme's styling helpers widen buttons after layout, which made them overlap.
+        StyleFooterButton(_btnPost, AppTheme.PrimaryDark, Color.White, AppTheme.PrimaryDark, Color.FromArgb(17, 94, 89));
+        StyleFooterButton(_btnClose, Color.White, AppTheme.TextPrimary, AppTheme.InputBorder, Color.FromArgb(241, 245, 249));
+        _btnClose.DialogResult = DialogResult.Cancel;
         _btnPost.Click += (_, _) => RequestPost();
-        footer.Controls.Add(_btnPost);
-        footer.Controls.Add(btnClose);
-        footer.Resize += (_, _) => LayoutFooter(footer, btnClose);
-        CancelButton = btnClose;
+        _footer.Controls.Add(_btnPost);
+        _footer.Controls.Add(_btnClose);
+        _footer.Resize += (_, _) => LayoutFooter();
+        CancelButton = _btnClose;
 
         var host = AppTheme.ClientHost(this);
         var gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 8), BackColor = Color.White };
         gridHost.Controls.Add(_grid);
         host.Controls.Add(gridHost);
-        host.Controls.Add(previewHost);
-        host.Controls.Add(reasonHost);
+        host.Controls.Add(_previewHost);
+        host.Controls.Add(_reasonHost);
         host.Controls.Add(hint);
+        host.Controls.Add(_summary);
         host.Controls.Add(_lblHeader);
-        host.Controls.Add(footer);
+        host.Controls.Add(_footer);
 
         BindWorkspace();
+        FitColumns();
         _loading = false;
         RefreshPreview();
         ApplyAccess();
+        LayoutSections();
+        Resize += (_, _) => LayoutSections();
         Shown += (_, _) =>
         {
             AppTheme.ApplyFormHeader(this, lightChrome: true);
-            LayoutFooter(footer, btnClose);
+            RestoreRtl();
+            LayoutSections();
+            ScrollGridToStart();
+            BeginInvoke(() =>
+            {
+                LayoutSections();
+                ScrollGridToStart();
+            });
         };
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _tips.Dispose();
+        base.Dispose(disposing);
+    }
+
+    /// <summary>Shows the grid from its reading start (right edge): الصنف، التشغيلة، الصلاحية come first.</summary>
+    private void ScrollGridToStart()
+    {
+        if (_grid.Rows.Count == 0 || !_grid.IsHandleCreated)
+            return;
+        var name = _grid.Columns["Name"]!;
+        if (_grid.CurrentCell?.ColumnIndex != name.Index)
+            _grid.CurrentCell = _grid.Rows[0].Cells[name.Index];
+        _grid.FirstDisplayedScrollingColumnIndex = name.Index;
+        _grid.HorizontalScrollingOffset = 0;
+    }
+
+    private static readonly string[] SummaryCaptions = ["الصافي", "المدفوع", "الدين المتبقي", "أقصى مبلغ قابل للرد"];
+    private static readonly string[] PreviewCaptions = ["قيمة البضاعة", "إلغاء الدين", "المبلغ المرتجع"];
+    private const int FooterButtonHeight = 40;
+    private const int FooterButtonGap = 12;
+    private readonly TableLayoutPanel _summary;
+    private readonly List<SummaryChip> _summaryChips = [];
+    private readonly Panel _reasonHost;
+    private readonly TableLayoutPanel _reasonRow;
+    private readonly Panel _previewHost;
+    private readonly TableLayoutPanel _previewTable;
+    private readonly List<Label> _previewAmounts = [];
+    private readonly Label _lblNotice;
+    private readonly Label _lblNote;
+    private readonly Panel _footer;
+    private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
+    private string _headerSummary = "";
+    private readonly ToolTip _tips = new();
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool RefundMethodPickerEnabled => _cmbMethod.Enabled;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string FirstDisplayedColumnName => _grid.FirstDisplayedScrollingColumnIndex >= 0
+        ? _grid.Columns[_grid.FirstDisplayedScrollingColumnIndex].Name
+        : "";
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int GridHorizontalOffset => _grid.HorizontalScrollingOffset;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Rectangle PostButtonBounds => _btnPost.Bounds;
+    /// <summary>Room the post button leaves around its label as measured by GDI (Krypton draws Cairo wider).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int PostButtonLabelSlack => _btnPost.Width - TextRenderer.MeasureText(_btnPost.Text, _btnPost.StateCommon.Content.ShortText.Font ?? Font).Width;
+
+    /// <summary>Every summary chip (caption and amount) fits its box without clipping.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool SummaryFullyVisible => _summaryChips.All(chip => chip.FullyVisible);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> SummaryValues => _summaryChips.Select(chip => chip.Value).ToList();
+    /// <summary>Totals below the grid as shown, one "caption: amount" per line.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> PreviewLines => PreviewCaptions.Select((caption, i) => $"{caption}: {_previewAmounts[i].Text}").ToList();
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool PreviewLabelsAreRtl => _previewAmounts.All(label => label.RightToLeft == RightToLeft.Yes);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<Rectangle> FooterButtonBounds => [_btnClose.Bounds, _btnPost.Bounds];
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Size FooterClientSize => _footer.ClientSize;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int ReasonFieldHeight => _txtReason.Height;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int ReasonHostHeight => _reasonHost.Height;
+    /// <summary>Room the method picker leaves beyond its widest item (the drop-down arrow lives there).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int MethodPickerSlack => _cmbMethod.Width - _cmbMethod.Items.Cast<object>()
+        .Max(item => TextRenderer.MeasureText(item.ToString(), _cmbMethod.StateCommon.ComboBox.Content.Font ?? Font).Width);
+    /// <summary>Columns whose width is below what their header needs.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> ClippedColumnHeaders
+    {
+        get
+        {
+            var font = _grid.ColumnHeadersDefaultCellStyle.Font ?? _grid.StateCommon.HeaderColumn.Content.Font ?? AppTheme.FontBold(10.5f);
+            return _grid.Columns.Cast<DataGridViewColumn>()
+                .Where(column => column.Visible && column.Width < TextRenderer.MeasureText(column.HeaderText, font, Size.Empty,
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width + 24)
+                .Select(column => column.HeaderText)
+                .ToList();
+        }
+    }
+    /// <summary>How many full rows fit under the column headers.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int GridRowCapacity => (_grid.ClientSize.Height - _grid.ColumnHeadersHeight - SystemInformation.HorizontalScrollBarHeight) / Math.Max(1, _grid.RowTemplate.Height);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool EditableColumnsBeforePrices =>
+        _grid.Columns["Resellable"]!.DisplayIndex < _grid.Columns["Unit"]!.DisplayIndex
+        && _grid.Columns["Reason"]!.DisplayIndex < _grid.Columns["Unit"]!.DisplayIndex;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool HorizontalScrollAvailable => _grid.ScrollBars is ScrollBars.Both or ScrollBars.Horizontal;
+
+    private static Label RtlLabel(Font font, Color color) => new()
+    {
+        AutoSize = false,
+        Font = font,
+        ForeColor = color,
+        BackColor = Color.White,
+        TextAlign = ContentAlignment.MiddleLeft,
+        RightToLeft = RightToLeft.Yes,
+        UseCompatibleTextRendering = false
+    };
+
+    // AppTheme.PolishText may flip labels back to LTR; the summary and totals need an RTL base direction.
+    private void RestoreRtl()
+    {
+        foreach (var label in new[] { _lblHeader, _lblNotice, _lblNote }.Concat(_previewAmounts))
+        {
+            label.RightToLeft = RightToLeft.Yes;
+            label.TextAlign = ContentAlignment.MiddleLeft;
+        }
+        foreach (var chip in _summaryChips)
+            chip.RestoreRtl();
+    }
+
+    private void LayoutSections()
+    {
+        var headerW = Math.Max(200, _lblHeader.Width - _lblHeader.Padding.Horizontal);
+        var headerH = TextRenderer.MeasureText(_lblHeader.Text, _lblHeader.Font, new Size(headerW, int.MaxValue),
+            TextFormatFlags.RightToLeft | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl).Height + _lblHeader.Padding.Vertical + 4;
+        if (_lblHeader.Height != headerH)
+            _lblHeader.Height = headerH;
+
+        var chipH = _summaryChips.Max(chip => chip.PreferredHeight) + _summary.Padding.Vertical;
+        if (_summary.Height != chipH)
+            _summary.Height = chipH;
+
+        var reasonH = Math.Max(_txtReason.Height, _cmbMethod.Height) + _reasonHost.Padding.Vertical;
+        if (_reasonHost.Height != reasonH)
+            _reasonHost.Height = reasonH;
+
+        var noticeW = Math.Max(200, _previewTable.Width);
+        var noticeH = _lblNotice.Text.Length == 0 ? 0 : TextRenderer.MeasureText(_lblNotice.Text, _lblNotice.Font, new Size(noticeW, int.MaxValue),
+            TextFormatFlags.RightToLeft | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl).Height + 4;
+        var amountH = TextRenderer.MeasureText("قيمة 0.00", AppTheme.FontBold(10.5f)).Height + 4;
+        _previewTable.RowStyles.Clear();
+        _previewTable.RowStyles.Add(new RowStyle(SizeType.Absolute, noticeH + (noticeH > 0 ? _lblNotice.Margin.Vertical : 0)));
+        for (var i = 0; i < PreviewCaptions.Length; i++)
+            _previewTable.RowStyles.Add(new RowStyle(SizeType.Absolute, amountH));
+        var previewH = (int)_previewTable.RowStyles.Cast<RowStyle>().Sum(row => row.Height) + _previewHost.Padding.Vertical + 1;
+        if (_previewHost.Height != previewH)
+            _previewHost.Height = previewH;
+
+        LayoutFooter();
     }
 
     public void SetQuantities(string saleItemId, int resellable, int writeOff, string? reasonDisplay = null)
@@ -353,7 +576,7 @@ public sealed class SaleReturnForm : KryptonForm
             PostedReturnNumber = saved.ReturnNumber;
             PostedReceipt = BuildReceipt(saved);
             StatusMessage = $"تم تسجيل المرتجع {saved.ReturnNumber}";
-            _lblPreview.Text = "\u200F" + StatusMessage;
+            ShowPreview();
             if (ConfirmForTests is null)
             {
                 AppTheme.ShowRtlMessage(this, StatusMessage, "مرتجع المبيعات",
@@ -381,16 +604,24 @@ public sealed class SaleReturnForm : KryptonForm
     {
         if (_workspace is null)
         {
-            _lblHeader.Text = "\u200F" + SaleVoidRules.NotFoundMessage;
+            _lblHeader.Text = SaleVoidRules.NotFoundMessage;
+            _summary.Visible = false;
             return;
         }
 
         var sale = _workspace.Sale;
         var customer = string.IsNullOrWhiteSpace(sale.CustomerName) ? "عميل نقدي" : sale.CustomerName;
-        _lblHeader.Text =
-            "\u200F" + $"فاتورة {sale.InvoiceNumber} · {UtcClock.FormatLocalDateTime(sale.SaleDateUtc)}\n{customer}";
-
         var cur = _services.CurrentSettings.CurrencySymbol;
+        var remainingDebt = Math.Max(0, sale.NetTotalMinor - sale.PaidAmountMinor - _workspace.PreviouslyCancelledDebtMinor);
+        var refundable = Math.Max(0, sale.PaidAmountMinor - _workspace.PreviouslyRefundedMinor);
+        // Invoice number and date are LTR runs; LRE…PDF keeps each one whole inside the Arabic line.
+        // RLM around the dots: a neutral between two LTR runs would otherwise join them and swap their order.
+        _lblHeader.Text = $"فاتورة \u202A{sale.InvoiceNumber}\u202C\u200F · \u200F\u202A{UtcClock.FormatLocalDateTime(sale.SaleDateUtc)}\u202C\u200F · {customer}";
+        long[] amounts = [sale.NetTotalMinor, sale.PaidAmountMinor, remainingDebt, refundable];
+        for (var i = 0; i < amounts.Length; i++)
+            _summaryChips[i].Value = Money.Format(amounts[i], cur);
+        _headerSummary = string.Join(" · ", SummaryCaptions.Select((caption, i) => $"{caption}: {Money.Format(amounts[i], cur)}"));
+
         foreach (var line in _workspace.Lines)
         {
             _edits.Add(new LineEdit { Line = line, ReasonDisplay = "—" });
@@ -421,8 +652,7 @@ public sealed class SaleReturnForm : KryptonForm
             StatusMessage = SalesRepository.ReturnVoidedInvoiceMessage;
         else if (_workspace is not null && _workspace.Sale.Status != SaleStatuses.Completed)
             StatusMessage = SalesRepository.ReturnNotCompletedMessage;
-        if (!string.IsNullOrEmpty(StatusMessage) && string.IsNullOrEmpty(PreviewError))
-            _lblPreview.Text = "\u200F" + StatusMessage + "\n" + _lblPreview.Text.TrimStart('\u200F');
+        ShowPreview();
     }
 
     private void RefreshPreview()
@@ -492,14 +722,20 @@ public sealed class SaleReturnForm : KryptonForm
     private void ShowPreview()
     {
         var cur = _services.CurrentSettings.CurrencySymbol;
-        var error = string.IsNullOrEmpty(PreviewError) ? "" : PreviewError + "\n";
-        _lblPreview.Text =
-            "\u200F" + error +
-            $"قيمة البضاعة: {Money.Format(PreviewMerchandiseMinor, cur)}\n" +
-            $"إلغاء الدين: {Money.Format(PreviewDebtMinor, cur)}\n" +
-            $"المبلغ المرتجع: {Money.Format(PreviewRefundMinor, cur)}\n" +
-            "يُلغى دين العميل أولاً، ولا يُرد إلا ما يتبقى بعد إلغاء الدين.";
-        _cmbMethod.Enabled = CanPost && PreviewRefundMinor > 0;
+        long[] amounts = [PreviewMerchandiseMinor, PreviewDebtMinor, PreviewRefundMinor];
+        for (var i = 0; i < amounts.Length; i++)
+            _previewAmounts[i].Text = Money.Format(amounts[i], cur);
+        var notices = new[] { PreviewError, StatusMessage }
+            .Where(text => !string.IsNullOrWhiteSpace(text))
+            .Distinct(StringComparer.Ordinal);
+        var notice = string.Join(" — ", notices!);
+        var posted = PostedReturnNumber is not null && notice == StatusMessage;
+        _lblNotice.Text = notice;
+        _lblNotice.ForeColor = posted ? AppTheme.PrimaryDark : Color.FromArgb(185, 28, 28);
+        // Stays usable even while the refund is 0: the return cancels debt first, and the choice only applies to a cash remainder.
+        _cmbMethod.Enabled = CanPost;
+        if (IsHandleCreated)
+            LayoutSections();
     }
 
     private bool TryReadGrid(out string? error)
@@ -667,23 +903,140 @@ public sealed class SaleReturnForm : KryptonForm
         return $"{line.SoldQuantity} حبة";
     }
 
-    private static void LayoutFooter(Panel footer, KryptonButton close)
+    private void LayoutFooter()
     {
-        const int h = 40;
-        Fit(footer, close, h, 110);
-        var post = footer.Controls.OfType<KryptonButton>().First(button => button != close);
-        Fit(footer, post, h, 160);
-        close.Top = post.Top = footer.Padding.Top;
-        post.Left = footer.ClientSize.Width - footer.Padding.Right - post.Width;
-        close.Left = post.Left - 8 - close.Width;
+        SizeButton(_btnClose, 120);
+        SizeButton(_btnPost, 170);
+        _btnClose.Top = _btnPost.Top = _footer.Padding.Top;
+        _btnPost.Left = _footer.ClientSize.Width - _footer.Padding.Right - _btnPost.Width;
+        _btnClose.Left = _btnPost.Left - FooterButtonGap - _btnClose.Width;
     }
 
-    private static void Fit(Control parent, KryptonButton button, int height, int minWidth)
+    private static void SizeButton(KryptonButton button, int minWidth)
     {
-        _ = parent;
         var font = button.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10.5f);
-        var textW = TextRenderer.MeasureText(button.Text, font).Width;
-        button.Size = new Size(Math.Max(minWidth, textW + 36), height);
+        // Krypton renders Cairo wider than TextRenderer measures.
+        var size = new Size(Math.Max(minWidth, TextRenderer.MeasureText(button.Text, font).Width + 72), FooterButtonHeight);
+        button.MinimumSize = button.MaximumSize = Size.Empty;
+        button.Size = size;
+        button.MinimumSize = button.MaximumSize = size;
+    }
+
+    private static void StyleFooterButton(KryptonButton b, Color fill, Color text, Color line, Color hover)
+    {
+        var font = AppTheme.FontBold(10.5f);
+        void Paint(PaletteBack back, PaletteBorder border, Color backColor, Color borderColor)
+        {
+            back.Color1 = back.Color2 = backColor;
+            back.ColorStyle = PaletteColorStyle.Solid;
+            border.Color1 = border.Color2 = borderColor;
+            border.Width = 1;
+            border.Rounding = 8;
+            border.Draw = InheritBool.True;
+            border.DrawBorders = PaletteDrawBorders.All;
+        }
+        var hoverLine = fill == Color.White ? line : hover;
+        Paint(b.StateCommon.Back, b.StateCommon.Border, fill, line);
+        Paint(b.StateNormal.Back, b.StateNormal.Border, fill, line);
+        Paint(b.OverrideDefault.Back, b.OverrideDefault.Border, fill, line);
+        Paint(b.OverrideFocus.Back, b.OverrideFocus.Border, fill, line);
+        Paint(b.StateTracking.Back, b.StateTracking.Border, hover, hoverLine);
+        Paint(b.StatePressed.Back, b.StatePressed.Border, hover, hoverLine);
+        Paint(b.StateDisabled.Back, b.StateDisabled.Border, Color.FromArgb(243, 244, 246), Color.FromArgb(209, 213, 219));
+        foreach (var content in new[] { b.StateCommon.Content, b.StateNormal.Content, b.StateTracking.Content, b.StatePressed.Content, b.OverrideDefault.Content, b.OverrideFocus.Content })
+        {
+            content.ShortText.Font = font;
+            content.ShortText.Color1 = content.ShortText.Color2 = text;
+        }
+        b.StateDisabled.Content.ShortText.Font = font;
+        b.StateDisabled.Content.ShortText.Color1 = b.StateDisabled.Content.ShortText.Color2 = Color.FromArgb(107, 114, 128);
+    }
+
+    /// <summary>One header total: muted caption over a bold amount, both with an RTL base direction.</summary>
+    private sealed class SummaryChip : Panel
+    {
+        private readonly Label _caption;
+        private readonly Label _value;
+
+        public SummaryChip(string caption)
+        {
+            BackColor = Color.FromArgb(248, 250, 252);
+            Padding = new Padding(12, 5, 12, 5);
+            _caption = RtlLabel(AppTheme.FontRegular(9.5f), AppTheme.TextMuted);
+            _caption.BackColor = BackColor;
+            _caption.Dock = DockStyle.Top;
+            _caption.Text = caption;
+            _caption.Height = TextRenderer.MeasureText(caption, _caption.Font).Height + 4;
+            _value = RtlLabel(AppTheme.FontBold(11.5f), AppTheme.TextPrimary);
+            _value.BackColor = BackColor;
+            _value.Dock = DockStyle.Fill;
+            _value.AutoEllipsis = false;
+            Controls.Add(_value);
+            Controls.Add(_caption);
+        }
+
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public string Value
+        {
+            get => _value.Text;
+            set => _value.Text = value;
+        }
+
+        public int PreferredHeight =>
+            Padding.Vertical + _caption.Height + TextRenderer.MeasureText("0.00 ر.ي", _value.Font).Height + 6;
+
+        public bool FullyVisible
+        {
+            get
+            {
+                var captionSize = TextRenderer.MeasureText(_caption.Text, _caption.Font);
+                var valueSize = TextRenderer.MeasureText(_value.Text, _value.Font);
+                return captionSize.Width <= _caption.Width && captionSize.Height <= _caption.Height
+                    && valueSize.Width <= _value.Width && valueSize.Height <= _value.Height;
+            }
+        }
+
+        public void RestoreRtl()
+        {
+            foreach (var label in new[] { _caption, _value })
+            {
+                label.RightToLeft = RightToLeft.Yes;
+                label.TextAlign = ContentAlignment.MiddleLeft;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using var pen = new Pen(AppTheme.BorderColor);
+            e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            using var accent = new SolidBrush(AppTheme.Primary);
+            e.Graphics.FillRectangle(accent, Width - 4, 0, 4, Height);
+        }
+    }
+
+    // Each column gets at least its header (or widest sample) width; the grid scrolls horizontally when they no longer fit.
+    // The editable quantity columns follow «المتبقي» so they stay in view; prices move to the far end.
+    private void FitColumns()
+    {
+        string[] order = ["Name", "Batch", "Expiry", "Sold", "Previous", "Remaining", "Resellable", "WriteOff", "Reason", "Unit", "Value"];
+        for (var i = 0; i < order.Length; i++)
+            _grid.Columns[order[i]]!.DisplayIndex = i;
+
+        _grid.ScrollBars = ScrollBars.Both;
+        _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        var headerFont = _grid.ColumnHeadersDefaultCellStyle.Font ?? _grid.StateCommon.HeaderColumn.Content.Font ?? AppTheme.FontBold(10.5f);
+        var cellFont = _grid.DefaultCellStyle.Font ?? _grid.StateCommon.DataCell.Content.Font ?? AppTheme.FontRegular(10.5f);
+        const TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+        foreach (DataGridViewColumn column in _grid.Columns)
+        {
+            var width = TextRenderer.MeasureText(column.HeaderText, headerFont, Size.Empty, flags).Width;
+            foreach (DataGridViewRow row in _grid.Rows.Cast<DataGridViewRow>().Take(40))
+                width = Math.Max(width, TextRenderer.MeasureText(Convert.ToString(row.Cells[column.Index].FormattedValue) ?? "", cellFont, Size.Empty, flags).Width);
+            width += column is DataGridViewComboBoxColumn ? 56 : 32;
+            column.MinimumWidth = Math.Min(width, 320);
+            column.FillWeight = column.MinimumWidth;
+        }
     }
 
     private void AddColumn(string name, string header, float weight, bool readOnly)

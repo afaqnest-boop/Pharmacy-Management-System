@@ -47,6 +47,8 @@ public sealed class InventoryCountLine
     /// <summary>True after فعلي is accepted. An arm alone is not an observation.</summary>
     public bool ObservationAccepted { get; set; }
     public string? CountedAtUtc { get; set; }
+    /// <summary>Audit note of a mixed count (e.g. 2 كرتون + 3 باكت) summing to <see cref="CountedQty"/>; null for a plain count.</summary>
+    public string? PackagingBreakdown { get; set; }
     public int DisplayBookQty => ExpectedQtyAtObservation ?? BookQty;
     public int Variance => CountedQty.HasValue ? CountedQty.Value - DisplayBookQty : 0;
     public string? LineNotes { get; set; }
