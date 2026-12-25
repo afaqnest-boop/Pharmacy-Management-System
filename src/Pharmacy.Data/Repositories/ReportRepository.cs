@@ -176,9 +176,23 @@ public sealed class ReportRepository
                 s.NetTotalMinor,
                 s.PaidAmountMinor,
                 COALESCE((SELECT SUM(si.Quantity * si.UnitCostMinor) FROM SaleItems si WHERE si.SaleId = s.Id), 0) AS EstCost,
-                s.Status
+                s.Status,
+                pay.FinancialAccountId,
+                pay.NameAr,
+                pay.IsActive,
+                c.Code,
+                u.Code,
+                pay.Code
             FROM Sales s
             INNER JOIN Users u ON u.Id = s.CashierUserId
+            LEFT JOIN Customers c ON c.Id = s.CustomerId
+            LEFT JOIN (
+                SELECT a.SaleId, p.FinancialAccountId, fa.NameAr, fa.IsActive, fa.Code,
+                       ROW_NUMBER() OVER (PARTITION BY a.SaleId ORDER BY p.PaidAtUtc, p.Id) AS rn
+                FROM SalePaymentAllocations a
+                INNER JOIN SalePayments p ON p.Id = a.PaymentId
+                LEFT JOIN FinancialAccounts fa ON fa.Id = p.FinancialAccountId
+            ) pay ON pay.SaleId = s.Id AND pay.rn = 1
             WHERE s.SaleDateUtc >= @From AND s.SaleDateUtc < @To {statusFilter} {cashierFilter}
             ORDER BY s.SaleDateUtc DESC;
             """;
@@ -206,7 +220,13 @@ public sealed class ReportRepository
                 NetTotalMinor = r.GetInt64(10),
                 PaidAmountMinor = r.GetInt64(11),
                 EstimatedCostMinor = r.GetInt64(12),
-                Status = r.GetString(13)
+                Status = r.GetString(13),
+                FinancialAccountId = r.IsDBNull(14) ? null : r.GetString(14),
+                FinancialAccountNameAr = r.IsDBNull(15) ? null : r.GetString(15),
+                FinancialAccountIsActive = r.IsDBNull(16) || r.GetInt64(16) != 0,
+                CustomerCode = r.FieldCount > 17 && !r.IsDBNull(17) ? r.GetString(17) : null,
+                CashierCode = r.FieldCount > 18 && !r.IsDBNull(18) ? r.GetString(18) : null,
+                FinancialAccountCode = r.FieldCount > 19 && !r.IsDBNull(19) ? r.GetString(19) : null
             };
             report.Rows.Add(row);
 
@@ -250,13 +270,14 @@ public sealed class ReportRepository
                     SELECT COALESCE(SUM(si.Quantity * si.UnitCostMinor), 0)
                     FROM SaleItems si
                     WHERE si.SaleId = s.Id
-                )), 0) AS EstCostMinor
+                )), 0) AS EstCostMinor,
+                u.Code
             FROM Sales s
             LEFT JOIN Users u ON u.Id = s.CashierUserId
             WHERE s.Status = 'Completed'
               AND s.SaleDateUtc >= @From AND s.SaleDateUtc < @To
               {cashierFilter}
-            GROUP BY s.CashierUserId, u.FullName
+            GROUP BY s.CashierUserId, u.FullName, u.Code
             ORDER BY NetSalesMinor DESC, CashierName ASC;
             """;
         cmd.Parameters.AddWithValue("@From", fromIso);
@@ -279,7 +300,8 @@ public sealed class ReportRepository
                 NetSalesMinor = r.GetInt64(6),
                 CollectedMinor = r.GetInt64(7),
                 RemainingMinor = r.GetInt64(8),
-                EstimatedCostMinor = r.GetInt64(9)
+                EstimatedCostMinor = r.GetInt64(9),
+                CashierCode = r.FieldCount > 10 && !r.IsDBNull(10) ? r.GetString(10) : string.Empty
             };
             report.Rows.Add(row);
             report.InvoiceCount += row.InvoiceCount;
@@ -298,9 +320,14 @@ public sealed class ReportRepository
                 row = new EmployeeSalesReportRow
                 {
                     CashierUserId = user.UserId,
+                    CashierCode = user.Code ?? string.Empty,
                     CashierName = user.Name
                 };
                 report.Rows.Add(row);
+            }
+            else if (string.IsNullOrWhiteSpace(row.CashierCode) && !string.IsNullOrWhiteSpace(user.Code))
+            {
+                row.CashierCode = user.Code;
             }
 
             row.ReturnCount += user.Count;
@@ -342,7 +369,9 @@ public sealed class ReportRepository
                 COALESCE((SELECT SUM(pi.Quantity) FROM PurchaseItems pi WHERE pi.PurchaseId = p.Id), 0) AS TotalUnits,
                 COALESCE(p.DiscountMinor, 0) AS DiscountMinor,
                 p.TotalCostMinor + COALESCE(p.DiscountMinor, 0) AS SubtotalMinor,
-                p.TotalCostMinor
+                p.TotalCostMinor,
+                s.Code,
+                u.Code
             FROM Purchases p
             LEFT JOIN Suppliers s ON s.Id = p.SupplierId
             INNER JOIN Users u ON u.Id = p.RecordedByUserId
@@ -367,7 +396,9 @@ public sealed class ReportRepository
                 TotalUnits = r.GetInt32(6),
                 DiscountMinor = r.GetInt64(7),
                 SubtotalMinor = r.GetInt64(8),
-                TotalCostMinor = r.GetInt64(9)
+                TotalCostMinor = r.GetInt64(9),
+                SupplierCode = r.FieldCount > 10 && !r.IsDBNull(10) ? r.GetString(10) : null,
+                RecordedByCode = r.FieldCount > 11 && !r.IsDBNull(11) ? r.GetString(11) : null
             };
             report.Rows.Add(row);
             report.InvoiceCount++;
@@ -496,12 +527,13 @@ public sealed class ReportRepository
                     m.ArabicName,
                     SUM(si.Quantity) AS QtySold,
                     SUM(si.LineTotalMinor) AS Revenue,
-                    SUM(si.Quantity * si.UnitCostMinor) AS Cost
+                    SUM(si.Quantity * si.UnitCostMinor) AS Cost,
+                    m.Code
                 FROM SaleItems si
                 INNER JOIN Sales s ON s.Id = si.SaleId
                 INNER JOIN Medicines m ON m.Id = si.MedicineId
                 WHERE s.Status = 'Completed' AND s.SaleDateUtc >= @From AND s.SaleDateUtc < @To
-                GROUP BY si.MedicineId, m.ArabicName;
+                GROUP BY si.MedicineId, m.ArabicName, m.Code;
                 """;
             topCmd.Parameters.AddWithValue("@From", fromIso);
             topCmd.Parameters.AddWithValue("@To", toIso);
@@ -514,7 +546,8 @@ public sealed class ReportRepository
                     Name = tr.GetString(1),
                     Quantity = tr.GetInt32(2),
                     Revenue = tr.GetInt64(3),
-                    Cost = tr.GetInt64(4)
+                    Cost = tr.GetInt64(4),
+                    Code = tr.FieldCount > 5 && !tr.IsDBNull(5) ? tr.GetString(5) : string.Empty
                 };
             }
         }
@@ -523,8 +556,12 @@ public sealed class ReportRepository
         {
             if (!byId.TryGetValue(med.MedicineId, out var row))
             {
-                row = new MedicineAccumulator { MedicineId = med.MedicineId, Name = med.Name };
+                row = new MedicineAccumulator { MedicineId = med.MedicineId, Code = med.Code, Name = med.Name };
                 byId[med.MedicineId] = row;
+            }
+            else if (string.IsNullOrWhiteSpace(row.Code) && !string.IsNullOrWhiteSpace(med.Code))
+            {
+                row.Code = med.Code;
             }
 
             row.Quantity -= med.Quantity;
@@ -536,6 +573,7 @@ public sealed class ReportRepository
             .Select(row => new TopSellingMedicineRow
             {
                 MedicineId = row.MedicineId,
+                Code = row.Code,
                 ArabicName = row.Name,
                 TotalQuantitySold = row.Quantity,
                 TotalRevenueMinor = row.Revenue,
@@ -556,7 +594,8 @@ public sealed class ReportRepository
             SELECT
                 m.Id, m.Barcode, m.ArabicName, m.Category,
                 COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0), 0) AS CurrentQty,
-                m.ReorderLevel
+                m.ReorderLevel,
+                m.Code
             FROM Medicines m
             WHERE m.DeletedAtUtc IS NULL AND m.IsActive = 1
               AND COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0), 0) <= m.ReorderLevel
@@ -574,7 +613,8 @@ public sealed class ReportRepository
                 ArabicName = r.GetString(2),
                 Category = r.IsDBNull(3) ? null : r.GetString(3),
                 CurrentQuantity = r.GetInt32(4),
-                ReorderLevel = r.GetInt32(5)
+                ReorderLevel = r.GetInt32(5),
+                Code = r.FieldCount > 6 && !r.IsDBNull(6) ? r.GetString(6) : string.Empty
             });
         }
         return list;
@@ -588,7 +628,7 @@ public sealed class ReportRepository
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT b.Id, b.MedicineId, m.ArabicName, b.BatchNumber, b.ExpiryDate, b.QuantityRemaining
+            SELECT b.Id, b.MedicineId, m.ArabicName, b.BatchNumber, b.ExpiryDate, b.QuantityRemaining, m.Code
             FROM MedicineBatches b
             INNER JOIN Medicines m ON m.Id = b.MedicineId
             WHERE m.DeletedAtUtc IS NULL AND m.IsActive = 1
@@ -615,7 +655,8 @@ public sealed class ReportRepository
                 BatchNumber = r.GetString(3),
                 ExpiryDate = expiryStr,
                 QuantityRemaining = r.GetInt32(5),
-                DaysUntilExpiry = daysLeft
+                DaysUntilExpiry = daysLeft,
+                MedicineCode = r.FieldCount > 6 && !r.IsDBNull(6) ? r.GetString(6) : string.Empty
             });
         }
         return list;
@@ -632,17 +673,17 @@ public sealed class ReportRepository
         using (var headers = conn.CreateCommand())
         {
             headers.CommandText = $"""
-                SELECT ReturnDateUtc, RecordedByUserId, RecordedByName, MerchandiseValueMinor, DebtCancelledMinor, RefundMinor, RefundMethod
+                SELECT ReturnDateUtc, RecordedByUserId, RecordedByName, MerchandiseValueMinor, DebtCancelledMinor, RefundMinor, RefundMethod, RecordedByCode
                 FROM (
                     SELECT r.ReturnDateUtc, r.RecordedByUserId, COALESCE(u.FullName, 'موظف غير معروف') AS RecordedByName,
-                           r.MerchandiseValueMinor, r.DebtCancelledMinor, r.RefundMinor, r.RefundMethod
+                           r.MerchandiseValueMinor, r.DebtCancelledMinor, r.RefundMinor, r.RefundMethod, u.Code AS RecordedByCode
                     FROM SaleReturns r
                     LEFT JOIN Users u ON u.Id = r.RecordedByUserId
                     WHERE r.ReturnDateUtc >= @From AND r.ReturnDateUtc < @To
                     {userFilter}
                     UNION ALL
                     SELECT r.ReturnDateUtc, r.RecordedByUserId, COALESCE(u.FullName, 'موظف غير معروف'),
-                           r.MerchandiseValueMinor, r.DebtCancelledMinor, r.RefundMinor, r.RefundMethod
+                           r.MerchandiseValueMinor, r.DebtCancelledMinor, r.RefundMinor, r.RefundMethod, u.Code
                     FROM QuickSaleReturns r
                     LEFT JOIN Users u ON u.Id = r.RecordedByUserId
                     WHERE r.ReturnDateUtc >= @From AND r.ReturnDateUtc < @To
@@ -663,6 +704,7 @@ public sealed class ReportRepository
                 var debt = reader.GetInt64(4);
                 var refund = reader.GetInt64(5);
                 var method = reader.IsDBNull(6) ? null : reader.GetString(6);
+                var userCode = reader.FieldCount > 7 && !reader.IsDBNull(7) ? reader.GetString(7) : null;
 
                 result.Count++;
                 result.Merchandise += merchandise;
@@ -675,7 +717,7 @@ public sealed class ReportRepository
                 day.Debt += debt;
                 day.Refund += refund;
 
-                var user = result.User(userId, reader.GetString(2));
+                var user = result.User(userId, reader.GetString(2), userCode);
                 user.Count++;
                 user.Merchandise += merchandise;
                 user.Debt += debt;
@@ -691,21 +733,25 @@ public sealed class ReportRepository
 
         using var items = conn.CreateCommand();
         items.CommandText = $"""
-            SELECT ReturnDateUtc, RecordedByUserId, RecordedByName, MedicineId, MedicineArabicName, Disposition, Quantity, ValueMinor, UnitCostMinor
+            SELECT ReturnDateUtc, RecordedByUserId, RecordedByName, MedicineId, MedicineArabicName, Disposition, Quantity, ValueMinor, UnitCostMinor, RecordedByCode, MedicineCode
             FROM (
                 SELECT r.ReturnDateUtc, r.RecordedByUserId, COALESCE(u.FullName, 'موظف غير معروف') AS RecordedByName,
-                       i.MedicineId, i.MedicineArabicName, i.Disposition, i.Quantity, i.ValueMinor, i.UnitCostMinor
+                       i.MedicineId, i.MedicineArabicName, i.Disposition, i.Quantity, i.ValueMinor, i.UnitCostMinor,
+                       u.Code AS RecordedByCode, COALESCE(m.Code, '') AS MedicineCode
                 FROM SaleReturnItems i
                 INNER JOIN SaleReturns r ON r.Id = i.SaleReturnId
                 LEFT JOIN Users u ON u.Id = r.RecordedByUserId
+                LEFT JOIN Medicines m ON m.Id = i.MedicineId
                 WHERE r.ReturnDateUtc >= @From AND r.ReturnDateUtc < @To
                 {userFilter}
                 UNION ALL
                 SELECT r.ReturnDateUtc, r.RecordedByUserId, COALESCE(u.FullName, 'موظف غير معروف'),
-                       i.MedicineId, i.MedicineArabicName, i.Disposition, i.Quantity, i.ValueMinor, i.UnitCostMinor
+                       i.MedicineId, i.MedicineArabicName, i.Disposition, i.Quantity, i.ValueMinor, i.UnitCostMinor,
+                       u.Code, COALESCE(m.Code, '')
                 FROM QuickSaleReturnItems i
                 INNER JOIN QuickSaleReturns r ON r.Id = i.QuickSaleReturnId
                 LEFT JOIN Users u ON u.Id = r.RecordedByUserId
+                LEFT JOIN Medicines m ON m.Id = i.MedicineId
                 WHERE r.ReturnDateUtc >= @From AND r.ReturnDateUtc < @To
                 {userFilter}
             );
@@ -724,17 +770,19 @@ public sealed class ReportRepository
             var resellable = itemReader.GetString(5) == SaleReturnDispositions.Resellable;
             var reversed = resellable ? cost : 0;
             var loss = resellable ? 0 : cost;
+            var userCode = itemReader.FieldCount > 9 && !itemReader.IsDBNull(9) ? itemReader.GetString(9) : null;
+            var medCode = itemReader.FieldCount > 10 && !itemReader.IsDBNull(10) ? itemReader.GetString(10) : string.Empty;
 
             result.CogsReversed += reversed;
             result.UnsellableLoss += loss;
             result.Day(LocalDateKey(itemReader.GetString(0))).CogsReversed += reversed;
             result.Day(LocalDateKey(itemReader.GetString(0))).UnsellableLoss += loss;
 
-            var user = result.User(itemReader.GetString(1), itemReader.GetString(2));
+            var user = result.User(itemReader.GetString(1), itemReader.GetString(2), userCode);
             user.CogsReversed += reversed;
             user.UnsellableLoss += loss;
 
-            var medicine = result.Medicine(itemReader.GetString(3), itemReader.GetString(4));
+            var medicine = result.Medicine(itemReader.GetString(3), itemReader.GetString(4), medCode);
             medicine.Quantity += quantity;
             medicine.Value += value;
             medicine.CogsReversed += reversed;
@@ -819,22 +867,30 @@ public sealed class ReportRepository
             return day;
         }
 
-        public UserReturn User(string userId, string name)
+        public UserReturn User(string userId, string name, string? code = null)
         {
             if (!Users.TryGetValue(userId, out var user))
             {
-                user = new UserReturn { UserId = userId, Name = name };
+                user = new UserReturn { UserId = userId, Code = code, Name = name };
                 Users[userId] = user;
+            }
+            else if (string.IsNullOrWhiteSpace(user.Code) && !string.IsNullOrWhiteSpace(code))
+            {
+                user.Code = code;
             }
             return user;
         }
 
-        public MedicineReturn Medicine(string medicineId, string name)
+        public MedicineReturn Medicine(string medicineId, string name, string code = "")
         {
             if (!Medicines.TryGetValue(medicineId, out var medicine))
             {
-                medicine = new MedicineReturn { MedicineId = medicineId, Name = name };
+                medicine = new MedicineReturn { MedicineId = medicineId, Code = code, Name = name };
                 Medicines[medicineId] = medicine;
+            }
+            else if (string.IsNullOrWhiteSpace(medicine.Code) && !string.IsNullOrWhiteSpace(code))
+            {
+                medicine.Code = code;
             }
             return medicine;
         }
@@ -854,6 +910,7 @@ public sealed class ReportRepository
     private sealed class UserReturn
     {
         public string UserId = "";
+        public string? Code;
         public string Name = "";
         public int Count;
         public long Merchandise;
@@ -866,6 +923,7 @@ public sealed class ReportRepository
     private sealed class MedicineReturn
     {
         public string MedicineId = "";
+        public string Code = "";
         public string Name = "";
         public int Quantity;
         public long Value;
@@ -875,6 +933,7 @@ public sealed class ReportRepository
     private sealed class MedicineAccumulator
     {
         public string MedicineId = "";
+        public string Code = "";
         public string Name = "";
         public int Quantity;
         public long Revenue;

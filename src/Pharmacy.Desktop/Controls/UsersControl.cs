@@ -1,4 +1,5 @@
 using Krypton.Toolkit;
+using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Services;
@@ -9,8 +10,11 @@ namespace Pharmacy.Desktop.Controls;
 public sealed class UsersControl : UserControl, IRefreshableScreen
 {
     private readonly AppServices _services;
+    private readonly KryptonTextBox _txtSearch = new();
     private readonly KryptonDataGridView _gridUsers = new();
     private List<User> _users = [];
+    private CapturedGridPager _pager = null!;
+    private string _lastQuery = "";
     private KryptonButton _btnEditUser = null!;
     private KryptonButton _btnToggleUser = null!;
     private KryptonButton _btnResetUserPass = null!;
@@ -119,9 +123,37 @@ public sealed class UsersControl : UserControl, IRefreshableScreen
         };
         buttonsRow.Controls.Add(top);
 
+        var searchCaption = new Label
+        {
+            Text = "\u200Fبحث بالاسم أو اسم المستخدم أو الرمز الوظيفي",
+            Font = AppTheme.FontBold(10f),
+            ForeColor = AppTheme.TextMuted,
+            Dock = DockStyle.Top,
+            Height = AppTheme.CaptionHeight(10f),
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.No,
+            BackColor = Color.White
+        };
+        AppTheme.StyleTextBox(_txtSearch);
+        _txtSearch.Dock = DockStyle.Top;
+        _txtSearch.RightToLeft = RightToLeft.Yes;
+        _txtSearch.Height = AppTheme.InputHeight();
+        _txtSearch.TextChanged += (_, _) => RefreshUsers();
+        var searchHost = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = searchCaption.Height + _txtSearch.Height + 6,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No,
+            Padding = new Padding(0, 4, 0, 0)
+        };
+        searchHost.Controls.Add(_txtSearch);
+        searchHost.Controls.Add(searchCaption);
+
+        actionsHost.Controls.Add(searchHost);
         actionsHost.Controls.Add(buttonsRow);
         actionsHost.Controls.Add(actionsTitle);
-        buttonsRow.BringToFront();
+        actionsHost.Height = actionsTitleH + buttonsRow.Height + searchHost.Height + 16;
 
         _gridUsers.Dock = DockStyle.Fill;
         AppTheme.StyleDataGrid(_gridUsers);
@@ -133,7 +165,8 @@ public sealed class UsersControl : UserControl, IRefreshableScreen
         _gridUsers.Columns.Clear();
         _gridUsers.Columns.Add("Id", "Id");
         _gridUsers.Columns["Id"]!.Visible = false;
-        _gridUsers.Columns.Add(new DataGridViewTextBoxColumn { Name = "Username", HeaderText = "اسم المستخدم", FillWeight = 18 });
+        _gridUsers.Columns.Add(new DataGridViewTextBoxColumn { Name = "Code", HeaderText = "الرمز", FillWeight = 14 });
+        _gridUsers.Columns.Add(new DataGridViewTextBoxColumn { Name = "Username", HeaderText = "اسم المستخدم", FillWeight = 16 });
         _gridUsers.Columns.Add(new DataGridViewTextBoxColumn { Name = "FullName", HeaderText = "الاسم الكامل", FillWeight = 28 });
         _gridUsers.Columns.Add(new DataGridViewTextBoxColumn { Name = "Role", HeaderText = "الصلاحية", FillWeight = 28 });
         _gridUsers.Columns.Add(new DataGridViewTextBoxColumn { Name = "Active", HeaderText = "الحالة", FillWeight = 14 });
@@ -148,28 +181,61 @@ public sealed class UsersControl : UserControl, IRefreshableScreen
         _gridUsers.CellDoubleClick += (_, _) => OpenEditUserDialog();
 
         card.Controls.Add(_gridUsers);
+        _pager = CapturedGridPager.Attach(card, _gridUsers);
         card.Controls.Add(actionsHost);
         card.Controls.Add(intro);
         Controls.Add(card);
+        GridPageScrollHost.Wrap(this, null, _gridUsers);
 
         RefreshData();
     }
 
     public void RefreshData() => RefreshUsers();
 
+    public void SearchForTests(string query) => _txtSearch.Text = query ?? "";
+
     private void RefreshUsers()
     {
-        _users = _services.Users.GetAll(includeInactive: true);
+        TryGetSelectedUser(out var selected);
+        var selectedId = selected?.Id;
+        var q = _txtSearch.Text.Trim();
+        var resetPage = !string.Equals(q, _lastQuery, StringComparison.Ordinal);
+        _lastQuery = q;
+        var all = _services.Users.GetAll(includeInactive: true);
+        _users = string.IsNullOrWhiteSpace(q)
+            ? all
+            : all.Where(u =>
+                HumanIdRules.MatchesCode(u.Code, q, HumanIdRules.EmployeePrefix) ||
+                u.Username.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                u.FullName.Contains(q, StringComparison.OrdinalIgnoreCase))
+                .ToList();
         _gridUsers.Rows.Clear();
         foreach (var u in _users)
         {
             var rowIndex = _gridUsers.Rows.Add(
                 u.Id,
+                string.IsNullOrWhiteSpace(u.Code) ? "-" : u.Code,
                 u.Username,
                 u.FullName,
                 u.Role == UserRoles.Admin ? "مدير (صلاحية كاملة)" : "كاشير / صيدلي",
                 u.IsActive ? "نشط" : "معطّل");
             _gridUsers.Rows[rowIndex].Tag = u;
+        }
+
+        _pager.Capture(resetPage);
+        if (selectedId is not null)
+        {
+            var index = _users.FindIndex(u => u.Id == selectedId);
+            if (index >= 0)
+                _pager.GoToIndex(index);
+            foreach (DataGridViewRow row in _gridUsers.Rows)
+            {
+                if (row.Tag is User tagged && tagged.Id == selectedId)
+                {
+                    row.Selected = true;
+                    break;
+                }
+            }
         }
 
         UpdateUserActionButtons();

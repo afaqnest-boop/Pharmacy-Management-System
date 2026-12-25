@@ -576,8 +576,10 @@ public sealed class SaleReturnFormTests
                 Assert.Empty(form.ClippedColumnHeaders);
                 Assert.True(form.HorizontalScrollAvailable);
                 Assert.True(form.EditableColumnsBeforePrices);
-                Assert.True(form.GridRowCapacity >= 2, $"grid fits {form.GridRowCapacity} rows at {size}");
-                Assert.True(form.ReasonHostHeight <= form.ReasonFieldHeight + 16, $"{form.ReasonHostHeight} vs {form.ReasonFieldHeight}");
+                Assert.True(form.GridRowCapacity >= form.GridRowCount, $"grid fits {form.GridRowCapacity} of {form.GridRowCount} rows at {size}");
+                Assert.False(form.GridScrollsVertically, $"grid scrolls vertically at {size}");
+                Assert.True(form.PostButtonOutsideScrollBody, $"post button scrolls with the body at {size}");
+                Assert.True(form.ReasonHostHeight <= form.ReasonFieldHeight + form.AccountRowHeight + 20, $"{form.ReasonHostHeight} vs {form.ReasonFieldHeight}+{form.AccountRowHeight}");
                 Assert.True(form.MethodPickerSlack >= 60, form.MethodPickerSlack.ToString());
 
                 var buttons = form.FooterButtonBounds;

@@ -4,6 +4,7 @@ using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Inventory;
+using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -73,12 +74,15 @@ public sealed class MedicineEditorForm : KryptonForm
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string? LastErrorForTests { get; private set; }
 
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string SubtitleForTests => _lblSubtitle.Text.Trim('\u200F');
+
     public MedicineEditorForm(AppServices services, Medicine? existing = null)
     {
         _services = services;
         _existing = existing;
 
-        Text = existing is null ? "إضافة دواء جديد" : $"تعديل الدواء: {existing.ArabicName}";
+        Text = existing is null ? "إضافة دواء جديد" : $"تعديل الدواء: {HumanIdRules.FormatNameWithCode(existing.ArabicName, existing.Code)}";
         Size = new Size(780, 900);
         MinimumSize = new Size(760, 860);
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -96,7 +100,9 @@ public sealed class MedicineEditorForm : KryptonForm
         _body.AutoScroll = true;
 
         StyleFieldLabel(_lblSubtitle,
-            existing is null ? "\u200Fأدخل بيانات الدواء للكتالوج" : $"\u200Fتعديل: {existing.ArabicName}",
+            existing is null
+                ? "\u200Fأدخل بيانات الدواء للكتالوج · الرمز: يُولَّد تلقائياً عند الحفظ"
+                : $"\u200Fتعديل: {existing.ArabicName} · الرمز: {existing.Code}",
             muted: true);
         // LRM before * keeps the star at the end of the Arabic phrase (visual left).
         StyleFieldLabel(_lblArabicName, "\u200Fاسم الدواء التجاري عربي\u200E *");
@@ -297,6 +303,20 @@ public sealed class MedicineEditorForm : KryptonForm
         lbl.BackColor = Color.White;
     }
 
+    private bool _bodyLayoutQueued;
+
+    private void RequestBodyLayout()
+    {
+        if (_bodyLayoutQueued || !IsHandleCreated)
+            return;
+        _bodyLayoutQueued = true;
+        BeginInvoke(() =>
+        {
+            _bodyLayoutQueued = false;
+            LayoutBody();
+        });
+    }
+
     private void LayoutBody()
     {
         var pad = _body.Padding;
@@ -353,7 +373,8 @@ public sealed class MedicineEditorForm : KryptonForm
 
         Put(_lblUnits, pad.Left, y, contentW, labelH);
         y += labelH + gapLabelField;
-        var gridH = _gridUnits.ColumnHeadersHeight + 4 * _gridUnits.RowTemplate.Height + 4;
+        // At least the familiar four-row box; grows so every unit row shows without a grid scrollbar.
+        var gridH = Math.Max(AppTheme.GridHeightForRows(_gridUnits, 4), AppTheme.GridHeightForContent(_gridUnits));
         Put(_gridUnits, pad.Left, y, contentW, gridH);
         y += gridH + 4;
         var statusH = SentenceHeight(_lblUnitsStatus, contentW);
@@ -387,7 +408,7 @@ public sealed class MedicineEditorForm : KryptonForm
     /// Keeps the scroll position when a control that is already in view takes focus; the default scrolls a focused
     /// control's container to its top, which threw the form upward when the base-unit list or the grid was used.
     /// </summary>
-    private sealed class ScrollKeepingPanel : Panel
+    private sealed class ScrollKeepingPanel : PageScrollPanel
     {
         protected override Point ScrollToControl(Control activeControl)
         {
@@ -467,8 +488,9 @@ public sealed class MedicineEditorForm : KryptonForm
         _gridUnits.MultiSelect = false;
         _gridUnits.EditMode = DataGridViewEditMode.EditOnEnter;
         _gridUnits.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-        // Columns never shrink below their content (FitUnitColumns); a narrow window scrolls instead of clipping.
-        _gridUnits.ScrollBars = ScrollBars.Both;
+        // Columns never shrink below their content (FitUnitColumns); a narrow window scrolls sideways instead of clipping.
+        AppTheme.UseHorizontalGridScroll(_gridUnits);
+        ((PageScrollPanel)_body).ForwardGridWheel(_gridUnits);
         _gridUnits.ShowCellToolTips = true;
         // A short editor table: compact rows, but tall enough that Arabic descenders and the combo editors are not clipped.
         _gridUnits.ColumnHeadersHeight = 46;
@@ -592,6 +614,8 @@ public sealed class MedicineEditorForm : KryptonForm
             RefreshUnits();
         };
         _gridUnits.RowsRemoved += (_, _) => RefreshUnits();
+        _gridUnits.RowsAdded += (_, _) => RequestBodyLayout();
+        _gridUnits.RowsRemoved += (_, _) => RequestBodyLayout();
         _gridUnits.CellContentClick += (_, e) =>
         {
             if (e.RowIndex >= 0 && _gridUnits.Columns[e.ColumnIndex].Name == "Delete")

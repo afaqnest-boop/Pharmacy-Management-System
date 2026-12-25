@@ -21,10 +21,10 @@ public static class PostingRules
         return Compact(lines);
     }
 
-    public static List<JournalLineDraft> SalePayment(long amountMinor, string method, string? customerId)
+    public static List<JournalLineDraft> SalePayment(long amountMinor, string method, string? customerId, string? moneyAccountCode = null)
     {
         var lines = new List<JournalLineDraft>();
-        Add(lines, AccountCodes.ForPaymentMethod(method), amountMinor, 0, method, customerId is null ? null : "Customer", customerId, "تحصيل بيع");
+        Add(lines, MoneyAccount(method, moneyAccountCode), amountMinor, 0, method, customerId is null ? null : "Customer", customerId, "تحصيل بيع");
         Add(lines, AccountCodes.Receivables, 0, amountMinor, method, customerId is null ? null : "Customer", customerId, "تخفيض ذمم العملاء");
         return Compact(lines);
     }
@@ -59,7 +59,8 @@ public static class PostingRules
         long refundMinor,
         string? refundMethod,
         long cogsReversedMinor,
-        string? customerId)
+        string? customerId,
+        string? moneyAccountCode = null)
     {
         var lines = new List<JournalLineDraft>();
         Add(lines, AccountCodes.SalesReturns, merchandiseMinor, 0, memo: "مردودات مبيعات");
@@ -67,7 +68,7 @@ public static class PostingRules
         if (refundMinor > 0)
         {
             var method = refundMethod ?? PaymentMethods.Other;
-            Add(lines, AccountCodes.ForPaymentMethod(method), 0, refundMinor, method, memo: "رد مبلغ للعميل");
+            Add(lines, MoneyAccount(method, moneyAccountCode), 0, refundMinor, method, memo: "رد مبلغ للعميل");
         }
 
         Add(lines, AccountCodes.Inventory, cogsReversedMinor, 0, memo: "إعادة مخزون قابل للبيع");
@@ -81,7 +82,8 @@ public static class PostingRules
         long refundMinor,
         string? refundMethod,
         long cogsReversedMinor,
-        string? customerId)
+        string? customerId,
+        string? moneyAccountCode = null)
     {
         var lines = new List<JournalLineDraft>();
         Add(lines, AccountCodes.SalesReturns, merchandiseMinor, 0, memo: "مردودات مبيعات");
@@ -96,7 +98,7 @@ public static class PostingRules
         if (refundMinor > 0)
         {
             var method = refundMethod ?? PaymentMethods.Other;
-            Add(lines, AccountCodes.ForPaymentMethod(method), 0, refundMinor, method, memo: "رد مبلغ للعميل");
+            Add(lines, MoneyAccount(method, moneyAccountCode), 0, refundMinor, method, memo: "رد مبلغ للعميل");
         }
 
         Add(lines, AccountCodes.Inventory, cogsReversedMinor, 0, memo: "إعادة مخزون قابل للبيع");
@@ -117,11 +119,11 @@ public static class PostingRules
         return Compact(lines);
     }
 
-    public static List<JournalLineDraft> PurchasePayment(long amountMinor, string method, string? supplierId)
+    public static List<JournalLineDraft> PurchasePayment(long amountMinor, string method, string? supplierId, string? moneyAccountCode = null)
     {
         var lines = new List<JournalLineDraft>();
         Add(lines, AccountCodes.Payables, amountMinor, 0, method, supplierId is null ? null : "Supplier", supplierId, "سداد مورد");
-        Add(lines, AccountCodes.ForPaymentMethod(method), 0, amountMinor, method, memo: "خروج مبلغ للمورد");
+        Add(lines, MoneyAccount(method, moneyAccountCode), 0, amountMinor, method, memo: "خروج مبلغ للمورد");
         return Compact(lines);
     }
 
@@ -131,14 +133,15 @@ public static class PostingRules
         long refundMinor,
         string? refundMethod,
         long stockCostMinor,
-        string? supplierId)
+        string? supplierId,
+        string? moneyAccountCode = null)
     {
         var lines = new List<JournalLineDraft>();
         Add(lines, AccountCodes.Payables, debtCancelledMinor, 0, partyType: supplierId is null ? null : "Supplier", partyId: supplierId, memo: "إلغاء دين مورد");
         if (refundMinor > 0)
         {
             var method = refundMethod ?? PaymentMethods.Other;
-            Add(lines, AccountCodes.ForPaymentMethod(method), refundMinor, 0, method, memo: "استرداد من المورد");
+            Add(lines, MoneyAccount(method, moneyAccountCode), refundMinor, 0, method, memo: "استرداد من المورد");
         }
 
         Add(lines, AccountCodes.Inventory, 0, stockCostMinor, memo: "إخراج مخزون مرتجع");
@@ -177,19 +180,19 @@ public static class PostingRules
         return Compact(lines);
     }
 
-    public static List<JournalLineDraft> ReceiptVoucher(long amountMinor, string method, string incomeAccountCode)
+    public static List<JournalLineDraft> ReceiptVoucher(long amountMinor, string method, string incomeAccountCode, string? moneyAccountCode = null)
     {
         var lines = new List<JournalLineDraft>();
-        Add(lines, AccountCodes.ForPaymentMethod(method), amountMinor, 0, method, memo: "سند قبض");
+        Add(lines, MoneyAccount(method, moneyAccountCode), amountMinor, 0, method, memo: "سند قبض");
         Add(lines, incomeAccountCode, 0, amountMinor, method, memo: "إيراد سند قبض");
         return Compact(lines);
     }
 
-    public static List<JournalLineDraft> PaymentVoucher(long amountMinor, string method, string expenseAccountCode)
+    public static List<JournalLineDraft> PaymentVoucher(long amountMinor, string method, string expenseAccountCode, string? moneyAccountCode = null)
     {
         var lines = new List<JournalLineDraft>();
         Add(lines, expenseAccountCode, amountMinor, 0, method, memo: "سند صرف");
-        Add(lines, AccountCodes.ForPaymentMethod(method), 0, amountMinor, method, memo: "خروج من وسيلة الدفع");
+        Add(lines, MoneyAccount(method, moneyAccountCode), 0, amountMinor, method, memo: "خروج من وسيلة الدفع");
         return Compact(lines);
     }
 
@@ -301,6 +304,11 @@ public static class PostingRules
 
         return Compact(lines);
     }
+
+    private static string MoneyAccount(string method, string? moneyAccountCode) =>
+        string.IsNullOrWhiteSpace(moneyAccountCode)
+            ? AccountCodes.ForPaymentMethod(method)
+            : moneyAccountCode.Trim();
 
     private static void AddSignedAsset(List<JournalLineDraft> lines, string account, long amount, string? method)
     {

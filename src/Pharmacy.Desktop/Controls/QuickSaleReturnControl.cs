@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
 using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
@@ -22,6 +23,9 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
     private readonly KryptonDataGridView _gridLines;
     private readonly KryptonTextBox _txtReason;
     private readonly KryptonComboBox _cmbMethod;
+    private readonly KryptonComboBox _cmbAccount;
+    private readonly Label _lblAccountIssue;
+    private readonly List<PaymentAccountOption> _accounts = [];
     private readonly KryptonCheckBox _chkDebt;
     private readonly KryptonCheckBox _chkShowZero;
     private readonly KryptonTextBox _txtCustomerSearch;
@@ -33,8 +37,8 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
     private readonly Label _lblWarning;
     private readonly Panel _content;
     private readonly Panel _suggestHost;
-    private const int SuggestMaxRows = 6;
-    private const int RowGap = 10;
+    private const int SuggestMaxRows = GridPaging.PageSize;
+    private const int RowGap = 6;
     private const int WarningMaxLines = 3;
     private readonly List<Customer> _customerMatches = [];
     private Customer? _selectedCustomer;
@@ -50,6 +54,9 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
     private readonly ToolTip _actionTip = new();
     private readonly Label _customerCaption;
     private static readonly Color ErrorStripBack = Color.FromArgb(254, 242, 242);
+    private CapturedGridPager _resultsPager = null!;
+    private CapturedGridPager _customerPager = null!;
+    private GridPagerBar _linesPager = null!;
     private static readonly Color ErrorStripText = Color.FromArgb(185, 28, 28);
     private static readonly Color ActionStripBack = Color.FromArgb(240, 253, 250);
     private readonly Dictionary<string, string> _invoiceNumbers = new(StringComparer.Ordinal);
@@ -97,6 +104,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         ["customer"] = BarRect(_txtCustomerSearch),
         ["preview"] = BarRect(_lblPreview),
         ["reason"] = BarRect(_txtReason),
+        ["account"] = BarRect(_cmbAccount),
         ["post"] = BarRect(_btnPost)
     };
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -116,6 +124,21 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
     }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string? SelectedRefundMethodCode => MethodCode(_cmbMethod.SelectedIndex);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool AccountSelectorEnabled => _cmbAccount.Enabled;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string? FinancialAccountId => PreviewRefundMinor > 0
+        ? PaymentAccountUi.SelectedId(_cmbAccount, _accounts)
+        : null;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> AccountNamesForTests => _accounts.Select(a => a.NameAr).ToList();
+
+    public void SetAccountForTests(string financialAccountId)
+    {
+        var index = _accounts.FindIndex(a => a.Id == financialAccountId);
+        if (index >= 0)
+            _cmbAccount.SelectedIndex = index;
+    }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool ApplyDebtCancellation
     {
@@ -322,9 +345,10 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         _gridResults.RightToLeft = RightToLeft.Yes;
         _gridResults.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         _gridResults.MultiSelect = false;
-        AddResultColumn("Name", "الصنف", 50);
-        AddResultColumn("Barcode", "الباركود", 25);
-        AddResultColumn("Remaining", "المتبقي القابل للإرجاع", 25);
+        AddResultColumn("Code", "الرمز", 18);
+        AddResultColumn("Name", "الصنف", 37);
+        AddResultColumn("Barcode", "الباركود", 22);
+        AddResultColumn("Remaining", "المتبقي القابل للإرجاع", 23);
         _gridResults.CellClick += (_, e) =>
         {
             if (e.RowIndex >= 0)
@@ -353,6 +377,13 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             BackColor = Color.White
         };
         _suggestHost.Controls.Add(_gridResults);
+        _resultsPager = CapturedGridPager.Attach(_suggestHost, _gridResults);
+        _resultsPager.PageChanged += (_, _) =>
+        {
+            if (_gridResults.Rows.Count > 0)
+                _gridResults.CurrentCell = _gridResults.Rows[0].Cells[0];
+            PlaceSuggestions();
+        };
 
         _gridLines = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_gridLines);
@@ -431,7 +462,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         };
         _txtCustomerSearch = new KryptonTextBox { Width = 280, Enabled = false };
         AppTheme.StyleTextBox(_txtCustomerSearch, 10.5f);
-        _txtCustomerSearch.CueHint.CueHintText = "ابحث باسم العميل أو الهاتف";
+        _txtCustomerSearch.CueHint.CueHintText = "ابحث بالاسم أو الهاتف أو رمز العميل";
         _txtCustomerSearch.CueHint.Font = AppTheme.FontRegular(10.5f);
         _txtCustomerSearch.CueHint.Color1 = AppTheme.TextMuted;
         _txtCustomerSearch.RightToLeft = RightToLeft.Yes;
@@ -472,20 +503,21 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         _gridCustomerResults.RightToLeft = RightToLeft.Yes;
         _gridCustomerResults.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         _gridCustomerResults.MultiSelect = false;
-        AddCustomerResultColumn("Name", "العميل", 45);
-        AddCustomerResultColumn("Phone", "الهاتف", 30);
-        AddCustomerResultColumn("Balance", "الدين", 25);
+        AddCustomerResultColumn("Code", "الرمز", 22);
+        AddCustomerResultColumn("Name", "العميل", 35);
+        AddCustomerResultColumn("Phone", "الهاتف", 23);
+        AddCustomerResultColumn("Balance", "الدين", 20);
         _gridCustomerResults.CellDoubleClick += (_, e) =>
         {
             if (e.RowIndex >= 0)
-                SelectCustomerMatch(e.RowIndex);
+                SelectCustomerMatch(_customerPager.AbsoluteIndex(e.RowIndex));
         };
         _gridCustomerResults.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter && _gridCustomerResults.CurrentRow is not null)
             {
                 e.Handled = true;
-                SelectCustomerMatch(_gridCustomerResults.CurrentRow.Index);
+                SelectCustomerMatch(_customerPager.AbsoluteIndex(_gridCustomerResults.CurrentRow.Index));
             }
         };
         _customerResultsHost = new Panel
@@ -496,6 +528,8 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             BackColor = Color.White
         };
         _customerResultsHost.Controls.Add(_gridCustomerResults);
+        _customerPager = CapturedGridPager.Attach(_customerResultsHost, _gridCustomerResults);
+        _customerPager.PageChanged += (_, _) => PlaceCustomerResults();
 
         _cmbMethod = new KryptonComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
         AppTheme.StyleCombo(_cmbMethod, 10.5f);
@@ -505,7 +539,14 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         {
             if (!_loading)
                 RefreshPreview();
+            RefreshAccounts();
         };
+
+        _cmbAccount = new KryptonComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+        AppTheme.StyleCombo(_cmbAccount, 10.5f);
+        _cmbAccount.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        _cmbAccount.Margin = new Padding(0);
+        _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
 
         _lblPreview = new Label
         {
@@ -614,11 +655,13 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         _txtCustomerSearch.MinimumSize = new Size(_txtCustomerSearch.Width, 0);
         _lblPreview.Margin = new Padding(12, 0, 20, 0);
         _btnPost.Margin = new Padding(0, 0, 4, 0);
+        var accountCaption = Caption("الحساب المالي");
+        accountCaption.Margin = new Padding(0, 0, 8, 0);
         _optionsStack = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 6,
-            RowCount = 2,
+            RowCount = 3,
             BackColor = Color.White,
             RightToLeft = RightToLeft.Yes
         };
@@ -630,6 +673,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         _optionsStack.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _optionsStack.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
         _optionsStack.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        _optionsStack.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
         _optionsStack.Controls.Add(methodCaption, 0, 0);
         _optionsStack.Controls.Add(_cmbMethod, 1, 0);
         _optionsStack.Controls.Add(reasonCaption, 2, 0);
@@ -638,16 +682,20 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         _optionsStack.SetColumnSpan(debtRow, 2);
         _optionsStack.Controls.Add(_customerCaption, 2, 1);
         _optionsStack.Controls.Add(_txtCustomerSearch, 3, 1);
+        _optionsStack.Controls.Add(accountCaption, 0, 2);
+        _optionsStack.Controls.Add(_cmbAccount, 1, 2);
+        _optionsStack.SetColumnSpan(_cmbAccount, 2);
+        _optionsStack.Controls.Add(_lblAccountIssue, 3, 2);
         _optionsStack.Controls.Add(_lblPreview, 4, 0);
-        _optionsStack.SetRowSpan(_lblPreview, 2);
+        _optionsStack.SetRowSpan(_lblPreview, 3);
         _optionsStack.Controls.Add(_btnPost, 5, 0);
-        _optionsStack.SetRowSpan(_btnPost, 2);
+        _optionsStack.SetRowSpan(_btnPost, 3);
 
         _optionsHost = new Panel
         {
             Dock = DockStyle.Bottom,
             BackColor = Color.White,
-            Padding = new Padding(12, 10, 16, 10),
+            Padding = new Padding(12, 6, 16, 6),
             RightToLeft = RightToLeft.No
         };
         _optionsHost.Controls.Add(_optionsStack);
@@ -681,10 +729,17 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         var linesHost = new Panel
         {
             Dock = DockStyle.Fill,
-            Padding = new Padding(16, 0, 16, 12),
+            Padding = new Padding(16, 0, 16, 4),
             BackColor = Color.White
         };
         linesHost.Controls.Add(_gridLines);
+        _linesPager = new GridPagerBar();
+        _linesPager.PageChanged += (_, _) =>
+        {
+            ReadLines();
+            RenderReturnLines();
+        };
+        linesHost.Controls.Add(_linesPager);
         // Docked stack lives in a content panel with a minimum height; short windows scroll instead of squeezing grids.
         _content = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, RightToLeft = RightToLeft.No };
         _content.Controls.Add(linesHost);
@@ -695,6 +750,13 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         _content.Controls.Add(hint);
         _content.Controls.Add(_customerResultsHost);
         _content.Controls.Add(_suggestHost);
+        // The post bar and its warning strip stay pinned; the lines page scrolls above them.
+        var linesScroll = GridPageScrollHost.Wrap(_content, [_optionsHost, _warningHost, _customerResultsHost, _suggestHost], _gridLines);
+        linesScroll.Scroll += (_, _) =>
+        {
+            PlaceSuggestions();
+            PlaceCustomerResults();
+        };
         _customerResultsHost.BringToFront();
         _suggestHost.BringToFront();
         Controls.Add(_content);
@@ -755,10 +817,8 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         _lines[index].WriteOff = writeOff;
         if (reasonDisplay is not null)
             _lines[index].ReasonDisplay = reasonDisplay;
-        _gridLines.Rows[index].Cells["Resellable"].Value = resellable.ToString(CultureInfo.InvariantCulture);
-        _gridLines.Rows[index].Cells["WriteOff"].Value = writeOff.ToString(CultureInfo.InvariantCulture);
-        if (reasonDisplay is not null)
-            _gridLines.Rows[index].Cells["Reason"].Value = reasonDisplay;
+        _linesPager.JumpToIndex(index);
+        RenderReturnLines();
         _loading = false;
         RefreshPreview();
     }
@@ -834,6 +894,12 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             return;
         }
 
+        if (calculation.RefundMinor > 0 && string.IsNullOrWhiteSpace(PaymentAccountUi.SelectedId(_cmbAccount, _accounts)))
+        {
+            Notify(FinancialAccountPaymentRules.NoEligibleAccountMessage, "مرتجع سريع", MessageBoxIcon.Warning);
+            return;
+        }
+
         var confirmation =
             $"قيمة المرتجع: {Money.Format(calculation.MerchandiseValueMinor, _services.CurrentSettings.CurrencySymbol)}\n" +
             $"المبلغ المخصوم من الدين: {Money.Format(calculation.DebtReliefMinor, _services.CurrentSettings.CurrencySymbol)}\n" +
@@ -865,7 +931,15 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             var medicineByItem = saved.Items.ToDictionary(item => item.Id, item => item.MedicineId, StringComparer.Ordinal);
             var (savedBound, savedAuto) = AllocationInvoices(saved.Allocations
                 .Select(item => (medicineByItem.GetValueOrDefault(item.QuickSaleReturnItemId) ?? "", item.SaleId)));
-            PostedReceipt = ReturnReceiptDocument.FromQuick(saved, _services.CurrentUser?.FullName, customerName, remainingDebt, savedBound, savedAuto);
+            PostedReceipt = ReturnReceiptDocument.FromQuick(
+                saved,
+                _services.CurrentUser?.FullName,
+                customerName,
+                remainingDebt,
+                savedBound,
+                savedAuto,
+                _selectedCustomer?.Code,
+                _services.CurrentUser?.Code);
             StatusMessage = $"تم تسجيل المرتجع {saved.ReturnNumber}";
             _lblPreview.Text = "\u200F" + StatusMessage;
             if (ConfirmForTests is null)
@@ -897,6 +971,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         _lines.Clear();
         _results.Clear();
         _gridLines.Rows.Clear();
+        _linesPager.Bind(0);
         _gridResults.Rows.Clear();
         _txtSearch.Clear();
         _txtInvoice.Clear();
@@ -973,7 +1048,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             if (row.Height != rowH)
                 row.Height = rowH;
         }
-        var contentH = Math.Max(2 * rowH, previewH + _lblPreview.Margin.Vertical);
+        var contentH = Math.Max(3 * rowH, previewH + _lblPreview.Margin.Vertical);
 
         var barH = contentH + _optionsHost.Padding.Vertical + 1;
         if (_optionsHost.Height != barH)
@@ -1062,6 +1137,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         foreach (var option in _results)
         {
             var index = _gridResults.Rows.Add(
+                string.IsNullOrWhiteSpace(option.Code) ? "—" : option.Code,
                 option.ArabicName,
                 string.IsNullOrWhiteSpace(option.Barcode) ? "—" : option.Barcode,
                 option.RemainingQuantity > 0 ? $"{option.RemainingQuantity} حبة" : "0 حبة · لا يوجد متبقٍ للإرجاع");
@@ -1079,7 +1155,9 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             return;
         }
 
-        _gridResults.CurrentCell = _gridResults.Rows[0].Cells[0];
+        _resultsPager.Capture(resetPage: true);
+        if (_gridResults.Rows.Count > 0)
+            _gridResults.CurrentCell = _gridResults.Rows[0].Cells[0];
         _suggestHost.Visible = true;
         PlaceSuggestions();
     }
@@ -1104,7 +1182,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         var origin = _content.PointToClient(_txtSearch.PointToScreen(Point.Empty));
         var rows = Math.Clamp(_gridResults.Rows.Count, 1, SuggestMaxRows);
         var maxHeight = Math.Max(GridHeightForRows(_gridResults, 1), _optionsHost.Top - (origin.Y + _txtSearch.Height) - 8);
-        var height = Math.Min(GridHeightForRows(_gridResults, rows) + 2, maxHeight);
+        var height = Math.Min(GridHeightForRows(_gridResults, rows) + 2 + _resultsPager.Bar.Height, maxHeight);
         _suggestHost.SetBounds(origin.X, origin.Y + _txtSearch.Height + 2, _txtSearch.Width, height);
         _suggestHost.BringToFront();
     }
@@ -1115,8 +1193,8 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             return;
         var origin = _content.PointToClient(_txtCustomerSearch.PointToScreen(Point.Empty));
         var width = Math.Max(_txtCustomerSearch.Width, 380);
-        var rows = Math.Clamp(_customerMatches.Count, 1, 3);
-        var height = GridHeightForRows(_gridCustomerResults, rows) + 2;
+        var rows = Math.Clamp(_gridCustomerResults.Rows.Count, 1, GridPaging.PageSize);
+        var height = GridHeightForRows(_gridCustomerResults, rows) + 2 + _customerPager.Bar.Height;
         var x = Math.Max(0, origin.X + _txtCustomerSearch.Width - width);
         var y = Math.Max(0, Math.Min(origin.Y, _optionsHost.Top) - height - 4);
         _customerResultsHost.SetBounds(x, y, width, height);
@@ -1328,7 +1406,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
     {
         if (_gridResults.CurrentRow is null)
             return;
-        var index = _gridResults.CurrentRow.Index;
+        var index = _resultsPager.AbsoluteIndex(_gridResults.CurrentRow.Index);
         if (index < 0 || index >= _results.Count)
             return;
         AddOption(_results[index]);
@@ -1348,16 +1426,34 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             ArabicName = option.ArabicName,
             RemainingQuantity = option.RemainingQuantity,
             SourceSaleId = sourceSaleId,
+            SourceInvoiceNumber = sourceInvoiceNumber,
             ReasonDisplay = "—"
         });
-        var name = sourceInvoiceNumber is null ? option.ArabicName : $"{option.ArabicName} · فاتورة {sourceInvoiceNumber}";
-        var row = _gridLines.Rows.Add(name, $"{option.RemainingQuantity} حبة", "0", "0", "—", "—");
-        if (option.RemainingQuantity <= 0)
-            _gridLines.Rows[row].DefaultCellStyle.ForeColor = AppTheme.TextMuted;
+        _linesPager.JumpToIndex(_lines.Count - 1);
+        RenderReturnLines();
         if (_gridLines.Rows.Count > 0 && !_loading)
             _gridLines.CurrentCell = _gridLines.Rows[^1].Cells["Name"];
         UpdatePostEnabled();
         RefreshPreview();
+    }
+
+    private void RenderReturnLines()
+    {
+        _linesPager.Bind(_lines.Count);
+        _gridLines.Rows.Clear();
+        foreach (var line in _linesPager.CurrentSlice(_lines))
+        {
+            var name = line.SourceInvoiceNumber is null ? line.ArabicName : $"{line.ArabicName} · فاتورة {line.SourceInvoiceNumber}";
+            var row = _gridLines.Rows.Add(
+                name,
+                $"{line.RemainingQuantity} حبة",
+                line.Resellable.ToString(CultureInfo.InvariantCulture),
+                line.WriteOff.ToString(CultureInfo.InvariantCulture),
+                string.IsNullOrWhiteSpace(line.ReasonDisplay) ? "—" : line.ReasonDisplay,
+                "—");
+            if (line.RemainingQuantity <= 0)
+                _gridLines.Rows[row].DefaultCellStyle.ForeColor = AppTheme.TextMuted;
+        }
     }
 
     /// <summary>Removes the selected return row (button or Delete key) and refreshes totals. Save logic is untouched.</summary>
@@ -1367,17 +1463,21 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             return;
         if (_gridLines.IsCurrentCellInEditMode)
             _gridLines.CancelEdit();
-        var index = _gridLines.CurrentCell?.RowIndex ?? (_gridLines.SelectedCells.Count > 0 ? _gridLines.SelectedCells[0].RowIndex : -1);
-        if (index < 0 || index >= _lines.Count || index >= _gridLines.Rows.Count)
+        var visible = _gridLines.CurrentCell?.RowIndex ?? (_gridLines.SelectedCells.Count > 0 ? _gridLines.SelectedCells[0].RowIndex : -1);
+        var index = visible < 0 ? -1 : _linesPager.AbsoluteIndex(visible);
+        if (index < 0 || index >= _lines.Count)
             return;
 
         _loading = true;
         try
         {
             _lines.RemoveAt(index);
-            _gridLines.Rows.RemoveAt(index);
+            _linesPager.Bind(_lines.Count);
+            if (index > 0 && index >= _lines.Count)
+                _linesPager.JumpToIndex(_lines.Count - 1);
+            RenderReturnLines();
             if (_gridLines.Rows.Count > 0)
-                _gridLines.CurrentCell = _gridLines.Rows[Math.Min(index, _gridLines.Rows.Count - 1)].Cells["Name"];
+                _gridLines.CurrentCell = _gridLines.Rows[Math.Min(visible, _gridLines.Rows.Count - 1)].Cells["Name"];
         }
         finally
         {
@@ -1517,9 +1617,10 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             .GroupBy(item => item.MedicineId, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.Sum(item => item.ValueMinor), StringComparer.Ordinal);
         var cur = _services.CurrentSettings.CurrencySymbol;
-        for (var i = 0; i < _lines.Count; i++)
+        var page = _linesPager.CurrentSlice(_lines);
+        for (var i = 0; i < page.Count && i < _gridLines.Rows.Count; i++)
         {
-            _gridLines.Rows[i].Cells["Price"].Value = byMedicine.TryGetValue(_lines[i].MedicineId, out var value)
+            _gridLines.Rows[i].Cells["Price"].Value = byMedicine.TryGetValue(page[i].MedicineId, out var value)
                 ? Money.Format(value, cur)
                 : "—";
         }
@@ -1547,7 +1648,20 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             $"الدين المتبقي: {Money.Format(PreviewRemainingDebtMinor, cur)}";
         _hint.Text = "\u200F" + HintText + (_allocationNotice.Length > 0 ? "\n\u200F" + _allocationNotice : "");
         _cmbMethod.Enabled = CanPost && PreviewRefundMinor > 0;
+        RefreshAccounts();
         UpdateOptionsHeight();
+    }
+
+    private void RefreshAccounts()
+    {
+        var needsAccount = CanPost && PreviewRefundMinor > 0;
+        _accounts.Clear();
+        if (needsAccount)
+        {
+            var method = SelectedRefundMethodCode ?? PaymentMethods.Cash;
+            _accounts.AddRange(PaymentAccountUi.Load(_services, method));
+        }
+        PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, needsAccount);
     }
 
     private void ReadLines()
@@ -1560,11 +1674,12 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
                 _gridLines.EndEdit();
         }
 
-        for (var i = 0; i < _lines.Count && i < _gridLines.Rows.Count; i++)
+        var page = _linesPager.CurrentSlice(_lines);
+        for (var i = 0; i < page.Count && i < _gridLines.Rows.Count; i++)
         {
-            _lines[i].Resellable = ParseQty(_gridLines.Rows[i].Cells["Resellable"].Value);
-            _lines[i].WriteOff = ParseQty(_gridLines.Rows[i].Cells["WriteOff"].Value);
-            _lines[i].ReasonDisplay = Convert.ToString(_gridLines.Rows[i].Cells["Reason"].Value);
+            page[i].Resellable = ParseQty(_gridLines.Rows[i].Cells["Resellable"].Value);
+            page[i].WriteOff = ParseQty(_gridLines.Rows[i].Cells["WriteOff"].Value);
+            page[i].ReasonDisplay = Convert.ToString(_gridLines.Rows[i].Cells["Reason"].Value);
         }
     }
 
@@ -1644,6 +1759,9 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         ClientRequestId = _clientRequestId,
         Reason = string.IsNullOrWhiteSpace(ReturnReason) ? "معاينة" : ReturnReason.Trim(),
         RefundMethod = method,
+        FinancialAccountId = !string.IsNullOrWhiteSpace(method) && PreviewRefundMinor > 0
+            ? PaymentAccountUi.SelectedId(_cmbAccount, _accounts)
+            : null,
         ApplyDebtCancellation = ApplyDebtCancellation,
         CustomerId = ApplyDebtCancellation ? SelectedCustomerId : null,
         Lines = lines
@@ -1664,11 +1782,13 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         foreach (var customer in _customerMatches)
         {
             _gridCustomerResults.Rows.Add(
+                string.IsNullOrWhiteSpace(customer.Code) ? "—" : customer.Code,
                 customer.Name,
                 string.IsNullOrWhiteSpace(customer.Phone) ? "—" : customer.Phone,
                 Money.Format(customer.BalanceMinor, _services.CurrentSettings.CurrencySymbol));
         }
 
+        _customerPager.Capture(resetPage: true);
         _customerResultsHost.Visible = _customerMatches.Count > 0;
         PlaceCustomerResults();
     }
@@ -1787,6 +1907,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         public string ArabicName { get; init; } = string.Empty;
         public int RemainingQuantity { get; init; }
         public string? SourceSaleId { get; init; }
+        public string? SourceInvoiceNumber { get; init; }
         public int Resellable;
         public int WriteOff;
         public string? ReasonDisplay;

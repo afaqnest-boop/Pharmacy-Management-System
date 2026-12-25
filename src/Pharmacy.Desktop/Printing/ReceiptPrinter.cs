@@ -1,4 +1,5 @@
 using System.Drawing.Printing;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
@@ -251,7 +252,8 @@ public static class ReceiptPrinter
         {
             // 80mm thermal roll (~315 hundredths of inch width), dynamic height based on item count
             var voidBanner = sale.Status == SaleStatuses.Voided ? 80 : 0;
-            var heightHundredths = Math.Max(480, 340 + sale.Items.Count * 28 + voidBanner);
+            var paymentBanner = SaleReceiptPaymentLines.Lines(sale).Count * 20;
+            var heightHundredths = Math.Max(480, 340 + sale.Items.Count * 28 + voidBanner + paymentBanner);
             doc.DefaultPageSettings.PaperSize = new PaperSize("Thermal80mm", 315, heightHundredths);
             doc.DefaultPageSettings.Margins = new Margins(12, 12, 12, 12);
         }
@@ -329,9 +331,9 @@ public static class ReceiptPrinter
         DrawPair("رقم الفاتورة:", sale.InvoiceNumber, fBold);
         DrawPair("التاريخ:", UtcClock.FormatLocalDateTime(sale.SaleDateUtc), fReg);
         if (!string.IsNullOrWhiteSpace(sale.CustomerName))
-            DrawPair("المشتري:", sale.CustomerName, fReg);
+            DrawPair("المشتري:", HumanIdRules.FormatNameWithCode(sale.CustomerName, sale.CustomerCode), fReg);
         if (!string.IsNullOrWhiteSpace(sale.CashierFullName))
-            DrawPair("الصيدلي:", sale.CashierFullName, fSmall, 16);
+            DrawPair("الصيدلي:", HumanIdRules.FormatNameWithCode(sale.CashierFullName, sale.CashierCode), fSmall, 16);
 
         DrawLine();
 
@@ -381,6 +383,8 @@ public static class ReceiptPrinter
             DrawPair("الخصم:", Money.Format(sale.DiscountMinor, cur), fReg);
         DrawPair("الصافي المطلوب:", Money.Format(sale.NetTotalMinor, cur), fTitle, 24);
         DrawPair("المدفوع:", Money.Format(sale.PaidAmountMinor, cur), fReg);
+        foreach (var paymentLine in SaleReceiptPaymentLines.Lines(sale))
+            DrawPair(paymentLine.Label, paymentLine.Value, fReg);
         if (sale.ChangeAmountMinor > 0)
             DrawPair("الباقي للعميل:", Money.Format(sale.ChangeAmountMinor, cur), fBold);
         if (sale.RemainingMinor > 0)
@@ -440,8 +444,14 @@ public static class ReceiptPrinter
         g.DrawString($"التاريخ: {UtcClock.FormatLocalDateTime(sale.SaleDateUtc)}", fReg, Brushes.Black, new RectangleF(left, y, width, 22), sfLeft);
         y += 24;
 
-        g.DrawString($"العميل: {(string.IsNullOrWhiteSpace(sale.CustomerName) ? "عميل نقدي" : sale.CustomerName)}", fReg, Brushes.Black, new RectangleF(left, y, width, 22), sfRight);
-        g.DrawString($"الصيدلي: {sale.CashierFullName ?? "-"}", fReg, Brushes.Black, new RectangleF(left, y, width, 22), sfLeft);
+        var a5Customer = string.IsNullOrWhiteSpace(sale.CustomerName)
+            ? "عميل نقدي"
+            : HumanIdRules.FormatNameWithCode(sale.CustomerName, sale.CustomerCode);
+        var a5Cashier = string.IsNullOrWhiteSpace(sale.CashierFullName)
+            ? "-"
+            : HumanIdRules.FormatNameWithCode(sale.CashierFullName, sale.CashierCode);
+        g.DrawString($"العميل: {a5Customer}", fReg, Brushes.Black, new RectangleF(left, y, width, 22), sfRight);
+        g.DrawString($"الصيدلي: {a5Cashier}", fReg, Brushes.Black, new RectangleF(left, y, width, 22), sfLeft);
         y += 30;
 
         // Table Header
@@ -504,6 +514,8 @@ public static class ReceiptPrinter
             SummaryLine("الخصم:", Money.Format(sale.DiscountMinor, cur), fReg);
         SummaryLine("الإجمالي الصافي:", Money.Format(sale.NetTotalMinor, cur), fBold);
         SummaryLine("المدفوع:", Money.Format(sale.PaidAmountMinor, cur), fReg);
+        foreach (var paymentLine in SaleReceiptPaymentLines.Lines(sale))
+            SummaryLine(paymentLine.Label, paymentLine.Value, fReg);
         if (sale.ChangeAmountMinor > 0)
             SummaryLine("الباقي للعميل:", Money.Format(sale.ChangeAmountMinor, cur), fBold);
         if (sale.RemainingMinor > 0)

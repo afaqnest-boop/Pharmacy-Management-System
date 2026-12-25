@@ -14,6 +14,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
     private readonly Label _summary = new();
     private readonly FinancialAccountsPanel _financialAccounts;
     private readonly FinancialTransfersPanel _transfers;
+    private CapturedGridPager _pager = null!;
 
     public AccountingControl(AppServices services)
     {
@@ -51,9 +52,11 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         var card = AppTheme.CreateCardPanel(new Padding(8));
         card.Dock = DockStyle.Fill;
         card.Controls.Add(_grid);
+        _pager = CapturedGridPager.Attach(card, _grid);
 
         reportsPage.Controls.Add(card);
         reportsPage.Controls.Add(filter);
+        GridPageScrollHost.Wrap(reportsPage, null, _grid);
 
         _financialAccounts = new FinancialAccountsPanel(services);
         _transfers = new FinancialTransfersPanel(services);
@@ -101,6 +104,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                 _grid.DataSource = statement.Rows.Select(r => new
                 {
                     التاريخ = UtcClock.FormatLocalDateTime(r.EntryDateUtc),
+                    المرجع = string.IsNullOrWhiteSpace(r.ReferenceNumber) ? "—" : r.ReferenceNumber,
                     الاتجاه = r.Direction,
                     المبلغ = Money.Format(r.AmountMinor, cur),
                     السبب = r.Reason,
@@ -150,17 +154,19 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                 var channels = _services.Cashbox.GetNonCashSummary(from, to);
                 _grid.DataSource = channels.Select(r => new
                 {
+                    رمز_الحساب = string.IsNullOrWhiteSpace(r.FinancialAccountCode) ? "—" : r.FinancialAccountCode,
                     الحساب = r.AccountNameAr,
                     وارد = Money.Format(r.InMinor, cur),
                     صادر = Money.Format(r.OutMinor, cur),
                     الصافي = Money.Format(r.NetMinor, cur)
                 }).ToList();
-                _summary.Text = "\u200Fبطاقة وبنك وأخرى منفصلة عن الصندوق";
+                _summary.Text = "\u200Fحسابات غير الصندوق: بطاقة وبنك ومحافظ وأخرى";
                 break;
             case 8:
                 var staff = _services.Cashbox.GetEmployeeCashAccountability(from, to);
                 _grid.DataSource = staff.Select(r => new
                 {
+                    الرمز = string.IsNullOrWhiteSpace(r.EmployeeCode) ? "—" : r.EmployeeCode,
                     الموظف = r.FullName,
                     وارد = Money.Format(r.CashInMinor, cur),
                     صادر = Money.Format(r.CashOutMinor, cur),
@@ -190,5 +196,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                 _summary.Text = "\u200Fقائمة الدخل من دفتر اليومية بعد تاريخ القطع";
                 break;
         }
+
+        _pager.Capture(resetPage: true);
     }
 }

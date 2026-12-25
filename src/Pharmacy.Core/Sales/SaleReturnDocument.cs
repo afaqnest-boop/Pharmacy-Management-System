@@ -9,6 +9,7 @@ public sealed class SaleReturnRequest
     public string ClientRequestId { get; set; } = string.Empty;
     public string Reason { get; set; } = string.Empty;
     public string? RefundMethod { get; set; }
+    public string? FinancialAccountId { get; set; }
     public List<SaleReturnQuantityRequest> Lines { get; set; } = [];
 }
 
@@ -26,6 +27,11 @@ public sealed class SaleReturnRecord
     public long DebtCancelledMinor { get; set; }
     public long RefundMinor { get; set; }
     public string? RefundMethod { get; set; }
+    public string? FinancialAccountId { get; set; }
+    public string? FinancialAccountCode { get; set; }
+    public string? FinancialAccountNameAr { get; set; }
+    public bool FinancialAccountIsActive { get; set; } = true;
+    public string? LedgerAccountCode { get; set; }
     public List<SaleReturnRecordItem> Items { get; set; } = [];
 }
 

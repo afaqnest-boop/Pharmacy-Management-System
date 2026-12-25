@@ -6,6 +6,7 @@ public sealed class QuickSaleReturnRequest
     public string ClientRequestId { get; set; } = string.Empty;
     public string Reason { get; set; } = string.Empty;
     public string? RefundMethod { get; set; }
+    public string? FinancialAccountId { get; set; }
     public bool ApplyDebtCancellation { get; set; }
     public string? CustomerId { get; set; }
     public List<QuickSaleReturnMedicineRequest> Lines { get; set; } = [];
@@ -24,6 +25,7 @@ public sealed class QuickSaleReturnMedicineRequest
 public sealed class QuickSaleReturnMedicineOption
 {
     public string MedicineId { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
     public string ArabicName { get; set; } = string.Empty;
     public string? Barcode { get; set; }
     public int RemainingQuantity { get; set; }
@@ -42,8 +44,14 @@ public sealed class QuickSaleReturnRecord
     public long DebtCancelledMinor { get; set; }
     public long RefundMinor { get; set; }
     public string? RefundMethod { get; set; }
+    public string? FinancialAccountId { get; set; }
+    public string? FinancialAccountCode { get; set; }
+    public string? FinancialAccountNameAr { get; set; }
+    public bool FinancialAccountIsActive { get; set; } = true;
+    public string? LedgerAccountCode { get; set; }
     public bool ApplyDebtCancellation { get; set; }
     public string? CustomerId { get; set; }
+    public string? CustomerCode { get; set; }
     public List<QuickSaleReturnRecordItem> Items { get; set; } = [];
     public List<QuickSaleReturnAllocation> Allocations { get; set; } = [];
     public List<QuickSaleReturnSaleMoney> Sales { get; set; } = [];

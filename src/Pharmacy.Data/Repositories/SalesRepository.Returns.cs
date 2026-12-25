@@ -112,6 +112,8 @@ public sealed partial class SalesRepository
                 });
             }
 
+            var resolved = FinancialAccountPaymentResolver.ResolveRefund(
+                conn, tx, calculation.RefundMethod, request.FinancialAccountId, calculation.RefundMinor, outgoing: true);
             var record = new SaleReturnRecord
             {
                 Id = returnId,
@@ -126,6 +128,8 @@ public sealed partial class SalesRepository
                 DebtCancelledMinor = calculation.DebtReliefMinor,
                 RefundMinor = calculation.RefundMinor,
                 RefundMethod = calculation.RefundMethod,
+                FinancialAccountId = resolved?.FinancialAccountId,
+                LedgerAccountCode = resolved?.AccountCode,
                 Items = items
             };
 
@@ -157,6 +161,7 @@ public sealed partial class SalesRepository
 
             AccountingPoster.PostSaleReturn(conn, tx, record, header.CustomerId);
             ThrowIfReturnFault("journal");
+            FinancialAccountLabelLookup.Apply(conn, tx, record);
             return record;
         });
     }
@@ -313,10 +318,10 @@ public sealed partial class SalesRepository
                 INSERT INTO SaleReturns (
                     Id, SaleId, ReturnNumber, ClientRequestId, ReturnDateUtc, CreatedAtUtc,
                     RecordedByUserId, ReturnReason, MerchandiseValueMinor, DebtCancelledMinor,
-                    RefundMinor, RefundMethod)
+                    RefundMinor, RefundMethod, FinancialAccountId)
                 VALUES (
                     @Id, @SaleId, @ReturnNumber, @ClientRequestId, @ReturnDateUtc, @CreatedAtUtc,
-                    @UserId, @Reason, @Merchandise, @Debt, @Refund, @Method);
+                    @UserId, @Reason, @Merchandise, @Debt, @Refund, @Method, @FinancialAccountId);
                 """;
             header.Parameters.AddWithValue("@Id", record.Id);
             header.Parameters.AddWithValue("@SaleId", record.SaleId);
@@ -330,6 +335,7 @@ public sealed partial class SalesRepository
             header.Parameters.AddWithValue("@Debt", record.DebtCancelledMinor);
             header.Parameters.AddWithValue("@Refund", record.RefundMinor);
             header.Parameters.AddWithValue("@Method", (object?)record.RefundMethod ?? DBNull.Value);
+            header.Parameters.AddWithValue("@FinancialAccountId", (object?)record.FinancialAccountId ?? DBNull.Value);
             header.ExecuteNonQuery();
         }
 
@@ -505,10 +511,12 @@ public sealed partial class SalesRepository
         {
             cmd.Transaction = tx;
             cmd.CommandText = """
-                SELECT Id, SaleId, ReturnNumber, ClientRequestId, ReturnDateUtc, CreatedAtUtc,
-                       RecordedByUserId, ReturnReason, MerchandiseValueMinor, DebtCancelledMinor,
-                       RefundMinor, RefundMethod
-                FROM SaleReturns WHERE Id = @Id;
+                SELECT r.Id, r.SaleId, r.ReturnNumber, r.ClientRequestId, r.ReturnDateUtc, r.CreatedAtUtc,
+                       r.RecordedByUserId, r.ReturnReason, r.MerchandiseValueMinor, r.DebtCancelledMinor,
+                       r.RefundMinor, r.RefundMethod, r.FinancialAccountId, fa.NameAr, fa.IsActive, fa.Code
+                FROM SaleReturns r
+                LEFT JOIN FinancialAccounts fa ON fa.Id = r.FinancialAccountId
+                WHERE r.Id = @Id;
                 """;
             cmd.Parameters.AddWithValue("@Id", returnId);
             using var headerReader = cmd.ExecuteReader();
@@ -527,7 +535,11 @@ public sealed partial class SalesRepository
                 MerchandiseValueMinor = headerReader.GetInt64(8),
                 DebtCancelledMinor = headerReader.GetInt64(9),
                 RefundMinor = headerReader.GetInt64(10),
-                RefundMethod = headerReader.IsDBNull(11) ? null : headerReader.GetString(11)
+                RefundMethod = headerReader.IsDBNull(11) ? null : headerReader.GetString(11),
+                FinancialAccountId = headerReader.IsDBNull(12) ? null : headerReader.GetString(12),
+                FinancialAccountNameAr = FinancialAccountLabelLookup.ReadName(headerReader, 13),
+                FinancialAccountIsActive = FinancialAccountLabelLookup.ReadIsActive(headerReader, 14),
+                FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(headerReader, 15)
             };
         }
 

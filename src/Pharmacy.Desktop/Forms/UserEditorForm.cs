@@ -1,4 +1,5 @@
 using Krypton.Toolkit;
+using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Security;
 using Pharmacy.Data.Repositories;
@@ -11,6 +12,7 @@ public sealed class UserEditorForm : KryptonForm
 {
     private readonly AppServices _services;
     private readonly User? _existing;
+    private readonly Label _lblSubtitle = new();
     private readonly KryptonTextBox _txtUsername = new();
     private readonly KryptonTextBox _txtFullName = new();
     private readonly KryptonTextBox _txtPassword = new();
@@ -48,13 +50,14 @@ public sealed class UserEditorForm : KryptonForm
 
     public void SaveForTests() => Save();
     public User? CreatedUser => SavedUser;
+    public string SubtitleForTests => _lblSubtitle.Text.Trim('\u200F');
 
     public UserEditorForm(AppServices services, User? existing = null)
     {
         _services = services;
         _existing = existing;
 
-        Text = existing is null ? "إضافة مستخدم جديد" : "تعديل الصلاحيات";
+        Text = existing is null ? "إضافة مستخدم جديد" : $"تعديل الصلاحيات — {HumanIdRules.FormatNameWithCode(existing.FullName, existing.Code)}";
         Size = new Size(620, 760);
         MinimumSize = new Size(560, 660);
         FormBorderStyle = FormBorderStyle.Sizable;
@@ -73,11 +76,23 @@ public sealed class UserEditorForm : KryptonForm
             RightToLeft = RightToLeft.No
         };
 
+        _lblSubtitle.Text = existing is null
+            ? "\u200Fالرمز الوظيفي: يُولَّد تلقائياً عند الحفظ"
+            : $"\u200Fالمستخدم: {existing.FullName} · الرمز الوظيفي: {existing.Code}";
+        _lblSubtitle.Font = AppTheme.FontRegular(10f);
+        _lblSubtitle.ForeColor = AppTheme.TextMuted;
+        _lblSubtitle.Dock = DockStyle.Top;
+        _lblSubtitle.Height = 30;
+        _lblSubtitle.TextAlign = ContentAlignment.MiddleRight;
+        _lblSubtitle.RightToLeft = RightToLeft.No;
+        _lblSubtitle.BackColor = Color.White;
+
         var tabs = new PharmacyTabHost();
         tabs.UseDialogLayout();
         tabs.AddPage("بيانات أساسية", BuildBasicPage());
         tabs.AddPage("الصلاحيات", BuildPermissionsPage());
         body.Controls.Add(tabs);
+        body.Controls.Add(_lblSubtitle);
 
         const int btnH = 46;
         var footer = new Panel

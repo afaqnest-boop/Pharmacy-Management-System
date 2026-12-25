@@ -391,25 +391,25 @@ public sealed class AccountingReportRepository
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT a.Code, a.NameAr,
+            SELECT a.Code, COALESCE(f.NameAr, a.NameAr),
                    COALESCE(SUM(x.DebitMinor), 0),
-                   COALESCE(SUM(x.CreditMinor), 0)
-            FROM Accounts a
+                   COALESCE(SUM(x.CreditMinor), 0),
+                   f.Code
+            FROM FinancialAccounts f
+            INNER JOIN Accounts a ON a.Id = f.AccountId
             LEFT JOIN (
                 SELECT l.AccountId, l.DebitMinor, l.CreditMinor
                 FROM JournalLines l
                 INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
                 WHERE e.BusinessDate >= @From AND e.BusinessDate <= @To
             ) x ON x.AccountId = a.Id
-            WHERE a.Code IN (@Card, @Bank, @Other)
-            GROUP BY a.Id, a.Code, a.NameAr
+            WHERE f.Kind <> @Cash
+            GROUP BY a.Id, a.Code, f.NameAr, a.NameAr, f.Code
             ORDER BY a.Code;
             """;
         cmd.Parameters.AddWithValue("@From", from);
         cmd.Parameters.AddWithValue("@To", to);
-        cmd.Parameters.AddWithValue("@Card", AccountCodes.CardClearing);
-        cmd.Parameters.AddWithValue("@Bank", AccountCodes.Bank);
-        cmd.Parameters.AddWithValue("@Other", AccountCodes.OtherClearing);
+        cmd.Parameters.AddWithValue("@Cash", FinancialAccountKinds.Cash);
         var rows = new List<ChannelTotalRow>();
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
@@ -422,7 +422,8 @@ public sealed class AccountingReportRepository
                 AccountNameAr = reader.GetString(1),
                 InMinor = incoming,
                 OutMinor = outgoing,
-                NetMinor = incoming - outgoing
+                NetMinor = incoming - outgoing,
+                FinancialAccountCode = reader.FieldCount > 4 && !reader.IsDBNull(4) ? reader.GetString(4) : string.Empty
             });
         }
 
@@ -439,13 +440,14 @@ public sealed class AccountingReportRepository
             SELECT e.ResponsibleUserId, COALESCE(u.FullName, ''),
                    COALESCE(SUM(l.DebitMinor), 0),
                    COALESCE(SUM(l.CreditMinor), 0),
-                   COUNT(*)
+                   COUNT(*),
+                   u.Code
             FROM JournalLines l
             INNER JOIN Accounts a ON a.Id = l.AccountId
             INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
             LEFT JOIN Users u ON u.Id = e.ResponsibleUserId
             WHERE a.Code = @Code AND e.BusinessDate >= @From AND e.BusinessDate <= @To
-            GROUP BY e.ResponsibleUserId, u.FullName
+            GROUP BY e.ResponsibleUserId, u.FullName, u.Code
             ORDER BY u.FullName;
             """;
         cmd.Parameters.AddWithValue("@Code", AccountCodes.Cash);
@@ -461,16 +463,18 @@ public sealed class AccountingReportRepository
                 FullName = reader.GetString(1),
                 CashInMinor = reader.GetInt64(2),
                 CashOutMinor = reader.GetInt64(3),
-                MovementCount = reader.GetInt32(4)
+                MovementCount = reader.GetInt32(4),
+                EmployeeCode = reader.FieldCount > 5 && !reader.IsDBNull(5) ? reader.GetString(5) : string.Empty
             });
         }
 
         using var diffs = conn.CreateCommand();
         diffs.CommandText = """
-            SELECT CountedByUserId, COALESCE(SUM(DifferenceMinor), 0)
-            FROM CashReconciliations
-            WHERE BusinessDate >= @From AND BusinessDate <= @To
-            GROUP BY CountedByUserId;
+            SELECT r.CountedByUserId, COALESCE(SUM(r.DifferenceMinor), 0), COALESCE(u.FullName, ''), u.Code
+            FROM CashReconciliations r
+            LEFT JOIN Users u ON u.Id = r.CountedByUserId
+            WHERE r.BusinessDate >= @From AND BusinessDate <= @To
+            GROUP BY r.CountedByUserId, u.FullName, u.Code;
             """;
         diffs.Parameters.AddWithValue("@From", from);
         diffs.Parameters.AddWithValue("@To", to);
@@ -481,7 +485,12 @@ public sealed class AccountingReportRepository
             var userId = diffReader.GetString(0);
             if (!map.TryGetValue(userId, out var row))
             {
-                row = new EmployeeCashRow { UserId = userId };
+                row = new EmployeeCashRow
+                {
+                    UserId = userId,
+                    FullName = diffReader.GetString(2),
+                    EmployeeCode = diffReader.FieldCount > 3 && !diffReader.IsDBNull(3) ? diffReader.GetString(3) : string.Empty
+                };
                 rows.Add(row);
                 map[userId] = row;
             }

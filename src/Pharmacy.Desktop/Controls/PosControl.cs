@@ -18,6 +18,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
     {
         public string LineId { get; set; } = Guid.NewGuid().ToString("N");
         public string MedicineId { get; set; } = string.Empty;
+        public string MedicineCode { get; set; } = string.Empty;
         public string ArabicName { get; set; } = string.Empty;
         public string? Barcode { get; set; }
         /// <summary>Sale price per base unit (حبة).</summary>
@@ -43,6 +44,9 @@ public sealed class PosControl : UserControl, IRefreshableScreen
     private readonly Dictionary<string, List<MedicineUnit>> _unitsCache = new(StringComparer.Ordinal);
     private readonly ToolTip _tips = new() { ShowAlways = true };
     private bool _suppressCartEvents;
+    private CapturedGridPager _catalogPager = null!;
+    private GridPagerBar _cartPager = null!;
+    private List<Medicine> _catalogMatches = [];
 
     private readonly KryptonTextBox _txtQuick;
     private readonly KryptonDataGridView _gridCatalog;
@@ -58,7 +62,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
     private readonly Label _lblCartCount;
     private readonly Label _lblCatalogEmpty;
     private const string EntryRowTag = "entry";
-    private const string EntryHint = "امسح الباركود أو اكتب الصنف ثم Enter";
+    private const string EntryHint = "امسح الباركود أو الرمز أو اكتب الصنف ثم Enter";
     private const int EntryInset = 4;
     private readonly KryptonButton _btnPlus;
     private readonly KryptonButton _btnMinus;
@@ -73,7 +77,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
     private readonly TableLayoutPanel _totalsGrid;
     private readonly int _totalsColReason;
     private readonly Panel _suggestPanel;
-    private const int SuggestMaxRows = 8;
+    private const int SuggestMaxRows = GridPaging.PageSize;
     private const float DiscountReasonWidth = 220f;
 
     public PosControl(AppServices services)
@@ -107,7 +111,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _txtQuick.StateCommon.Content.Padding = new Padding(6, 8, 8, 8);
         _txtQuick.CueHint.Padding = new Padding(4, 0, 6, 0);
         _txtQuick.CueHint.CueHintText = "باركود أو اسم الدواء";
-        _txtQuick.AccessibleName = "بحث بالباركود أو اسم الدواء";
+        _txtQuick.AccessibleName = "بحث بالباركود أو رمز أو اسم الدواء";
         _txtQuick.AccessibleDescription = "Enter يضيف الصنف. F2 للمسح، F4 للكمية، F6 للخصم، F9 للحفظ.";
         _txtQuick.CueHint.TextH = PaletteRelativeAlign.Near;
         _txtQuick.TextChanged += (_, _) => FilterCatalogGrid();
@@ -119,7 +123,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         };
         _lblScanFeedback = new Label
         {
-            Text = "\u200Fامسح الباركود أو اكتب اسم الدواء ثم اضغط Enter",
+            Text = "\u200Fامسح الباركود أو رمز الدواء أو اكتب اسمه ثم اضغط Enter",
             Font = feedbackFont,
             ForeColor = AppTheme.TextMuted,
             Dock = DockStyle.Bottom,
@@ -143,14 +147,16 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _gridCatalog.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         _gridCatalog.Columns.Add("Id", "Id");
         _gridCatalog.Columns["Id"]!.Visible = false;
+        _gridCatalog.Columns.Add("Code", "الرمز");
         _gridCatalog.Columns.Add("Name", "اسم الدواء");
         _gridCatalog.Columns.Add("Price", "سعر الحبة");
         _gridCatalog.Columns.Add("Stock", "المتاح (حبة)");
         _gridCatalog.Columns.Add("Expiry", "أقرب صلاحية");
-        _gridCatalog.Columns["Name"]!.FillWeight = 42;
-        _gridCatalog.Columns["Price"]!.FillWeight = 18;
-        _gridCatalog.Columns["Stock"]!.FillWeight = 18;
-        _gridCatalog.Columns["Expiry"]!.FillWeight = 22;
+        _gridCatalog.Columns["Code"]!.FillWeight = 16;
+        _gridCatalog.Columns["Name"]!.FillWeight = 36;
+        _gridCatalog.Columns["Price"]!.FillWeight = 16;
+        _gridCatalog.Columns["Stock"]!.FillWeight = 16;
+        _gridCatalog.Columns["Expiry"]!.FillWeight = 16;
         // Single click / Enter = instant add (no confirm button).
         _gridCatalog.CellClick += (_, e) =>
         {
@@ -183,6 +189,13 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         };
         _suggestPanel.Controls.Add(_lblCatalogEmpty);
         _suggestPanel.Controls.Add(_gridCatalog);
+        _catalogPager = CapturedGridPager.Attach(_suggestPanel, _gridCatalog);
+        _catalogPager.PageChanged += (_, _) =>
+        {
+            if (_gridCatalog.Rows.Count > 0)
+                SelectSuggestion(0);
+            PlaceSuggestions();
+        };
         _suggestPanel.Leave += (_, _) =>
         {
             if (IsHandleCreated)
@@ -399,6 +412,9 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
         var cartBody = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
         cartBody.Controls.Add(_gridCart);
+        _cartPager = new GridPagerBar();
+        _cartPager.PageChanged += (_, _) => RenderCart();
+        cartBody.Controls.Add(_cartPager);
 
         // Bottom: subtotal, discount (+ reason when used), net, and checkout on one row.
         var amountLine = AppTheme.InputHeight();
@@ -504,13 +520,25 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         checkoutBox.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = AppTheme.BorderColor });
 
         cartCard.Controls.Add(cartBody);
-        cartCard.Controls.Add(checkoutBox);
         cartCard.Controls.Add(cartHead);
+
+        // Totals and checkout stay on screen while the cart page scrolls.
+        var checkoutCard = AppTheme.CreateCardPanel(new Padding(14, 8, 14, 14));
+        checkoutCard.Dock = DockStyle.Bottom;
+        checkoutCard.RightToLeft = RightToLeft.No;
+        checkoutCard.Height = checkoutBox.Height + checkoutCard.Padding.Vertical;
+        checkoutBox.Dock = DockStyle.Fill;
+        checkoutCard.Controls.Add(checkoutBox);
+        var checkoutGap = new Panel { Dock = DockStyle.Bottom, Height = 12, BackColor = AppTheme.CanvasBg };
 
         Controls.Add(cartCard);
         Controls.Add(new Panel { Dock = DockStyle.Top, Height = 12, BackColor = AppTheme.CanvasBg });
         Controls.Add(searchCard);
+        Controls.Add(checkoutGap);
+        Controls.Add(checkoutCard);
         Controls.Add(_suggestPanel);
+        var cartScroll = GridPageScrollHost.Wrap(this, [checkoutGap, checkoutCard, _suggestPanel], _gridCart);
+        cartScroll.Scroll += (_, _) => PlaceSuggestions();
         _suggestPanel.BringToFront();
         Resize += (_, _) => PlaceSuggestions();
 
@@ -625,10 +653,11 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             return;
         }
 
-        var med = _services.Medicines.FindByBarcode(text);
+        var med = _services.Medicines.FindByCodeOrBarcode(text);
         if (med is null)
         {
             var matches = _catalogCache.Where(m =>
+                HumanIdRules.MatchesCode(m.Code, text, HumanIdRules.MedicinePrefix) ||
                 m.ArabicName.Contains(text, StringComparison.OrdinalIgnoreCase) ||
                 (!string.IsNullOrWhiteSpace(m.ScientificName) && m.ScientificName.Contains(text, StringComparison.OrdinalIgnoreCase)))
                 .Take(2).ToList();
@@ -744,17 +773,21 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         IEnumerable<Medicine> filtered = [];
         if (!string.IsNullOrWhiteSpace(q))
         {
+            var normalizedQuery = HumanIdRules.NormalizeSearchQuery(q);
             filtered = _catalogCache.Where(m =>
+                HumanIdRules.MatchesCode(m.Code, q, HumanIdRules.MedicinePrefix) ||
                 m.ArabicName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                 (!string.IsNullOrWhiteSpace(m.ScientificName) && m.ScientificName.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
-                (!string.IsNullOrWhiteSpace(m.Barcode) && m.Barcode.Contains(q, StringComparison.OrdinalIgnoreCase)));
+                (!string.IsNullOrWhiteSpace(m.Barcode) && (m.Barcode.Contains(q, StringComparison.OrdinalIgnoreCase) || m.Barcode.Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase))));
         }
 
+        _catalogMatches = filtered.ToList();
         _gridCatalog.Rows.Clear();
-        foreach (var m in filtered.Take(150))
+        foreach (var m in _catalogMatches)
         {
             var idx = _gridCatalog.Rows.Add(
                 m.Id,
+                string.IsNullOrWhiteSpace(m.Code) ? "-" : m.Code,
                 m.ArabicName,
                 Money.Format(m.SalePriceMinor, cur),
                 m.TotalQuantity,
@@ -772,7 +805,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             }
         }
 
-        ShowCatalogEmpty(_gridCatalog.Rows.Count == 0);
+        _catalogPager.Capture(resetPage: true);
+        ShowCatalogEmpty(_catalogMatches.Count == 0);
         ShowSuggestions(!string.IsNullOrWhiteSpace(q));
         if (_gridCatalog.Rows.Count > 0)
         {
@@ -792,8 +826,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             return;
         }
 
-        // Exact barcode → instant add as حبة ×1, clear search, refocus.
-        var med = _services.Medicines.FindByBarcode(text);
+        // Exact barcode or short medicine code → instant add as حبة ×1, clear search, refocus.
+        var med = _services.Medicines.FindByCodeOrBarcode(text);
         if (med is not null)
         {
             if (AddMedicineToCart(med, PackagingUnitNames.Base, 1))
@@ -888,6 +922,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         var line = new CartLine
         {
             MedicineId = med.Id,
+            MedicineCode = med.Code,
             ArabicName = med.ArabicName,
             Barcode = med.Barcode,
             BaseUnitPriceMinor = med.SalePriceMinor,
@@ -899,6 +934,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             NearestExpiryDate = med.NearestExpiryDate
         };
         _cart.Add(line);
+        _cartPager.GoToIndex(_cart.Count - 1);
         RenderCart(line.LineId);
         return true;
     }
@@ -1011,8 +1047,14 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             _gridCart.EndEdit();
         // From the entry row, F4 edits the most recently added line.
         if (SelectedCartLine() is null)
-            _gridCart.Rows[_cart.Count - 1].Selected = true;
-        var row = _gridCart.SelectedRows.Count > 0 ? _gridCart.SelectedRows[0] : _gridCart.Rows[_cart.Count - 1];
+        {
+            var lastVisible = LastCartItemRow();
+            if (lastVisible is not null)
+                lastVisible.Selected = true;
+        }
+        var row = _gridCart.SelectedRows.Count > 0 ? _gridCart.SelectedRows[0] : LastCartItemRow();
+        if (row is null)
+            return;
         _gridCart.CurrentCell = row.Cells["Qty"];
         _gridCart.BeginEdit(true);
         if (_gridCart.EditingControl is TextBox editor && IsHandleCreated)
@@ -1241,8 +1283,15 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _suppressCartEvents = true;
         try
         {
+            _cartPager.Bind(_cart.Count);
+            if (!string.IsNullOrEmpty(selectLineId))
+            {
+                var selectedIndex = _cart.FindIndex(c => c.LineId == selectLineId);
+                if (selectedIndex >= 0)
+                    _cartPager.JumpToIndex(selectedIndex);
+            }
             _gridCart.Rows.Clear();
-            foreach (var line in _cart)
+            foreach (var line in _cartPager.CurrentSlice(_cart))
             {
                 var units = UnitsFor(line.MedicineId);
                 var idx = _gridCart.Rows.Add();
@@ -1574,6 +1623,16 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         }
     }
 
+    private DataGridViewRow? LastCartItemRow()
+    {
+        for (var i = _gridCart.Rows.Count - 1; i >= 0; i--)
+        {
+            if (!Equals(_gridCart.Rows[i].Tag, EntryRowTag))
+                return _gridCart.Rows[i];
+        }
+        return null;
+    }
+
     private void SelectSuggestion(int index)
     {
         if (index < 0 || index >= _gridCatalog.Rows.Count)
@@ -1612,7 +1671,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         var rows = Math.Clamp(_gridCatalog.Rows.Count, 1, SuggestMaxRows);
         var wanted = _gridCatalog.Rows.Count == 0
             ? _lblCatalogEmpty.Font.Height + 32
-            : _gridCatalog.ColumnHeadersHeight + rows * rowH + 4;
+            : _gridCatalog.ColumnHeadersHeight + rows * rowH + 4 + _catalogPager.Bar.Height;
         var room = Math.Max(80, ClientSize.Height - origin.Y - Padding.Bottom);
         _suggestPanel.SetBounds(origin.X, origin.Y, _txtQuick.Width, Math.Min(wanted, room));
         _suggestPanel.BringToFront();
@@ -1679,6 +1738,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 DiscountReason = discount > 0 ? discountReason : null,
                 PaidAmountMinor = dlg.PaidAmountMinor,
                 PaymentMethod = dlg.PaymentMethod,
+                FinancialAccountId = dlg.FinancialAccountId,
                 CashierUserId = _services.RequireUserId(),
                 ClientRequestId = Guid.NewGuid().ToString("D"),
                 Items = CheckoutItems()

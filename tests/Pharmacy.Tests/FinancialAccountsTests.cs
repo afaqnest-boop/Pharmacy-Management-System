@@ -104,7 +104,7 @@ public sealed class FinancialAccountsTests
 
         Assert.Equal(before, AccountingSnapshot(fx));
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(32L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(34L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(after, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 27;"));
         Assert.Equal(4L, Scalar(after, "SELECT COUNT(*) FROM FinancialAccounts;"));
     }
@@ -162,6 +162,12 @@ public sealed class FinancialAccountsTests
         });
 
     private static void RevertToVersion26(SqliteConnection conn) => Exec(conn, """
+        ALTER TABLE SalePayments DROP COLUMN FinancialAccountId;
+        ALTER TABLE PurchasePayments DROP COLUMN FinancialAccountId;
+        ALTER TABLE SaleReturns DROP COLUMN FinancialAccountId;
+        ALTER TABLE QuickSaleReturns DROP COLUMN FinancialAccountId;
+        ALTER TABLE PurchaseReturns DROP COLUMN FinancialAccountId;
+        ALTER TABLE CashVouchers DROP COLUMN FinancialAccountId;
         DROP TABLE IF EXISTS FinancialTransfers;
         DROP INDEX IF EXISTS UX_FinancialAccounts_DefaultMethod;
         DROP INDEX IF EXISTS UX_FinancialAccounts_ClientRequestId;

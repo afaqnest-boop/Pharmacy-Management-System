@@ -32,7 +32,8 @@ public sealed class InventoryCountRepository
                    (SELECT COUNT(*) FROM InventoryCountLines l
                     WHERE l.SessionId = s.Id
                       AND l.ObservationAccepted = 1
-                      AND IFNULL(l.CountedQty, l.ExpectedQtyAtObservation) <> IFNULL(l.ExpectedQtyAtObservation, l.BookQty)) AS VarianceCount
+                      AND IFNULL(l.CountedQty, l.ExpectedQtyAtObservation) <> IFNULL(l.ExpectedQtyAtObservation, l.BookQty)) AS VarianceCount,
+                   s.SessionNumber
             FROM InventoryCountSessions s
             LEFT JOIN Users u ON u.Id = s.CreatedByUserId
             ORDER BY s.CountDateUtc DESC, s.CreatedAtUtc DESC
@@ -57,7 +58,8 @@ public sealed class InventoryCountRepository
                    (SELECT COUNT(*) FROM InventoryCountLines l
                     WHERE l.SessionId = s.Id
                       AND l.ObservationAccepted = 1
-                      AND IFNULL(l.CountedQty, l.ExpectedQtyAtObservation) <> IFNULL(l.ExpectedQtyAtObservation, l.BookQty))
+                      AND IFNULL(l.CountedQty, l.ExpectedQtyAtObservation) <> IFNULL(l.ExpectedQtyAtObservation, l.BookQty)),
+                   s.SessionNumber
             FROM InventoryCountSessions s
             LEFT JOIN Users u ON u.Id = s.CreatedByUserId
             WHERE s.Id = @Id;
@@ -88,10 +90,12 @@ public sealed class InventoryCountRepository
                 ? UtcClock.ToIso(request.CountDateUtc.Value)
                 : now;
             var today = DateTime.Today.ToString("yyyy-MM-dd");
+            var sessionNumber = EntityCodeAllocator.NextInventoryCount(conn, tx);
 
             var session = new InventoryCountSession
             {
                 Id = Guid.NewGuid().ToString("D"),
+                SessionNumber = sessionNumber,
                 Name = request.Name.Trim(),
                 Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
                 Status = InventoryCountStatuses.Open,
@@ -106,14 +110,15 @@ public sealed class InventoryCountRepository
                 ins.Transaction = tx;
                 ins.CommandText = """
                     INSERT INTO InventoryCountSessions (
-                        Id, Name, Notes, Status, CountDateUtc, CreatedByUserId,
+                        Id, SessionNumber, Name, Notes, Status, CountDateUtc, CreatedByUserId,
                         CompletedAtUtc, CompletedByUserId, CancelledAtUtc, CreatedAtUtc, UpdatedAtUtc
                     ) VALUES (
-                        @Id, @Name, @Notes, @Status, @CountDate, @UserId,
+                        @Id, @SessionNumber, @Name, @Notes, @Status, @CountDate, @UserId,
                         NULL, NULL, NULL, @Now, @Now
                     );
                     """;
                 ins.Parameters.AddWithValue("@Id", session.Id);
+                ins.Parameters.AddWithValue("@SessionNumber", session.SessionNumber);
                 ins.Parameters.AddWithValue("@Name", session.Name);
                 ins.Parameters.AddWithValue("@Notes", (object?)session.Notes ?? DBNull.Value);
                 ins.Parameters.AddWithValue("@Status", session.Status);
@@ -128,7 +133,7 @@ public sealed class InventoryCountRepository
             batches.Transaction = tx;
             batches.CommandText = """
                 SELECT b.Id, b.MedicineId, m.ArabicName, m.Barcode, b.BatchNumber, b.ExpiryDate,
-                       b.QuantityRemaining, b.UnitCostMinor
+                       b.QuantityRemaining, b.UnitCostMinor, m.Code
                 FROM MedicineBatches b
                 INNER JOIN Medicines m ON m.Id = b.MedicineId AND m.DeletedAtUtc IS NULL AND m.IsActive = 1
                 WHERE b.QuantityRemaining > 0
@@ -150,7 +155,8 @@ public sealed class InventoryCountRepository
                     ExpiryDate = br.GetString(5),
                     BookQty = br.GetInt32(6),
                     CountedQty = null,
-                    UnitCostMinor = br.GetInt64(7)
+                    UnitCostMinor = br.GetInt64(7),
+                    MedicineCode = br.FieldCount > 8 && !br.IsDBNull(8) ? br.GetString(8) : null
                 });
             }
 
@@ -162,7 +168,7 @@ public sealed class InventoryCountRepository
             session.LineCount = lines.Count;
             _ = today;
             UserActivityRepository.Insert(conn, tx, request.CreatedByUserId, UserActivityActions.CountStarted,
-                $"{session.Name} — {lines.Count} سطر");
+                $"{session.SessionNumber} · {session.Name} — {lines.Count} سطر");
             return session;
         });
     }
@@ -369,8 +375,10 @@ public sealed class InventoryCountRepository
                 ApplyBatchDelta(conn, tx, pharmacyId, deviceId, line, delta, finalQty, sessionId, now, completedByUserId);
             }
 
-            UserActivityRepository.Insert(conn, tx, completedByUserId, UserActivityActions.CountCompleted, sessionId);
-            return GetByIdInTx(conn, tx, sessionId)!;
+            var completed = GetByIdInTx(conn, tx, sessionId)!;
+            UserActivityRepository.Insert(conn, tx, completedByUserId, UserActivityActions.CountCompleted,
+                HumanIdRules.FormatNameWithCode(completed.Name, completed.SessionNumber, completed.SessionNumber));
+            return completed;
         });
     }
 
@@ -382,8 +390,10 @@ public sealed class InventoryCountRepository
             var now = UtcClock.NowIso();
             if (!TryClaim(conn, tx, sessionId, InventoryCountStatuses.Cancelled, now, actor.Id, cancel: true))
                 throw new InvalidOperationException("لا يمكن تعديل جلسة جرد غير مفتوحة.");
-            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.CountCancelled, sessionId);
-            return GetByIdInTx(conn, tx, sessionId)!;
+            var cancelled = GetByIdInTx(conn, tx, sessionId)!;
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.CountCancelled,
+                HumanIdRules.FormatNameWithCode(cancelled.Name, cancelled.SessionNumber, cancelled.SessionNumber));
+            return cancelled;
         });
     }
 
@@ -577,12 +587,14 @@ public sealed class InventoryCountRepository
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT Id, SessionId, MedicineId, BatchId, BatchNumber, ExpiryDate,
-                   BookQty, CountedQty, LineNotes, UnitCostMinor, MedicineArabicName, MedicineBarcode,
-                   ObservedThroughMovementSeq, ExpectedQtyAtObservation, ObservationAccepted, CountedAtUtc, PackagingBreakdown
-            FROM InventoryCountLines
-            WHERE SessionId = @SessionId
-            ORDER BY MedicineArabicName ASC, ExpiryDate ASC, BatchNumber ASC;
+            SELECT l.Id, l.SessionId, l.MedicineId, l.BatchId, l.BatchNumber, l.ExpiryDate,
+                   l.BookQty, l.CountedQty, l.LineNotes, l.UnitCostMinor, l.MedicineArabicName, l.MedicineBarcode,
+                   l.ObservedThroughMovementSeq, l.ExpectedQtyAtObservation, l.ObservationAccepted, l.CountedAtUtc, l.PackagingBreakdown,
+                   m.Code
+            FROM InventoryCountLines l
+            LEFT JOIN Medicines m ON m.Id = l.MedicineId
+            WHERE l.SessionId = @SessionId
+            ORDER BY l.MedicineArabicName ASC, l.ExpiryDate ASC, l.BatchNumber ASC;
             """;
         cmd.Parameters.AddWithValue("@SessionId", sessionId);
         var list = new List<InventoryCountLine>();
@@ -607,7 +619,8 @@ public sealed class InventoryCountRepository
                 ExpectedQtyAtObservation = r.IsDBNull(13) ? null : r.GetInt32(13),
                 ObservationAccepted = !r.IsDBNull(14) && r.GetInt32(14) == 1,
                 CountedAtUtc = r.IsDBNull(15) ? null : r.GetString(15),
-                PackagingBreakdown = r.IsDBNull(16) ? null : r.GetString(16)
+                PackagingBreakdown = r.IsDBNull(16) ? null : r.GetString(16),
+                MedicineCode = r.FieldCount > 17 && !r.IsDBNull(17) ? r.GetString(17) : null
             });
         }
 
@@ -625,7 +638,8 @@ public sealed class InventoryCountRepository
                    (SELECT COUNT(*) FROM InventoryCountLines l
                     WHERE l.SessionId = s.Id
                       AND l.ObservationAccepted = 1
-                      AND IFNULL(l.CountedQty, l.ExpectedQtyAtObservation) <> IFNULL(l.ExpectedQtyAtObservation, l.BookQty))
+                      AND IFNULL(l.CountedQty, l.ExpectedQtyAtObservation) <> IFNULL(l.ExpectedQtyAtObservation, l.BookQty)),
+                   s.SessionNumber
             FROM InventoryCountSessions s
             LEFT JOIN Users u ON u.Id = s.CreatedByUserId
             WHERE s.Id = @Id;
@@ -655,6 +669,7 @@ public sealed class InventoryCountRepository
         CreatedAtUtc = r.GetString(10),
         UpdatedAtUtc = r.GetString(11),
         LineCount = r.GetInt32(12),
-        VarianceLineCount = r.GetInt32(13)
+        VarianceLineCount = r.GetInt32(13),
+        SessionNumber = r.FieldCount > 14 && !r.IsDBNull(14) ? r.GetString(14) : string.Empty
     };
 }

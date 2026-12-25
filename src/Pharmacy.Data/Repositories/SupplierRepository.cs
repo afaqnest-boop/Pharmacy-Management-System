@@ -44,22 +44,38 @@ public sealed class SupplierRepository
     {
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        var filter = string.IsNullOrWhiteSpace(search)
-            ? ""
-            : "AND (s.Name LIKE @Q OR IFNULL(s.Phone, '') LIKE @Q)";
+        var filter = "";
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var rawTrimmed = search.Trim();
+            var norm = HumanIdRules.NormalizeSearchQuery(rawTrimmed);
+            var hasCanonical = HumanIdRules.TryCanonicalize(rawTrimmed, out var canonical, HumanIdRules.SupplierPrefix);
+            filter = """
+                AND (
+                    s.Name LIKE @RawQ
+                    OR IFNULL(s.Phone, '') LIKE @RawQ
+                    OR IFNULL(s.Phone, '') LIKE @NormQ
+                    OR s.Code LIKE @NormQ
+                    OR (@ExactCode IS NOT NULL AND s.Code = @ExactCode)
+                )
+                """;
+            cmd.Parameters.AddWithValue("@RawQ", $"%{rawTrimmed}%");
+            cmd.Parameters.AddWithValue("@NormQ", $"%{norm}%");
+            cmd.Parameters.AddWithValue("@ExactCode", hasCanonical ? canonical : DBNull.Value);
+        }
+
         cmd.CommandText = $"""
             SELECT s.Id, s.Name, s.Phone, s.Address, s.Notes, s.BalanceMinor, s.RowVersion,
                    s.CreatedAtUtc, s.UpdatedAtUtc, s.DeletedAtUtc,
                    COALESCE((SELECT SUM(p.TotalCostMinor) FROM Purchases p WHERE p.SupplierId = s.Id), 0),
                    COALESCE((SELECT SUM(p.PaidAmountMinor) FROM Purchases p WHERE p.SupplierId = s.Id), 0),
-                   COALESCE((SELECT COUNT(*) FROM Purchases p WHERE p.SupplierId = s.Id), 0)
+                   COALESCE((SELECT COUNT(*) FROM Purchases p WHERE p.SupplierId = s.Id), 0),
+                   s.Code
             FROM Suppliers s
             WHERE s.DeletedAtUtc IS NULL
             {filter}
             ORDER BY s.Name ASC;
             """;
-        if (!string.IsNullOrWhiteSpace(search))
-            cmd.Parameters.AddWithValue("@Q", $"%{search.Trim()}%");
 
         var list = new List<Supplier>();
         using var r = cmd.ExecuteReader();
@@ -72,7 +88,8 @@ public sealed class SupplierRepository
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc
+            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc,
+                   0, 0, 0, Code
             FROM Suppliers
             WHERE Id = @Id
             LIMIT 1;
@@ -98,12 +115,22 @@ public sealed class SupplierRepository
 
             using var existsCmd = conn.CreateCommand();
             existsCmd.Transaction = tx;
-            existsCmd.CommandText = "SELECT RowVersion FROM Suppliers WHERE Id = @Id;";
+            existsCmd.CommandText = "SELECT RowVersion, Code FROM Suppliers WHERE Id = @Id;";
             existsCmd.Parameters.AddWithValue("@Id", supplier.Id);
-            var existingVer = existsCmd.ExecuteScalar();
+            long? existingVer = null;
+            string? existingCode = null;
+            using (var er = existsCmd.ExecuteReader())
+            {
+                if (er.Read())
+                {
+                    existingVer = er.GetInt64(0);
+                    existingCode = er.IsDBNull(1) ? null : er.GetString(1);
+                }
+            }
 
             if (existingVer is null)
             {
+                supplier.Code = EntityCodeAllocator.NextSupplier(conn, tx);
                 supplier.RowVersion = 1;
                 supplier.CreatedAtUtc = now;
                 supplier.UpdatedAtUtc = now;
@@ -112,10 +139,11 @@ public sealed class SupplierRepository
                 using var ins = conn.CreateCommand();
                 ins.Transaction = tx;
                 ins.CommandText = """
-                    INSERT INTO Suppliers (Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc)
-                    VALUES (@Id, @Name, @Phone, @Address, @Notes, 0, 1, @Now, @Now);
+                    INSERT INTO Suppliers (Id, Code, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc)
+                    VALUES (@Id, @Code, @Name, @Phone, @Address, @Notes, 0, 1, @Now, @Now);
                     """;
                 ins.Parameters.AddWithValue("@Id", supplier.Id);
+                ins.Parameters.AddWithValue("@Code", supplier.Code);
                 ins.Parameters.AddWithValue("@Name", supplier.Name.Trim());
                 ins.Parameters.AddWithValue("@Phone", (object?)supplier.Phone?.Trim() ?? DBNull.Value);
                 ins.Parameters.AddWithValue("@Address", (object?)supplier.Address?.Trim() ?? DBNull.Value);
@@ -131,7 +159,8 @@ public sealed class SupplierRepository
             }
             else
             {
-                supplier.RowVersion = Convert.ToInt64(existingVer) + 1;
+                supplier.Code = existingCode ?? supplier.Code;
+                supplier.RowVersion = existingVer.Value + 1;
                 supplier.UpdatedAtUtc = now;
 
                 using var upd = conn.CreateCommand();
@@ -263,17 +292,26 @@ public sealed class SupplierRepository
 
     public void SoftDelete(string supplierId, string? actingUserId = null)
     {
-        _uow.Execute((conn, tx) =>
+        _uow.ExecuteImmediate((conn, tx) =>
         {
             UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.SupplierWrite);
             using var check = conn.CreateCommand();
             check.Transaction = tx;
-            check.CommandText = "SELECT BalanceMinor FROM Suppliers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
+            check.CommandText = "SELECT BalanceMinor, Code FROM Suppliers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
             check.Parameters.AddWithValue("@Id", supplierId);
-            var bal = check.ExecuteScalar();
+            long? bal = null;
+            string? code = null;
+            using (var r = check.ExecuteReader())
+            {
+                if (r.Read())
+                {
+                    bal = r.GetInt64(0);
+                    code = r.IsDBNull(1) ? null : r.GetString(1);
+                }
+            }
             if (bal is null)
                 throw new InvalidOperationException("المورد غير موجود.");
-            if (Convert.ToInt64(bal) > 0)
+            if (bal.Value > 0)
                 throw new InvalidOperationException("لا يمكن حذف مورد عليه رصيد مستحق.");
 
             var now = UtcClock.NowIso();
@@ -291,6 +329,7 @@ public sealed class SupplierRepository
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Supplier, supplierId, SyncOperations.Delete, new
             {
                 Id = supplierId,
+                Code = code,
                 DeletedAtUtc = now,
                 UpdatedAtUtc = now
             });
@@ -311,6 +350,7 @@ public sealed class SupplierRepository
         DeletedAtUtc = r.IsDBNull(9) ? null : r.GetString(9),
         TotalPurchasesMinor = r.FieldCount > 10 ? r.GetInt64(10) : 0,
         TotalPaidMinor = r.FieldCount > 11 ? r.GetInt64(11) : 0,
-        PurchasesCount = r.FieldCount > 12 ? Convert.ToInt32(r.GetInt64(12)) : 0
+        PurchasesCount = r.FieldCount > 12 ? Convert.ToInt32(r.GetInt64(12)) : 0,
+        Code = r.FieldCount > 13 && !r.IsDBNull(13) ? r.GetString(13) : string.Empty
     };
 }

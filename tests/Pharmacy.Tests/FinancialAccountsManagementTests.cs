@@ -20,6 +20,12 @@ public sealed class FinancialAccountsManagementTests
         using (var conn = fx.Factory.OpenConnection())
         {
             Exec(conn, """
+                ALTER TABLE SalePayments DROP COLUMN FinancialAccountId;
+                ALTER TABLE PurchasePayments DROP COLUMN FinancialAccountId;
+                ALTER TABLE SaleReturns DROP COLUMN FinancialAccountId;
+                ALTER TABLE QuickSaleReturns DROP COLUMN FinancialAccountId;
+                ALTER TABLE PurchaseReturns DROP COLUMN FinancialAccountId;
+                ALTER TABLE CashVouchers DROP COLUMN FinancialAccountId;
                 DROP TABLE IF EXISTS FinancialTransfers;
                 DROP INDEX IF EXISTS UX_FinancialAccounts_DefaultMethod;
                 DROP INDEX IF EXISTS UX_FinancialAccounts_ClientRequestId;
@@ -47,7 +53,7 @@ public sealed class FinancialAccountsManagementTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(32L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(34L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(after, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 28;"));
         Assert.Equal(systemRows, SystemRows(after));
         Assert.Equal(ledger, LedgerChecksum(after));
@@ -462,11 +468,15 @@ public sealed class FinancialAccountsManagementTests
 
         var service = Service(fx);
         var bank = service.Create(Request(fx, "بنك جديد", opening: 90_000));
-        service.Create(Request(fx, "محفظة", kind: FinancialAccountKinds.Wallet, opening: 5_000));
+        var wallet = service.Create(Request(fx, "محفظة", kind: FinancialAccountKinds.Wallet, opening: 5_000));
 
         Assert.Equal(previewBefore, Describe(cashbox.PreviewOpening(10_000)));
         Assert.Equal(trialBefore, TrialWithout(reports, AccountCodes.OpeningEquity, bank.AccountCode, "1154-"));
-        Assert.Equal(nonCashBefore, string.Join(";", reports.GetNonCashSummary(DateTime.Today.AddDays(-1), DateTime.Today).Select(r => $"{r.AccountNameAr}:{r.InMinor}:{r.OutMinor}")));
+        var nonCashAfter = reports.GetNonCashSummary(DateTime.Today.AddDays(-1), DateTime.Today);
+        foreach (var before in nonCashBefore.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            Assert.Contains(nonCashAfter, r => $"{r.AccountNameAr}:{r.InMinor}:{r.OutMinor}" == before);
+        Assert.Contains(nonCashAfter, r => r.AccountCode == bank.AccountCode && r.AccountNameAr == "بنك جديد" && r.InMinor == 90_000);
+        Assert.Contains(nonCashAfter, r => r.AccountCode == wallet.AccountCode && r.AccountNameAr == "محفظة" && r.InMinor == 5_000);
 
         cashbox.ConfirmOpening(new OpeningConfirmRequest { CountedCashMinor = 10_000, ActingUserId = fx.Admin.Id, ClientRequestId = "open-1" });
         using var conn = fx.Factory.OpenConnection();

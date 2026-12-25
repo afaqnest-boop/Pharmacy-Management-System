@@ -59,7 +59,7 @@ public sealed class UserActivityRepository
         }
     }
 
-    public List<UserActivityLog> GetRecentForUser(string userId, int limit)
+    public List<UserActivityLog> GetRecentForUser(string userId, int limit, int offset = 0)
     {
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
@@ -68,10 +68,11 @@ public sealed class UserActivityRepository
             FROM UserActivityLogs
             WHERE UserId = @UserId
             ORDER BY OccurredAtUtc DESC, Id DESC
-            LIMIT @Limit;
+            LIMIT @Limit OFFSET @Offset;
             """;
         cmd.Parameters.AddWithValue("@UserId", userId);
         cmd.Parameters.AddWithValue("@Limit", Math.Max(1, limit));
+        cmd.Parameters.AddWithValue("@Offset", Math.Max(0, offset));
 
         var list = new List<UserActivityLog>();
         using var r = cmd.ExecuteReader();

@@ -55,7 +55,7 @@ public sealed class MedicineQuantityForm : KryptonForm
         _body.RightToLeft = RightToLeft.No;
         _body.AutoScroll = true;
 
-        StyleFieldLabel(_lblSubtitle, $"\u200Fالدواء: {medicine.ArabicName}", muted: true);
+        StyleFieldLabel(_lblSubtitle, $"\u200Fالدواء: {HumanIdRules.FormatNameWithCode(medicine.ArabicName, medicine.Code)}", muted: true);
         StyleFieldLabel(_lblCurrent, $"\u200Fالكمية الحالية: {medicine.TotalQuantity} حبة");
         StyleFieldLabel(_lblBatch, "\u200Fالتشغيلة");
         StyleFieldLabel(_lblBatchNo, "\u200Fرقم التشغيلة");

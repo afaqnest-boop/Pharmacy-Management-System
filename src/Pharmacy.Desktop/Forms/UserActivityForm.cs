@@ -1,6 +1,7 @@
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -12,9 +13,8 @@ public sealed class UserActivityForm : KryptonForm
     private readonly AppServices _services;
     private readonly User _user;
     private readonly KryptonDataGridView _grid = new();
-    private readonly KryptonButton _btnMore = new();
     private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
-    private int _visibleLimit = PageSize;
+    private GridPagerBar _pager = null!;
 
     public UserActivityForm(AppServices services, User user)
     {
@@ -41,7 +41,7 @@ public sealed class UserActivityForm : KryptonForm
 
         var intro = new Label
         {
-            Text = $"\u200Fآخر العمليات المسجّلة للمستخدم «{user.Username}»",
+            Text = $"\u200Fآخر العمليات المسجّلة للمستخدم «{HumanIdRules.FormatNameWithCode(user.Username, user.Code)}»",
             Font = AppTheme.FontBold(11f),
             ForeColor = AppTheme.TextPrimary,
             Dock = DockStyle.Top,
@@ -52,22 +52,12 @@ public sealed class UserActivityForm : KryptonForm
             Padding = new Padding(8, 0, 8, 0)
         };
 
-        _btnMore.Text = "إظهار المزيد";
-        _btnMore.Dock = DockStyle.Bottom;
-        _btnMore.Height = 44;
-        _btnMore.Visible = false;
-        AppTheme.StyleSecondaryButton(_btnMore, 10f);
-        PolishBarButton(_btnMore, 44, 160);
-        _btnMore.Click += (_, _) =>
-        {
-            _visibleLimit += PageSize;
-            Reload();
-        };
+        _pager = new GridPagerBar();
+        _pager.PageChanged += (_, _) => Reload();
 
         AppTheme.StyleDataGrid(_grid);
         _grid.Dock = DockStyle.Fill;
         _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
-        _grid.ScrollBars = ScrollBars.Both;
         _grid.RowTemplate.Height = 40;
         _grid.ShowCellToolTips = true;
         _grid.RightToLeft = RightToLeft.Yes;
@@ -125,8 +115,9 @@ public sealed class UserActivityForm : KryptonForm
         };
 
         body.Controls.Add(_grid);
-        body.Controls.Add(_btnMore);
+        body.Controls.Add(_pager);
         body.Controls.Add(intro);
+        var bodyScroll = GridPageScrollHost.Wrap(body, null, _grid);
 
         const int closeH = 46;
         var footer = new Panel
@@ -162,9 +153,9 @@ public sealed class UserActivityForm : KryptonForm
         Shown += (_, _) =>
         {
             PolishBarButton(_btnClose, closeH, 128);
-            PolishBarButton(_btnMore, 44, 160);
             _btnClose.Location = new Point(footer.Padding.Left, footer.Padding.Top);
             ApplyArabicGridAlignment();
+            bodyScroll.GrowFormToFit(this);
         };
     }
 
@@ -215,7 +206,8 @@ public sealed class UserActivityForm : KryptonForm
     private void Reload()
     {
         var total = _services.UserActivity.CountForUser(_user.Id);
-        var items = _services.UserActivity.GetRecentForUser(_user.Id, _visibleLimit);
+        _pager.Bind(total);
+        var items = _services.UserActivity.GetRecentForUser(_user.Id, PageSize, _pager.Offset);
         _grid.Rows.Clear();
         foreach (var item in items)
         {
@@ -228,14 +220,6 @@ public sealed class UserActivityForm : KryptonForm
             _grid.Rows[row].Cells["Action"]!.ToolTipText = action;
             _grid.Rows[row].Cells["Details"]!.ToolTipText = details;
             _grid.Rows[row].Cells["Result"]!.ToolTipText = result;
-        }
-
-        var remaining = Math.Max(0, total - items.Count);
-        _btnMore.Visible = remaining > 0;
-        if (remaining > 0)
-        {
-            _btnMore.Text = $"إظهار المزيد ({remaining} متبقية)";
-            PolishBarButton(_btnMore, 44, 160);
         }
     }
 

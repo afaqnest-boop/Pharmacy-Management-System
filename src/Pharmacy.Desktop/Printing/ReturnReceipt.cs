@@ -1,3 +1,4 @@
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
@@ -6,6 +7,7 @@ namespace Pharmacy.Desktop.Printing;
 
 public sealed class ReturnReceiptLine
 {
+    public string MedicineCode { get; init; } = string.Empty;
     public string MedicineName { get; init; } = string.Empty;
     public string? BatchNumber { get; init; }
     public string? ExpiryDate { get; init; }
@@ -20,12 +22,18 @@ public sealed class ReturnReceiptDocument
     public string ReturnDateUtc { get; init; } = string.Empty;
     public string InvoiceNumber { get; init; } = string.Empty;
     public string CustomerName { get; init; } = "عميل نقدي";
+    public string? CustomerCode { get; init; }
     public string RecordedByName { get; init; } = "—";
+    public string? RecordedByCode { get; init; }
     public long MerchandiseValueMinor { get; init; }
     public long DebtCancelledMinor { get; init; }
     public long RefundMinor { get; init; }
     public long RemainingDebtMinor { get; init; }
     public string? RefundMethod { get; init; }
+    public string? FinancialAccountId { get; init; }
+    public string? FinancialAccountCode { get; init; }
+    public string? FinancialAccountNameAr { get; init; }
+    public bool FinancialAccountIsActive { get; init; } = true;
     public bool IsQuick { get; init; }
     /// <summary>Quick returns only: which invoices the quantity came from and how it was chosen.</summary>
     public string? AllocationNote { get; init; }
@@ -51,18 +59,26 @@ public sealed class ReturnReceiptDocument
         SaleReturnRecord record,
         string invoiceNumber,
         string? customerName,
-        string? recordedByName) =>
+        string? recordedByName,
+        string? customerCode = null,
+        string? recordedByCode = null) =>
         new()
         {
             ReturnNumber = record.ReturnNumber,
             ReturnDateUtc = record.ReturnDateUtc,
             InvoiceNumber = invoiceNumber,
             CustomerName = string.IsNullOrWhiteSpace(customerName) ? "عميل نقدي" : customerName,
+            CustomerCode = customerCode,
             RecordedByName = string.IsNullOrWhiteSpace(recordedByName) ? "—" : recordedByName,
+            RecordedByCode = recordedByCode,
             MerchandiseValueMinor = record.MerchandiseValueMinor,
             DebtCancelledMinor = record.DebtCancelledMinor,
             RefundMinor = record.RefundMinor,
             RefundMethod = record.RefundMethod,
+            FinancialAccountId = record.FinancialAccountId,
+            FinancialAccountCode = record.FinancialAccountCode,
+            FinancialAccountNameAr = record.FinancialAccountNameAr,
+            FinancialAccountIsActive = record.FinancialAccountIsActive,
             Lines = record.Items.Select(item => new ReturnReceiptLine
             {
                 MedicineName = item.MedicineArabicName,
@@ -80,7 +96,9 @@ public sealed class ReturnReceiptDocument
         string? customerName = null,
         long remainingDebtMinor = 0,
         IReadOnlyCollection<string>? boundInvoices = null,
-        IReadOnlyCollection<string>? autoInvoices = null) =>
+        IReadOnlyCollection<string>? autoInvoices = null,
+        string? customerCode = null,
+        string? recordedByCode = null) =>
         new()
         {
             ReturnNumber = record.ReturnNumber,
@@ -89,12 +107,18 @@ public sealed class ReturnReceiptDocument
             IsQuick = true,
             AllocationNote = DescribeAllocation(boundInvoices ?? [], autoInvoices ?? []),
             CustomerName = string.IsNullOrWhiteSpace(customerName) ? "مرتجع سريع" : customerName,
+            CustomerCode = customerCode,
             RecordedByName = string.IsNullOrWhiteSpace(recordedByName) ? "—" : recordedByName,
+            RecordedByCode = recordedByCode,
             MerchandiseValueMinor = record.MerchandiseValueMinor,
             DebtCancelledMinor = record.DebtCancelledMinor,
             RefundMinor = record.RefundMinor,
             RemainingDebtMinor = remainingDebtMinor,
             RefundMethod = record.RefundMethod,
+            FinancialAccountId = record.FinancialAccountId,
+            FinancialAccountCode = record.FinancialAccountCode,
+            FinancialAccountNameAr = record.FinancialAccountNameAr,
+            FinancialAccountIsActive = record.FinancialAccountIsActive,
             Lines = record.Items.Select(item => new ReturnReceiptLine
             {
                 MedicineName = item.MedicineArabicName,
@@ -125,8 +149,8 @@ public static class ReturnReceiptLayout
             $"رقم المرتجع: {document.ReturnNumber}",
             $"التاريخ: {UtcClock.FormatLocalDateTime(document.ReturnDateUtc)}",
             $"فاتورة أصلية: {document.InvoiceNumber}",
-            $"العميل: {document.CustomerName}",
-            $"سجّله: {document.RecordedByName}"
+            $"العميل: {HumanIdRules.FormatNameWithCode(document.CustomerName, document.CustomerCode)}",
+            $"سجّله: {HumanIdRules.FormatNameWithCode(document.RecordedByName, document.RecordedByCode)}"
         };
         if (!string.IsNullOrWhiteSpace(document.AllocationNote))
             lines.Add(document.AllocationNote);
@@ -145,7 +169,10 @@ public static class ReturnReceiptLayout
             lines.Add($"المبلغ النقدي المسترد: {Money.Format(document.RefundMinor, currencySymbol)}");
             lines.Add($"الدين المتبقي: {Money.Format(document.RemainingDebtMinor, currencySymbol)}");
             if (document.RefundMinor > 0)
+            {
                 lines.Add($"طريقة الرد: {SalePaymentRules.DescribePaymentMethod(document.RefundMethod ?? "")}");
+                AddAccountLine(lines, document);
+            }
         }
         else
         {
@@ -155,6 +182,7 @@ public static class ReturnReceiptLayout
             {
                 lines.Add($"المبلغ المرتجع: {Money.Format(document.RefundMinor, currencySymbol)}");
                 lines.Add($"طريقة الرد: {SalePaymentRules.DescribePaymentMethod(document.RefundMethod ?? "")}");
+                AddAccountLine(lines, document);
             }
             else
             {
@@ -163,6 +191,18 @@ public static class ReturnReceiptLayout
         }
 
         return lines;
+    }
+
+    private static void AddAccountLine(List<string> lines, ReturnReceiptDocument document)
+    {
+        var account = FinancialAccountDisplay.ReceiptAccountName(
+            document.FinancialAccountId, document.FinancialAccountNameAr, document.FinancialAccountIsActive);
+        if (!string.IsNullOrWhiteSpace(account))
+        {
+            lines.Add($"الحساب المالي: {account}");
+            if (!string.IsNullOrWhiteSpace(document.FinancialAccountCode))
+                lines.Add($"رمز الحساب: {document.FinancialAccountCode}");
+        }
     }
 
     private static string ReasonLabel(string? reason) => reason switch

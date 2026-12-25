@@ -188,9 +188,24 @@ public sealed partial class DatabaseInitializer
             ApplyMigration31(conn);
         }
 
+        if (GetCurrentVersion(conn) >= 32)
+        {
+            RepairPrePullMigration32IfNeeded(conn);
+        }
+
         if (GetCurrentVersion(conn) < 32)
         {
             ApplyMigration32(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 33)
+        {
+            ApplyMigration33(conn);
+        }
+
+        if (GetCurrentVersion(conn) < 34)
+        {
+            ApplyMigration34(conn);
         }
 
         SeedDefaultsIfNeeded(conn);
@@ -1964,12 +1979,16 @@ public sealed partial class DatabaseInitializer
             var userCount = Convert.ToInt32(checkUser.ExecuteScalar());
             if (userCount == 0)
             {
+                using var tx = conn.BeginTransaction();
+                var adminCode = EntityCodeAllocator.NextEmployee(conn, tx);
                 using var ins = conn.CreateCommand();
+                ins.Transaction = tx;
                 ins.CommandText = """
-                    INSERT INTO Users (Id, Username, PasswordHash, FullName, Role, JobDescription, AllowedTabs, IsActive, RowVersion, UpdatedAtUtc)
-                    VALUES (@Id, 'admin', @Hash, @FullName, @Role, @Job, @Tabs, 1, 1, @Now);
+                    INSERT INTO Users (Id, Code, Username, PasswordHash, FullName, Role, JobDescription, AllowedTabs, IsActive, RowVersion, UpdatedAtUtc)
+                    VALUES (@Id, @Code, 'admin', @Hash, @FullName, @Role, @Job, @Tabs, 1, 1, @Now);
                     """;
                 ins.Parameters.AddWithValue("@Id", Guid.NewGuid().ToString("D"));
+                ins.Parameters.AddWithValue("@Code", adminCode);
                 ins.Parameters.AddWithValue("@Hash", PasswordHasher.HashPassword("1234"));
                 ins.Parameters.AddWithValue("@FullName", "مدير الصيدلية");
                 ins.Parameters.AddWithValue("@Role", UserRoles.Admin);
@@ -1977,6 +1996,7 @@ public sealed partial class DatabaseInitializer
                 ins.Parameters.AddWithValue("@Tabs", AppNavKeys.DefaultsCsvForRole(UserRoles.Admin));
                 ins.Parameters.AddWithValue("@Now", now);
                 ins.ExecuteNonQuery();
+                tx.Commit();
             }
         }
 

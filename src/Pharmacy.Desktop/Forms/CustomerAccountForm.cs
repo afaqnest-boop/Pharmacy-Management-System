@@ -1,7 +1,9 @@
 using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
+using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -20,6 +22,9 @@ public sealed class CustomerAccountForm : KryptonForm
     private readonly Panel _payBar = new();
     private readonly Panel _footer = new();
     private CustomerAccount _account = new();
+    private CapturedGridPager _salesPager = null!;
+    private CapturedGridPager _outstandingPager = null!;
+    private CapturedGridPager _paymentsPager = null!;
 
     public CustomerAccountForm(AppServices services, string customerId)
     {
@@ -84,18 +89,32 @@ public sealed class CustomerAccountForm : KryptonForm
             _btnPay.Left = _payBar.ClientSize.Width - _payBar.Padding.Right - _btnPay.Width;
         };
         outstandingHost.Controls.Add(_gridOutstanding);
+        _outstandingPager = CapturedGridPager.Attach(outstandingHost, _gridOutstanding);
         outstandingHost.Controls.Add(_payBar);
 
         _gridPayments = CreateGrid();
+        _gridPayments.Columns.Add("PaymentNumber", "رقم السند");
         _gridPayments.Columns.Add("Date", "التاريخ");
         _gridPayments.Columns.Add("Amount", "المبلغ");
         _gridPayments.Columns.Add("Method", "طريقة الدفع");
+        _gridPayments.Columns.Add("Account", "الحساب المالي");
         _gridPayments.Columns.Add("Alloc", "التخصيص على الفواتير");
         _gridPayments.Columns.Add("Notes", "ملاحظات");
 
-        tabs.AddPage("كل المبيعات", WrapGrid(_gridSales));
+        var salesHost = WrapGrid(_gridSales);
+        _salesPager = CapturedGridPager.Attach(salesHost, _gridSales);
+        var paymentsHost = WrapGrid(_gridPayments);
+        _paymentsPager = CapturedGridPager.Attach(paymentsHost, _gridPayments);
+        tabs.AddPage("كل المبيعات", salesHost);
         tabs.AddPage("الفواتير المستحقة", outstandingHost);
-        tabs.AddPage("سجل الدفعات", WrapGrid(_gridPayments));
+        tabs.AddPage("سجل الدفعات", paymentsHost);
+        // Each tab scrolls on its own page; the summary above and the pay bar stay pinned.
+        GridPageScrollHost[] tabScrolls =
+        [
+            GridPageScrollHost.Wrap(salesHost, null, _gridSales),
+            GridPageScrollHost.Wrap(outstandingHost, [_payBar], _gridOutstanding),
+            GridPageScrollHost.Wrap(paymentsHost, null, _gridPayments)
+        ];
 
         const int btnH = 40;
         _footer.Dock = DockStyle.Bottom;
@@ -123,6 +142,8 @@ public sealed class CustomerAccountForm : KryptonForm
             AppTheme.ApplyFormHeader(this, lightChrome: true);
             FitActionButton(_btnPay, 40, minWidth: 260);
             FitActionButton(_btnClose, btnH, minWidth: 110);
+            foreach (var scroll in tabScrolls)
+                scroll.GrowFormToFit(this);
         };
 
         LoadAccount();
@@ -189,9 +210,9 @@ public sealed class CustomerAccountForm : KryptonForm
         _account = _services.CustomerAccounts.GetAccount(_customerId);
         var c = _account.Customer;
         var cur = _services.CurrentSettings.CurrencySymbol;
-        Text = "حساب العميل";
+        Text = string.IsNullOrWhiteSpace(c.Code) ? "حساب العميل" : $"حساب العميل — {c.Code}";
         _lblSummary.Text =
-            $"\u200F{c.Name}" +
+            $"\u200F{HumanIdRules.FormatNameWithCode(c.Name, c.Code)}" +
             (string.IsNullOrWhiteSpace(c.Phone) ? "" : $"  |  هاتف: {c.Phone}") +
             (c.CreditLimitMinor > 0
                 ? $"  |  حد الائتمان: {Money.Format(c.CreditLimitMinor, cur)}" + (c.BalanceMinor > c.CreditLimitMinor ? " (متجاوز)" : "")
@@ -249,9 +270,11 @@ public sealed class CustomerAccountForm : KryptonForm
             var alloc = string.Join("، ", p.Allocations.Select(a =>
                 $"{a.SaleInvoiceNumber ?? a.SaleId}: {Money.Format(a.AmountMinor, cur)}"));
             _gridPayments.Rows.Add(
+                string.IsNullOrWhiteSpace(p.PaymentNumber) ? "-" : p.PaymentNumber,
                 UtcClock.FormatLocalDateTime(p.PaidAtUtc),
                 Money.Format(p.AmountMinor, cur),
                 SalePaymentRules.DescribePaymentMethod(p.PaymentMethod),
+                FinancialAccountDisplay.AccountColumn(p.FinancialAccountId, p.FinancialAccountNameAr, p.FinancialAccountIsActive),
                 string.IsNullOrWhiteSpace(alloc) ? "-" : alloc,
                 p.Notes ?? "-");
         }
@@ -264,6 +287,10 @@ public sealed class CustomerAccountForm : KryptonForm
                 col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
             }
         }
+
+        _salesPager.Capture(resetPage: true);
+        _outstandingPager.Capture(resetPage: true);
+        _paymentsPager.Capture(resetPage: true);
     }
 
     private void OpenSelectedSale(KryptonDataGridView grid)

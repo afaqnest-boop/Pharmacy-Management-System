@@ -27,6 +27,8 @@ public sealed class FinancialAccountsPanel : UserControl
     private readonly ToolTip _tips = new();
     private List<FinancialAccount> _accounts = [];
     private bool _loading;
+    private CapturedGridPager _accountsPager = null!;
+    private CapturedGridPager _historyPager = null!;
 
     /// <summary>Raised after a transfer is posted from this panel.</summary>
     public event EventHandler? TransferPosted;
@@ -72,6 +74,13 @@ public sealed class FinancialAccountsPanel : UserControl
 
         var accountsCard = BuildSection(_accountsSummary, _accountsGrid, toolbar);
         var historyCard = BuildSection(_historyTitle, _historyGrid, null);
+        _accountsPager = CapturedGridPager.Attach(accountsCard, _accountsGrid);
+        _historyPager = CapturedGridPager.Attach(historyCard, _historyGrid);
+        _accountsPager.PageChanged += (_, _) =>
+        {
+            UpdateButtons();
+            LoadHistory();
+        };
 
         var layout = new TableLayoutPanel
         {
@@ -89,6 +98,7 @@ public sealed class FinancialAccountsPanel : UserControl
         layout.Controls.Add(accountsCard, 0, 0);
         layout.Controls.Add(historyCard, 0, 1);
         Controls.Add(layout);
+        GridPageScrollHost.Wrap(this, null, _accountsGrid, _historyGrid);
     }
 
     public void RefreshData()
@@ -106,20 +116,27 @@ public sealed class FinancialAccountsPanel : UserControl
         {
             _accountsGrid.DataSource = _accounts.Select(a => new
             {
+                رمز_الحساب = string.IsNullOrWhiteSpace(a.Code) ? "—" : a.Code,
                 الحساب = a.NameAr,
                 النوع = FinancialAccountKinds.DisplayName(a.Kind),
-                الرمز = FinancialAccountRules.DisplayCode(a.AccountCode),
+                رمز_الدفتر = FinancialAccountRules.DisplayCode(a.AccountCode),
                 الرصيد_الحالي = Money.Format(a.BalanceMinor, cur),
                 الحالة = a.IsActive ? "نشط" : "موقوف",
                 الافتراضي_لطريقة = a.DefaultPaymentMethod is null ? "—" : SalePaymentRules.DescribePaymentMethod(a.DefaultPaymentMethod)
             }).ToList();
 
+            _accountsPager.Capture();
             var index = selectedId is null ? 0 : Math.Max(0, _accounts.FindIndex(a => a.Id == selectedId));
-            if (index < _accountsGrid.Rows.Count)
+            if (index >= 0 && _accounts.Count > 0)
             {
-                _accountsGrid.ClearSelection();
-                _accountsGrid.Rows[index].Selected = true;
-                _accountsGrid.CurrentCell = _accountsGrid.Rows[index].Cells[0];
+                _accountsPager.GoToIndex(index);
+                var visible = index - _accountsPager.Offset;
+                if (visible >= 0 && visible < _accountsGrid.Rows.Count)
+                {
+                    _accountsGrid.ClearSelection();
+                    _accountsGrid.Rows[visible].Selected = true;
+                    _accountsGrid.CurrentCell = _accountsGrid.Rows[visible].Cells[0];
+                }
             }
         }
         finally
@@ -231,13 +248,19 @@ public sealed class FinancialAccountsPanel : UserControl
     {
         RefreshData();
         var index = id is null ? -1 : _accounts.FindIndex(a => a.Id == id);
-        if (index >= 0 && index < _accountsGrid.Rows.Count)
-            _accountsGrid.CurrentCell = _accountsGrid.Rows[index].Cells[0];
+        if (index >= 0)
+        {
+            _accountsPager.GoToIndex(index);
+            var visible = index - _accountsPager.Offset;
+            if (visible >= 0 && visible < _accountsGrid.Rows.Count)
+                _accountsGrid.CurrentCell = _accountsGrid.Rows[visible].Cells[0];
+        }
     }
 
     private void FormatInactiveRow(object? sender, DataGridViewCellFormattingEventArgs e)
     {
-        if (e.RowIndex < 0 || e.RowIndex >= _accounts.Count || _accounts[e.RowIndex].IsActive || e.CellStyle is null)
+        var absolute = _accountsPager.AbsoluteIndex(e.RowIndex);
+        if (e.RowIndex < 0 || absolute >= _accounts.Count || _accounts[absolute].IsActive || e.CellStyle is null)
             return;
         e.CellStyle.ForeColor = InactiveText;
         e.CellStyle.SelectionForeColor = Color.FromArgb(226, 232, 240);
@@ -252,6 +275,8 @@ public sealed class FinancialAccountsPanel : UserControl
         if (user is null || account is null)
         {
             _historyGrid.DataSource = null;
+            _historyGrid.Rows.Clear();
+            _historyPager.Capture(resetPage: true);
             _historyTitle.Text = "\u200Fكشف الحساب";
             return;
         }
@@ -268,14 +293,17 @@ public sealed class FinancialAccountsPanel : UserControl
             الرصيد = Money.Format(r.RunningBalanceMinor, cur),
             الموظف = r.ResponsibleName
         }).ToList();
-        _historyTitle.Text = "\u200Fكشف حساب: " + account.NameAr + " (" + FinancialAccountRules.DisplayCode(account.AccountCode) + ")"
+        _historyPager.Capture(resetPage: true);
+        var shortCode = string.IsNullOrWhiteSpace(account.Code) ? "" : $"{account.Code} · ";
+        _historyTitle.Text = "\u200Fكشف حساب: " + account.NameAr + " (" + shortCode + FinancialAccountRules.DisplayCode(account.AccountCode) + ")"
             + (account.IsActive ? "" : " · موقوف") + " · " + lines.Count + " حركة";
     }
 
     private FinancialAccount? SelectedAccount()
     {
         var row = _accountsGrid.CurrentRow?.Index ?? -1;
-        return row >= 0 && row < _accounts.Count ? _accounts[row] : null;
+        var absolute = row < 0 ? -1 : _accountsPager.AbsoluteIndex(row);
+        return absolute >= 0 && absolute < _accounts.Count ? _accounts[absolute] : null;
     }
 
     private static void ConfigureGrid(KryptonDataGridView grid)

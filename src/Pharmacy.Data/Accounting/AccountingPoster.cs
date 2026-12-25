@@ -66,14 +66,19 @@ public static class AccountingPoster
 
     public static void PostSalePayment(SqliteConnection conn, SqliteTransaction tx, SalePayment payment)
     {
+        var fallbackLabel = string.IsNullOrWhiteSpace(payment.PaymentNumber) ? payment.Id : payment.PaymentNumber;
         LedgerWriter.Post(conn, tx, new JournalEntryDraft
         {
             SourceType = JournalSourceTypes.SalePayment,
             SourceId = payment.Id,
-            Description = "تحصيل " + (payment.Notes ?? payment.Id),
+            Description = "تحصيل " + (payment.Notes ?? fallbackLabel),
             ResponsibleUserId = payment.RecordedByUserId,
             EntryDateUtc = payment.PaidAtUtc,
-            Lines = PostingRules.SalePayment(payment.AmountMinor, payment.PaymentMethod, payment.CustomerId)
+            Lines = PostingRules.SalePayment(
+                payment.AmountMinor,
+                payment.PaymentMethod,
+                payment.CustomerId,
+                FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, payment.PaymentMethod, payment.FinancialAccountId, payment.LedgerAccountCode))
         });
     }
 
@@ -136,7 +141,10 @@ public static class AccountingPoster
                 record.RefundMinor,
                 record.RefundMethod,
                 cogsReversed,
-                customerId)
+                customerId,
+                record.RefundMinor > 0
+                    ? FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, record.RefundMethod ?? PaymentMethods.Other, record.FinancialAccountId, record.LedgerAccountCode)
+                    : null)
         });
     }
 
@@ -165,7 +173,10 @@ public static class AccountingPoster
                 record.RefundMinor,
                 record.RefundMethod,
                 cogsReversed,
-                record.CustomerId)
+                record.CustomerId,
+                record.RefundMinor > 0
+                    ? FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, record.RefundMethod ?? PaymentMethods.Other, record.FinancialAccountId, record.LedgerAccountCode)
+                    : null)
         });
     }
 
@@ -184,14 +195,19 @@ public static class AccountingPoster
 
     public static void PostPurchasePayment(SqliteConnection conn, SqliteTransaction tx, PurchasePayment payment)
     {
+        var fallbackLabel = string.IsNullOrWhiteSpace(payment.PaymentNumber) ? payment.Id : payment.PaymentNumber;
         LedgerWriter.Post(conn, tx, new JournalEntryDraft
         {
             SourceType = JournalSourceTypes.PurchasePayment,
             SourceId = payment.Id,
-            Description = "سداد مورد " + (payment.Notes ?? payment.Id),
+            Description = "سداد مورد " + (payment.Notes ?? fallbackLabel),
             ResponsibleUserId = payment.RecordedByUserId,
             EntryDateUtc = payment.PaidAtUtc,
-            Lines = PostingRules.PurchasePayment(payment.AmountMinor, payment.PaymentMethod, payment.SupplierId)
+            Lines = PostingRules.PurchasePayment(
+                payment.AmountMinor,
+                payment.PaymentMethod,
+                payment.SupplierId,
+                FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, payment.PaymentMethod, payment.FinancialAccountId, payment.LedgerAccountCode))
         });
     }
 
@@ -214,7 +230,10 @@ public static class AccountingPoster
                 record.RefundMinor,
                 record.RefundMethod,
                 stockCost,
-                supplierId)
+                supplierId,
+                record.RefundMinor > 0
+                    ? FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, record.RefundMethod ?? PaymentMethods.Other, record.FinancialAccountId, record.LedgerAccountCode)
+                    : null)
         });
     }
 
@@ -223,11 +242,15 @@ public static class AccountingPoster
         if (movement.ReferenceType is "Sale" or "SaleVoid" or "SaleReturn" or "QuickSaleReturn" or "Purchase" or "PurchaseReturn")
             return;
 
+        var fallbackDesc = string.IsNullOrWhiteSpace(movement.AdjustmentNumber)
+            ? movement.MovementType
+            : $"{movement.MovementType} ({movement.AdjustmentNumber})";
+
         LedgerWriter.Post(conn, tx, new JournalEntryDraft
         {
             SourceType = JournalSourceTypes.StockMovement,
             SourceId = movement.Id,
-            Description = movement.Notes ?? movement.MovementType,
+            Description = movement.Notes ?? fallbackDesc,
             ResponsibleUserId = userId,
             EntryDateUtc = movement.OccurredAtUtc,
             Lines = PostingRules.StockChange(movement.QuantityDelta, movement.UnitCostMinor, movement.MovementType)

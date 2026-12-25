@@ -44,9 +44,26 @@ public sealed class CustomerRepository
     {
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        var filter = string.IsNullOrWhiteSpace(search)
-            ? ""
-            : "AND (c.Name LIKE @Q OR IFNULL(c.Phone, '') LIKE @Q)";
+        var filter = "";
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var rawTrimmed = search.Trim();
+            var norm = HumanIdRules.NormalizeSearchQuery(rawTrimmed);
+            var hasCanonical = HumanIdRules.TryCanonicalize(rawTrimmed, out var canonical, HumanIdRules.CustomerPrefix);
+            filter = """
+                AND (
+                    c.Name LIKE @RawQ
+                    OR IFNULL(c.Phone, '') LIKE @RawQ
+                    OR IFNULL(c.Phone, '') LIKE @NormQ
+                    OR c.Code LIKE @NormQ
+                    OR (@ExactCode IS NOT NULL AND c.Code = @ExactCode)
+                )
+                """;
+            cmd.Parameters.AddWithValue("@RawQ", $"%{rawTrimmed}%");
+            cmd.Parameters.AddWithValue("@NormQ", $"%{norm}%");
+            cmd.Parameters.AddWithValue("@ExactCode", hasCanonical ? canonical : DBNull.Value);
+        }
+
         cmd.CommandText = $"""
             SELECT c.Id, c.Name, c.Phone, c.Address, c.Notes, c.BalanceMinor, c.RowVersion,
                    c.CreatedAtUtc, c.UpdatedAtUtc, c.DeletedAtUtc,
@@ -56,14 +73,13 @@ public sealed class CustomerRepository
                              WHERE s.CustomerId = c.Id AND s.Status = 'Completed'), 0) AS TotalPaid,
                    COALESCE((SELECT COUNT(*) FROM Sales s
                              WHERE s.CustomerId = c.Id AND s.Status = 'Completed'), 0) AS SalesCount,
-                   c.CreditLimitMinor
+                   c.CreditLimitMinor,
+                   c.Code
             FROM Customers c
             WHERE c.DeletedAtUtc IS NULL
             {filter}
             ORDER BY c.Name ASC;
             """;
-        if (!string.IsNullOrWhiteSpace(search))
-            cmd.Parameters.AddWithValue("@Q", $"%{search.Trim()}%");
 
         var list = new List<Customer>();
         using var r = cmd.ExecuteReader();
@@ -84,7 +100,8 @@ public sealed class CustomerRepository
                              WHERE s.CustomerId = c.Id AND s.Status = 'Completed'), 0),
                    COALESCE((SELECT COUNT(*) FROM Sales s
                              WHERE s.CustomerId = c.Id AND s.Status = 'Completed'), 0),
-                   c.CreditLimitMinor
+                   c.CreditLimitMinor,
+                   c.Code
             FROM Customers c
             WHERE c.Id = @Id
             LIMIT 1;
@@ -122,12 +139,22 @@ public sealed class CustomerRepository
 
             using var existsCmd = conn.CreateCommand();
             existsCmd.Transaction = tx;
-            existsCmd.CommandText = "SELECT RowVersion FROM Customers WHERE Id = @Id;";
+            existsCmd.CommandText = "SELECT RowVersion, Code FROM Customers WHERE Id = @Id;";
             existsCmd.Parameters.AddWithValue("@Id", customer.Id);
-            var existingVer = existsCmd.ExecuteScalar();
+            long? existingVer = null;
+            string? existingCode = null;
+            using (var er = existsCmd.ExecuteReader())
+            {
+                if (er.Read())
+                {
+                    existingVer = er.GetInt64(0);
+                    existingCode = er.IsDBNull(1) ? null : er.GetString(1);
+                }
+            }
 
             if (existingVer is null)
             {
+                customer.Code = EntityCodeAllocator.NextCustomer(conn, tx);
                 customer.RowVersion = 1;
                 customer.CreatedAtUtc = now;
                 customer.UpdatedAtUtc = now;
@@ -136,10 +163,11 @@ public sealed class CustomerRepository
                 using var ins = conn.CreateCommand();
                 ins.Transaction = tx;
                 ins.CommandText = """
-                    INSERT INTO Customers (Id, Name, Phone, Address, Notes, BalanceMinor, CreditLimitMinor, ClientRequestId, RowVersion, CreatedAtUtc, UpdatedAtUtc)
-                    VALUES (@Id, @Name, @Phone, @Address, @Notes, @Balance, @CreditLimit, @ClientRequestId, 1, @Now, @Now);
+                    INSERT INTO Customers (Id, Code, Name, Phone, Address, Notes, BalanceMinor, CreditLimitMinor, ClientRequestId, RowVersion, CreatedAtUtc, UpdatedAtUtc)
+                    VALUES (@Id, @Code, @Name, @Phone, @Address, @Notes, @Balance, @CreditLimit, @ClientRequestId, 1, @Now, @Now);
                     """;
                 Bind(ins, customer, now);
+                ins.Parameters.AddWithValue("@Code", customer.Code);
                 ins.Parameters.AddWithValue("@Balance", customer.OpeningDebtMinor);
                 ins.Parameters.AddWithValue("@ClientRequestId", (object?)clientRequestId ?? DBNull.Value);
                 ins.ExecuteNonQuery();
@@ -154,7 +182,8 @@ public sealed class CustomerRepository
             }
             else
             {
-                customer.RowVersion = Convert.ToInt64(existingVer) + 1;
+                customer.Code = existingCode ?? customer.Code;
+                customer.RowVersion = existingVer.Value + 1;
                 customer.UpdatedAtUtc = now;
 
                 using var upd = conn.CreateCommand();
@@ -228,7 +257,7 @@ public sealed class CustomerRepository
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc, CreditLimitMinor
+            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc, CreditLimitMinor, Code
             FROM Customers WHERE Id = @Id LIMIT 1;
             """;
         cmd.Parameters.AddWithValue("@Id", customerId);
@@ -247,7 +276,8 @@ public sealed class CustomerRepository
             CreatedAtUtc = r.GetString(7),
             UpdatedAtUtc = r.GetString(8),
             DeletedAtUtc = r.IsDBNull(9) ? null : r.GetString(9),
-            CreditLimitMinor = r.GetInt64(10)
+            CreditLimitMinor = r.GetInt64(10),
+            Code = r.FieldCount > 11 && !r.IsDBNull(11) ? r.GetString(11) : string.Empty
         };
     }
 
@@ -317,17 +347,26 @@ public sealed class CustomerRepository
 
     public void SoftDelete(string customerId, string? actingUserId = null)
     {
-        _uow.Execute((conn, tx) =>
+        _uow.ExecuteImmediate((conn, tx) =>
         {
             UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.CustomerWrite);
             using var check = conn.CreateCommand();
             check.Transaction = tx;
-            check.CommandText = "SELECT BalanceMinor FROM Customers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
+            check.CommandText = "SELECT BalanceMinor, Code FROM Customers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
             check.Parameters.AddWithValue("@Id", customerId);
-            var bal = check.ExecuteScalar();
+            long? bal = null;
+            string? code = null;
+            using (var r = check.ExecuteReader())
+            {
+                if (r.Read())
+                {
+                    bal = r.GetInt64(0);
+                    code = r.IsDBNull(1) ? null : r.GetString(1);
+                }
+            }
             if (bal is null)
                 throw new InvalidOperationException("العميل غير موجود.");
-            if (Convert.ToInt64(bal) > 0)
+            if (bal.Value > 0)
                 throw new InvalidOperationException("لا يمكن حذف عميل عليه رصيد مستحق.");
 
             var now = UtcClock.NowIso();
@@ -342,7 +381,7 @@ public sealed class CustomerRepository
             upd.Parameters.AddWithValue("@Id", customerId);
             upd.ExecuteNonQuery();
 
-            SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Customer, customerId, SyncOperations.Delete, new { Id = customerId, DeletedAtUtc = now });
+            SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Customer, customerId, SyncOperations.Delete, new { Id = customerId, Code = code, DeletedAtUtc = now });
         });
     }
 
@@ -372,6 +411,7 @@ public sealed class CustomerRepository
         TotalSalesMinor = r.FieldCount > 10 ? r.GetInt64(10) : 0,
         TotalPaidMinor = r.FieldCount > 11 ? r.GetInt64(11) : 0,
         SalesCount = r.FieldCount > 12 ? Convert.ToInt32(r.GetInt64(12)) : 0,
-        CreditLimitMinor = r.FieldCount > 13 ? r.GetInt64(13) : 0
+        CreditLimitMinor = r.FieldCount > 13 ? r.GetInt64(13) : 0,
+        Code = r.FieldCount > 14 && !r.IsDBNull(14) ? r.GetString(14) : string.Empty
     };
 }

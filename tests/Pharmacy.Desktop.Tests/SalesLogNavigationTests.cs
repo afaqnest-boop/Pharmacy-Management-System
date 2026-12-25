@@ -100,7 +100,7 @@ public sealed class SalesLogNavigationTests
     }
 
     [Fact]
-    public void SalesLog_PagesTwentyRows_NewestFirst_AndGatesActionsOnSelection()
+    public void SalesLog_PagesTenRows_NewestFirst_AndGatesActionsOnSelection()
     {
         Run(services =>
         {
@@ -135,7 +135,7 @@ public sealed class SalesLogNavigationTests
 
             Assert.Equal(SalesHistoryPanel.PageSize, log.RowCount);
             Assert.Equal(23, log.TotalCount);
-            Assert.Equal("عرض 1–20 من 23", log.PagerText);
+            Assert.Equal("عرض 1–10 من 23", log.PagerText);
             Assert.False(log.CanGoPrevious);
             Assert.True(log.CanGoNext);
             Assert.False(log.ActionsEnabled);
@@ -146,6 +146,12 @@ public sealed class SalesLogNavigationTests
             Assert.True(log.ActionsEnabled);
 
             log.GoToPage(1);
+            Assert.Equal(SalesHistoryPanel.PageSize, log.RowCount);
+            Assert.Equal("عرض 11–20 من 23", log.PagerText);
+            Assert.True(log.CanGoPrevious);
+            Assert.True(log.CanGoNext);
+
+            log.GoToPage(2);
             Assert.Equal(3, log.RowCount);
             Assert.Equal("عرض 21–23 من 23", log.PagerText);
             Assert.False(log.CanGoNext);

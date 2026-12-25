@@ -27,9 +27,28 @@ public sealed class MedicineRepository
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
         var activeFilter = activeOnly ? "AND m.IsActive = 1" : "";
-        var searchFilter = string.IsNullOrWhiteSpace(query)
-            ? ""
-            : "AND (m.ArabicName LIKE @Q OR m.ScientificName LIKE @Q OR m.Barcode LIKE @Q OR m.Category LIKE @Q OR m.Strength LIKE @Q)";
+        var searchFilter = "";
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            var rawTrimmed = query.Trim();
+            var norm = HumanIdRules.NormalizeSearchQuery(rawTrimmed);
+            var hasCanonical = HumanIdRules.TryCanonicalize(rawTrimmed, out var canonical, HumanIdRules.MedicinePrefix);
+            searchFilter = """
+                AND (
+                    m.ArabicName LIKE @RawQ
+                    OR m.ScientificName LIKE @RawQ
+                    OR m.Barcode LIKE @RawQ
+                    OR m.Barcode LIKE @NormQ
+                    OR m.Code LIKE @NormQ
+                    OR (@ExactCode IS NOT NULL AND m.Code = @ExactCode)
+                    OR m.Category LIKE @RawQ
+                    OR m.Strength LIKE @RawQ
+                )
+                """;
+            cmd.Parameters.AddWithValue("@RawQ", $"%{rawTrimmed}%");
+            cmd.Parameters.AddWithValue("@NormQ", $"%{norm}%");
+            cmd.Parameters.AddWithValue("@ExactCode", hasCanonical ? canonical : DBNull.Value);
+        }
 
         cmd.CommandText = $"""
             SELECT
@@ -37,15 +56,14 @@ public sealed class MedicineRepository
                 m.DefaultPurchasePriceMinor, m.SalePriceMinor, m.ReorderLevel,
                 m.IsActive, m.RowVersion, m.CreatedAtUtc, m.UpdatedAtUtc, m.DeletedAtUtc,
                 COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0 AND b.ExpiryDate >= @Today), 0) AS TotalQty,
-                (SELECT MIN(b.ExpiryDate) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0) AS NearestExpiry
+                (SELECT MIN(b.ExpiryDate) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0) AS NearestExpiry,
+                m.Code
             FROM Medicines m
             WHERE m.DeletedAtUtc IS NULL {activeFilter} {searchFilter}
             ORDER BY m.ArabicName ASC;
             """;
 
         cmd.Parameters.AddWithValue("@Today", DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-        if (!string.IsNullOrWhiteSpace(query))
-            cmd.Parameters.AddWithValue("@Q", $"%{query.Trim()}%");
 
         var list = new List<Medicine>();
         using var r = cmd.ExecuteReader();
@@ -56,6 +74,8 @@ public sealed class MedicineRepository
     public Medicine? FindByBarcode(string barcode)
     {
         if (string.IsNullOrWhiteSpace(barcode)) return null;
+        var raw = barcode.Trim();
+        var norm = HumanIdRules.NormalizeSearchQuery(raw);
 
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
@@ -65,13 +85,53 @@ public sealed class MedicineRepository
                 m.DefaultPurchasePriceMinor, m.SalePriceMinor, m.ReorderLevel,
                 m.IsActive, m.RowVersion, m.CreatedAtUtc, m.UpdatedAtUtc, m.DeletedAtUtc,
                 COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0 AND b.ExpiryDate >= @Today), 0) AS TotalQty,
-                (SELECT MIN(b.ExpiryDate) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0) AS NearestExpiry
+                (SELECT MIN(b.ExpiryDate) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0) AS NearestExpiry,
+                m.Code
             FROM Medicines m
-            WHERE m.DeletedAtUtc IS NULL AND m.IsActive = 1 AND m.Barcode = @Barcode
+            WHERE m.DeletedAtUtc IS NULL AND m.IsActive = 1 AND (m.Barcode = @Barcode OR m.Barcode = @NormBarcode)
             LIMIT 1;
             """;
         cmd.Parameters.AddWithValue("@Today", DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-        cmd.Parameters.AddWithValue("@Barcode", barcode.Trim());
+        cmd.Parameters.AddWithValue("@Barcode", raw);
+        cmd.Parameters.AddWithValue("@NormBarcode", norm);
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? MapMedicine(r) : null;
+    }
+
+    /// <summary>
+    /// Exact lookup for POS / quick entry: checks manufacturer barcode first, then short medicine code
+    /// (supporting Arabic-Indic digits, lowercase, and shorthand such as <c>M-1</c> → <c>M-00001</c>).
+    /// </summary>
+    public Medicine? FindByCodeOrBarcode(string codeOrBarcode)
+    {
+        if (string.IsNullOrWhiteSpace(codeOrBarcode)) return null;
+
+        var byBarcode = FindByBarcode(codeOrBarcode);
+        if (byBarcode is not null)
+            return byBarcode;
+
+        var norm = HumanIdRules.NormalizeSearchQuery(codeOrBarcode);
+        var hasCanonical = HumanIdRules.TryCanonicalize(norm, out var canonical, HumanIdRules.MedicinePrefix);
+
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT
+                m.Id, m.Barcode, m.ArabicName, m.ScientificName, m.Category, m.Strength, m.Unit,
+                m.DefaultPurchasePriceMinor, m.SalePriceMinor, m.ReorderLevel,
+                m.IsActive, m.RowVersion, m.CreatedAtUtc, m.UpdatedAtUtc, m.DeletedAtUtc,
+                COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0 AND b.ExpiryDate >= @Today), 0) AS TotalQty,
+                (SELECT MIN(b.ExpiryDate) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0) AS NearestExpiry,
+                m.Code
+            FROM Medicines m
+            WHERE m.DeletedAtUtc IS NULL
+              AND m.IsActive = 1
+              AND (UPPER(m.Code) = UPPER(@Norm) OR (@Canonical IS NOT NULL AND m.Code = @Canonical))
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("@Today", DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("@Norm", norm);
+        cmd.Parameters.AddWithValue("@Canonical", hasCanonical ? canonical : DBNull.Value);
         using var r = cmd.ExecuteReader();
         return r.Read() ? MapMedicine(r) : null;
     }
@@ -86,7 +146,8 @@ public sealed class MedicineRepository
                 m.DefaultPurchasePriceMinor, m.SalePriceMinor, m.ReorderLevel,
                 m.IsActive, m.RowVersion, m.CreatedAtUtc, m.UpdatedAtUtc, m.DeletedAtUtc,
                 COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0), 0) AS TotalQty,
-                (SELECT MIN(b.ExpiryDate) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0) AS NearestExpiry
+                (SELECT MIN(b.ExpiryDate) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0) AS NearestExpiry,
+                m.Code
             FROM Medicines m
             WHERE m.Id = @Id
             LIMIT 1;
@@ -103,7 +164,7 @@ public sealed class MedicineRepository
         cmd.CommandText = $"""
             SELECT b.Id, b.MedicineId, b.BatchNumber, b.ExpiryDate, b.QuantityRemaining,
                    b.UnitCostMinor, b.RowVersion, b.CreatedAtUtc, b.UpdatedAtUtc,
-                   m.ArabicName, m.Barcode
+                   m.ArabicName, m.Barcode, m.Code
             FROM MedicineBatches b
             INNER JOIN Medicines m ON m.Id = b.MedicineId
             WHERE b.MedicineId = @MedicineId {(includeEmpty ? "" : "AND b.QuantityRemaining > 0")}
@@ -139,12 +200,22 @@ public sealed class MedicineRepository
 
                 using var check = conn.CreateCommand();
                 check.Transaction = tx;
-                check.CommandText = "SELECT RowVersion FROM Medicines WHERE Id = @Id;";
+                check.CommandText = "SELECT RowVersion, Code FROM Medicines WHERE Id = @Id;";
                 check.Parameters.AddWithValue("@Id", medicine.Id);
-                var existingVer = check.ExecuteScalar();
+                long? existingVer = null;
+                string? existingCode = null;
+                using (var cr = check.ExecuteReader())
+                {
+                    if (cr.Read())
+                    {
+                        existingVer = cr.GetInt64(0);
+                        existingCode = cr.IsDBNull(1) ? null : cr.GetString(1);
+                    }
+                }
 
                 if (existingVer is null)
                 {
+                    medicine.Code = EntityCodeAllocator.NextMedicine(conn, tx);
                     medicine.RowVersion = 1;
                     medicine.CreatedAtUtc = now;
                     medicine.UpdatedAtUtc = now;
@@ -153,21 +224,23 @@ public sealed class MedicineRepository
                     ins.Transaction = tx;
                     ins.CommandText = """
                         INSERT INTO Medicines (
-                            Id, Barcode, ArabicName, ScientificName, Category, Strength, Unit,
+                            Id, Code, Barcode, ArabicName, ScientificName, Category, Strength, Unit,
                             DefaultPurchasePriceMinor, SalePriceMinor, ReorderLevel,
                             IsActive, RowVersion, CreatedAtUtc, UpdatedAtUtc
                         ) VALUES (
-                            @Id, @Barcode, @ArabicName, @ScientificName, @Category, @Strength, @Unit,
+                            @Id, @Code, @Barcode, @ArabicName, @ScientificName, @Category, @Strength, @Unit,
                             @PurchasePrice, @SalePrice, @ReorderLevel,
                             @IsActive, 1, @Now, @Now
                         );
                         """;
                     BindMedicineParams(ins, medicine, barcode, now);
+                    ins.Parameters.AddWithValue("@Code", medicine.Code);
                     ins.ExecuteNonQuery();
                 }
                 else
                 {
-                    medicine.RowVersion = Convert.ToInt64(existingVer) + 1;
+                    medicine.Code = existingCode ?? medicine.Code;
+                    medicine.RowVersion = existingVer.Value + 1;
                     medicine.UpdatedAtUtc = now;
 
                     using var upd = conn.CreateCommand();
@@ -198,7 +271,8 @@ public sealed class MedicineRepository
                 // schemaVersion 2: payload may include PackagingUnits; base qty remains source of truth elsewhere.
                 SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Medicine, medicine.Id, SyncOperations.Upsert, medicine, schemaVersion: 2);
                 MedicineUnitRepository.EnqueuePackaging(conn, tx, medicine.Id, medicine.PackagingUnits);
-                UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.MedicineSaved, medicine.ArabicName);
+                UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.MedicineSaved,
+                    HumanIdRules.FormatNameWithCode(medicine.ArabicName, medicine.Code));
                 return medicine;
             });
         }
@@ -249,6 +323,21 @@ public sealed class MedicineRepository
         _uow.ExecuteImmediate((conn, tx) =>
         {
             var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryWrite);
+            string? medCode = null;
+            string? medName = null;
+            using (var info = conn.CreateCommand())
+            {
+                info.Transaction = tx;
+                info.CommandText = "SELECT Code, ArabicName FROM Medicines WHERE Id = @Id LIMIT 1;";
+                info.Parameters.AddWithValue("@Id", medicineId);
+                using var ir = info.ExecuteReader();
+                if (ir.Read())
+                {
+                    medCode = ir.IsDBNull(0) ? null : ir.GetString(0);
+                    medName = ir.IsDBNull(1) ? null : ir.GetString(1);
+                }
+            }
+
             var now = UtcClock.NowIso();
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -264,10 +353,12 @@ public sealed class MedicineRepository
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Medicine, medicineId, SyncOperations.Delete, new
             {
                 Id = medicineId,
+                Code = medCode,
                 DeletedAtUtc = now,
                 UpdatedAtUtc = now
             });
-            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.MedicineSaved, medicineId);
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.MedicineSaved,
+                HumanIdRules.FormatNameWithCode(medName, medCode, medCode ?? "دواء محذوف"));
         });
     }
 
@@ -401,6 +492,14 @@ public sealed class MedicineRepository
             };
 
             StockLedger.Insert(conn, tx, movement);
+            using (var medCodeCmd = conn.CreateCommand())
+            {
+                medCodeCmd.Transaction = tx;
+                medCodeCmd.CommandText = "SELECT Code FROM Medicines WHERE Id = @Id LIMIT 1;";
+                medCodeCmd.Parameters.AddWithValue("@Id", medicineId);
+                batch.MedicineCode = medCodeCmd.ExecuteScalar()?.ToString();
+            }
+
             if (movement.QuantityDelta != 0)
             {
                 SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.StockMovement, movement.Id, SyncOperations.Append, new
@@ -411,8 +510,9 @@ public sealed class MedicineRepository
             }
 
             AccountingPoster.PostStockMovement(conn, tx, movement, actor.Id);
+            var adjPrefix = string.IsNullOrWhiteSpace(movement.AdjustmentNumber) ? "" : $"{movement.AdjustmentNumber} · ";
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.StockAdjusted,
-                $"{batch.BatchNumber} {movement.QuantityDelta}");
+                $"{adjPrefix}{batch.BatchNumber} {movement.QuantityDelta}");
             return batch;
         });
     }
@@ -451,7 +551,8 @@ public sealed class MedicineRepository
         UpdatedAtUtc = r.GetString(13),
         DeletedAtUtc = r.IsDBNull(14) ? null : r.GetString(14),
         TotalQuantity = r.GetInt32(15),
-        NearestExpiryDate = r.IsDBNull(16) ? null : r.GetString(16)
+        NearestExpiryDate = r.IsDBNull(16) ? null : r.GetString(16),
+        Code = r.FieldCount > 17 && !r.IsDBNull(17) ? r.GetString(17) : string.Empty
     };
 
     private static MedicineBatch MapBatch(SqliteDataReader r) => new()
@@ -466,6 +567,7 @@ public sealed class MedicineRepository
         CreatedAtUtc = r.GetString(7),
         UpdatedAtUtc = r.GetString(8),
         MedicineArabicName = r.IsDBNull(9) ? null : r.GetString(9),
-        MedicineBarcode = r.IsDBNull(10) ? null : r.GetString(10)
+        MedicineBarcode = r.IsDBNull(10) ? null : r.GetString(10),
+        MedicineCode = r.FieldCount > 11 && !r.IsDBNull(11) ? r.GetString(11) : null
     };
 }

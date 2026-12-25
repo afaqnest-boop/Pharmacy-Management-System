@@ -51,13 +51,15 @@ public sealed class SupplierAccountService
         string paymentMethod,
         string recordedByUserId,
         string? notes = null,
-        string? clientRequestId = null)
+        string? clientRequestId = null,
+        string? financialAccountId = null)
     {
         return CollectPayment(new SupplierPaymentRequest
         {
             SupplierId = supplierId,
             AmountMinor = amountMinor,
             PaymentMethod = paymentMethod,
+            FinancialAccountId = financialAccountId,
             RecordedByUserId = recordedByUserId,
             Notes = notes,
             ClientRequestId = clientRequestId,
@@ -75,13 +77,15 @@ public sealed class SupplierAccountService
         string paymentMethod,
         string recordedByUserId,
         string? notes = null,
-        string? clientRequestId = null)
+        string? clientRequestId = null,
+        string? financialAccountId = null)
     {
         return CollectPayment(new SupplierPaymentRequest
         {
             SupplierId = supplierId,
             AmountMinor = amountMinor,
             PaymentMethod = paymentMethod,
+            FinancialAccountId = financialAccountId,
             RecordedByUserId = recordedByUserId,
             Notes = notes,
             ClientRequestId = clientRequestId,

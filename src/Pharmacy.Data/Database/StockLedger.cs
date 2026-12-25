@@ -17,15 +17,25 @@ public static class StockLedger
             return;
 
         movement.MovementSeq = SqliteUnitOfWork.NextSequence(conn, tx, SequenceName);
+        if (string.Equals(movement.ReferenceType, "Manual", StringComparison.Ordinal))
+        {
+            if (string.IsNullOrWhiteSpace(movement.AdjustmentNumber))
+                movement.AdjustmentNumber = EntityCodeAllocator.NextManualStockAdjustment(conn, tx);
+        }
+        else
+        {
+            movement.AdjustmentNumber = null;
+        }
+
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
             INSERT INTO StockMovements (
                 Id, PharmacyId, DeviceId, MedicineId, BatchId, MovementType,
-                QuantityDelta, UnitCostMinor, ReferenceType, ReferenceId, Notes, OccurredAtUtc, MovementSeq
+                QuantityDelta, UnitCostMinor, ReferenceType, ReferenceId, Notes, OccurredAtUtc, MovementSeq, AdjustmentNumber
             ) VALUES (
                 @Id, @PharmacyId, @DeviceId, @MedicineId, @BatchId, @MovementType,
-                @Delta, @Cost, @RefType, @RefId, @Notes, @OccurredAtUtc, @Seq
+                @Delta, @Cost, @RefType, @RefId, @Notes, @OccurredAtUtc, @Seq, @AdjNumber
             );
             """;
         cmd.Parameters.AddWithValue("@Id", movement.Id);
@@ -41,6 +51,7 @@ public static class StockLedger
         cmd.Parameters.AddWithValue("@Notes", (object?)movement.Notes ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@OccurredAtUtc", movement.OccurredAtUtc);
         cmd.Parameters.AddWithValue("@Seq", movement.MovementSeq);
+        cmd.Parameters.AddWithValue("@AdjNumber", (object?)movement.AdjustmentNumber ?? DBNull.Value);
         cmd.ExecuteNonQuery();
     }
 

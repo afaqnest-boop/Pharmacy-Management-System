@@ -13,7 +13,7 @@ public sealed class AccountingSchemaTests
     {
         using var fx = new TestDatabaseFixture();
         using var conn = fx.Factory.OpenConnection();
-        Assert.Equal(32L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(34L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 28 AND Name = 'FinancialAccountsManagement';"));
         Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 27 AND Name = 'FinancialAccounts';"));
         Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 26 AND Name = 'PurchaseReturnNavKey';"));
@@ -78,7 +78,7 @@ public sealed class AccountingSchemaTests
             new DatabaseInitializer(factory).Initialize();
 
             using var after = factory.OpenConnection();
-            Assert.Equal(32L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+            Assert.Equal(34L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
             Assert.Equal(4L, Scalar(after, "SELECT COUNT(*) FROM FinancialAccounts;"));
             Assert.Equal(checksumBefore, OperationalChecksum(after));
             Assert.Equal(0L, Scalar(after, "SELECT COUNT(*) FROM JournalEntries;"));
@@ -170,6 +170,11 @@ public sealed class AccountingSchemaTests
             DROP TRIGGER IF EXISTS TR_CashReconciliations_ApprovedLock;
             DROP TRIGGER IF EXISTS TR_FinancialTransfers_NoUpdate;
             DROP TRIGGER IF EXISTS TR_FinancialTransfers_NoDelete;
+            ALTER TABLE SalePayments DROP COLUMN FinancialAccountId;
+            ALTER TABLE PurchasePayments DROP COLUMN FinancialAccountId;
+            ALTER TABLE SaleReturns DROP COLUMN FinancialAccountId;
+            ALTER TABLE QuickSaleReturns DROP COLUMN FinancialAccountId;
+            ALTER TABLE PurchaseReturns DROP COLUMN FinancialAccountId;
             DROP TABLE IF EXISTS FinancialTransfers;
             DROP TABLE IF EXISTS CashReconciliations;
             DROP TABLE IF EXISTS CashVouchers;

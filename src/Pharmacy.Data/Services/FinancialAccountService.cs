@@ -29,6 +29,26 @@ public sealed class FinancialAccountService
         return _accounts.List(includeInactive);
     }
 
+    /// <summary>Active accounts a user may choose while posting a payment or refund.</summary>
+    public List<PaymentAccountOption> ListForPayment(User actingUser, string paymentMethod)
+    {
+        OperationAuthorization.Require(actingUser, PharmacyOperation.FinancialAccountsSelect);
+        var method = string.IsNullOrWhiteSpace(paymentMethod) ? PaymentMethods.Cash : paymentMethod.Trim();
+        return _accounts.List(includeInactive: false)
+            .Where(account => FinancialAccountPaymentRules.EligibleForMethod(account, method))
+            .OrderByDescending(account => string.Equals(account.DefaultPaymentMethod, method, StringComparison.Ordinal))
+            .Select(account => new PaymentAccountOption
+            {
+                Id = account.Id,
+                Code = account.Code,
+                NameAr = account.NameAr,
+                Kind = account.Kind,
+                AccountCode = account.AccountCode,
+                IsDefault = string.Equals(account.DefaultPaymentMethod, method, StringComparison.Ordinal)
+            })
+            .ToList();
+    }
+
     public List<LedgerLineRow> GetHistory(User actingUser, string financialAccountId, DateTime? localFrom = null, DateTime? localTo = null)
     {
         OperationAuthorization.Require(actingUser, PharmacyOperation.FinancialAccountsView);

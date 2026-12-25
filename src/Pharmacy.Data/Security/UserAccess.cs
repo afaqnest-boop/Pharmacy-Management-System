@@ -33,7 +33,7 @@ public static class UserAccess
         cmd.Transaction = tx;
         cmd.CommandText = """
             SELECT Id, Username, PasswordHash, FullName, Role, IsActive, RowVersion, UpdatedAtUtc, DeletedAtUtc,
-                   JobDescription, AllowedTabs
+                   JobDescription, AllowedTabs, Code
             FROM Users
             WHERE Id = @Id
             LIMIT 1;
@@ -54,7 +54,8 @@ public static class UserAccess
             UpdatedAtUtc = reader.GetString(7),
             DeletedAtUtc = reader.IsDBNull(8) ? null : reader.GetString(8),
             JobDescription = reader.IsDBNull(9) ? null : reader.GetString(9),
-            AllowedTabs = reader.IsDBNull(10) ? null : reader.GetString(10)
+            AllowedTabs = reader.IsDBNull(10) ? null : reader.GetString(10),
+            Code = reader.IsDBNull(11) ? string.Empty : reader.GetString(11)
         };
     }
 }

@@ -752,6 +752,23 @@ public static class AppTheme
             combo.Height = height;
     }
 
+    /// <summary>Widen a drop-down so the longest item, padding, and arrow stay fully visible.</summary>
+    public static void FitCombo(KryptonComboBox combo)
+    {
+        var font = combo.StateCommon.ComboBox.Content.Font ?? FontRegular(10.5f);
+        var textW = 0;
+        foreach (var item in combo.Items)
+            textW = Math.Max(textW, TextWidth(item?.ToString() ?? "", font));
+        if (!string.IsNullOrEmpty(combo.Text))
+            textW = Math.Max(textW, TextWidth(combo.Text, font));
+        var pad = combo.StateCommon.ComboBox.Content.Padding;
+        var width = Math.Max(120, textW + pad.Horizontal + 40);
+        combo.MinimumSize = new Size(Math.Max(combo.MinimumSize.Width, width), combo.MinimumSize.Height);
+        if (combo.Width < width)
+            combo.Width = width;
+        combo.DropDownWidth = Math.Max(combo.DropDownWidth, width);
+    }
+
     private static void ApplyInputBorder(PaletteBorder border, Color color)
     {
         border.Color1 = color;
@@ -790,10 +807,21 @@ public static class AppTheme
         var font = FontRegular(fontSize);
         // Extra height/padding so first/last digits are not clipped by border or drop button.
         var height = InputHeight(fontSize) + 4;
-        var width = TextWidth("2026/12/12", font) + 110;
+        // Size for the numeric date and for the culture long date Krypton may paint instead.
+        var samples = new[]
+        {
+            "2026/12/28",
+            DateTime.Today.ToString("d"),
+            DateTime.Today.ToString("D"),
+            DateTime.Today.ToString("D", System.Globalization.CultureInfo.GetCultureInfo("ar-EG")),
+            "الأحد، 28 ديسمبر، 2026"
+        };
+        var textW = samples.Max(sample => TextWidth(sample, font));
+        var width = textW + 18 + 18 + 56;
         picker.RightToLeft = RightToLeft.No;
         picker.Format = DateTimePickerFormat.Custom;
         picker.CustomFormat = "yyyy/MM/dd";
+        picker.ShowUpDown = false;
         picker.StateCommon.Back.Color1 = Color.White;
         picker.StateCommon.Border.Color1 = BorderColor;
         picker.StateCommon.Border.Color2 = BorderColor;
@@ -860,7 +888,7 @@ public static class AppTheme
         grid.RowHeadersVisible = false;
         // Fill squeezes Arabic; prefer measured widths + horizontal scroll (see FitArabicGridColumns).
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-        grid.ScrollBars = ScrollBars.Both;
+        grid.ScrollBars = GridScrollBars(grid);
         grid.BackgroundColor = Color.White;
         grid.BorderStyle = BorderStyle.None;
         grid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
@@ -898,8 +926,8 @@ public static class AppTheme
     }
 
     /// <summary>
-    /// Sets Arabic-safe MinimumWidth + FillWeight. Keeps AutoSize Fill so the grid
-    /// still scrolls vertically; horizontal scroll appears only when mins exceed width.
+    /// Sets Arabic-safe MinimumWidth + FillWeight. Keeps AutoSize Fill; horizontal scroll
+    /// appears only when mins exceed width. Grids on a scrolling page keep horizontal-only scrolling.
     /// (Fixed AutoSize=None widths previously broke inventory scrolling.)
     /// </summary>
     public static void FitArabicGridColumns(KryptonDataGridView grid, int maxColWidth = 360)
@@ -907,7 +935,7 @@ public static class AppTheme
         if (grid.Columns.Count == 0)
             return;
 
-        grid.ScrollBars = ScrollBars.Both;
+        grid.ScrollBars = GridScrollBars(grid);
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
         grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
 
@@ -947,6 +975,56 @@ public static class AppTheme
             col.FillWeight = needed;
             col.Resizable = DataGridViewTriState.True;
         }
+    }
+
+    /// <summary>Rows every table must show at once when it has that many records.</summary>
+    public const int MinVisibleGridRows = 10;
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DataGridView, object> HorizontalOnlyGrids = new();
+
+    /// <summary>
+    /// The grid keeps horizontal scrolling only; its page scrolls vertically instead.
+    /// Later <see cref="FitArabicGridColumns"/> calls keep this choice.
+    /// </summary>
+    public static void UseHorizontalGridScroll(DataGridView grid)
+    {
+        HorizontalOnlyGrids.AddOrUpdate(grid, HorizontalOnlyGrids);
+        grid.ScrollBars = ScrollBars.Horizontal;
+    }
+
+    public static bool UsesHorizontalGridScroll(DataGridView grid) =>
+        HorizontalOnlyGrids.TryGetValue(grid, out _);
+
+    public static ScrollBars GridScrollBars(DataGridView grid) =>
+        UsesHorizontalGridScroll(grid) ? ScrollBars.Horizontal : ScrollBars.Both;
+
+    /// <summary>Header + <paramref name="rows"/> rows at the grid's own row height, plus any pager below it.</summary>
+    public static int GridHeightForRows(DataGridView grid, int rows, int pagerHeight = 0) =>
+        GridChromeHeight(grid) + Math.Max(0, rows) * grid.RowTemplate.Height + Math.Max(0, pagerHeight);
+
+    /// <summary>Height that shows <see cref="MinVisibleGridRows"/> complete rows plus any pager below it.</summary>
+    public static int MinimumGridHeight(DataGridView grid, int pagerHeight = 0) =>
+        GridHeightForRows(grid, MinVisibleGridRows, pagerHeight);
+
+    /// <summary>Height that shows every row currently in the grid (one page when paged), using real row heights.</summary>
+    public static int GridHeightForContent(DataGridView grid) =>
+        GridChromeHeight(grid) + grid.Rows.GetRowsHeight(DataGridViewElementStates.Visible);
+
+    private static int GridChromeHeight(DataGridView grid)
+    {
+        var header = grid.ColumnHeadersVisible ? grid.ColumnHeadersHeight : 0;
+        var border = grid.IsHandleCreated ? Math.Max(0, grid.Height - grid.ClientSize.Height) : grid.BorderStyle == BorderStyle.None ? 0 : 2;
+        return header + border + HorizontalScrollReserve(grid) + 1;
+    }
+
+    private static int HorizontalScrollReserve(DataGridView grid)
+    {
+        if (grid.ScrollBars is not (ScrollBars.Horizontal or ScrollBars.Both))
+            return 0;
+        var columnsW = grid.Columns.GetColumnsWidth(DataGridViewElementStates.Visible)
+                       + (grid.RowHeadersVisible ? grid.RowHeadersWidth : 0);
+        var hBarShown = grid.Controls.OfType<HScrollBar>().Any(bar => bar.Visible);
+        return hBarShown || columnsW > grid.ClientSize.Width ? SystemInformation.HorizontalScrollBarHeight : 0;
     }
 
     public static Panel CreateCardPanel(Padding? padding = null)

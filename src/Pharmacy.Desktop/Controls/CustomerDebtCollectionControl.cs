@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
@@ -10,8 +11,6 @@ namespace Pharmacy.Desktop.Controls;
 
 public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScreen
 {
-    /// <summary>The form is a focused task, so it keeps a readable width instead of stretching across a wide window.</summary>
-    private const int GridHeight = 160;
     private bool _restoringRtl;
     private bool _layingOut;
     private const int SectionGap = 10;
@@ -24,12 +23,18 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
     private readonly Label _lblRemaining = new();
     private readonly KryptonNumericUpDown _numAmount = new();
     private readonly KryptonComboBox _cmbMethod = new();
+    private readonly KryptonComboBox _cmbAccount = new();
+    private readonly Label _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
+    private readonly List<PaymentAccountOption> _accounts = [];
+    private CapturedGridPager _matchesPager = null!;
+    private Panel _matchesHost = null!;
     private readonly KryptonButton _btnCollect = new() { Text = "تسجيل التحصيل" };
     private readonly List<Customer> _matches = [];
     private readonly Panel _stage;
     private readonly Panel _card;
     private readonly SummaryCard _summary;
     private readonly TableLayoutPanel _payment;
+    private readonly Panel _accountRow;
     private readonly Panel _buttonRow;
     private readonly List<Label> _captions = [];
     private Customer? _selected;
@@ -74,6 +79,12 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Rectangle MethodBounds => RectOf(_cmbMethod);
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Rectangle AccountBounds => RectOf(_cmbAccount);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string? FinancialAccountId => PaymentAccountUi.SelectedId(_cmbAccount, _accounts);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> AccountNames => _accounts.Select(a => a.NameAr).ToList();
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Rectangle CollectButtonBounds => RectOf(_btnCollect);
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Rectangle SummaryBounds => RectOf(_summary);
@@ -116,7 +127,8 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         // Side margins are applied by LayoutCard so they can respond to the available width.
         Padding = Padding.Empty;
 
-        _stage = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, AutoScroll = true, RightToLeft = RightToLeft.No };
+        var stage = new PageScrollPanel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, RightToLeft = RightToLeft.No };
+        _stage = stage;
         _card = new Panel
         {
             BackColor = Color.White,
@@ -126,13 +138,13 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         _stage.Controls.Add(_card);
 
         // ---- search ----
-        var searchCaption = MakeCaption("ابحث باسم العميل أو الهاتف");
+        var searchCaption = MakeCaption("ابحث باسم العميل أو الهاتف أو الرمز");
         searchCaption.Dock = DockStyle.Top;
         AppTheme.StyleTextBox(_txtSearch, 10.5f);
         _txtSearch.Dock = DockStyle.Top;
         _txtSearch.RightToLeft = RightToLeft.Yes;
         // Placeholder: regular weight, muted, reading edge on the right, clear of the rounded border.
-        _txtSearch.CueHint.CueHintText = "ابحث باسم العميل أو الهاتف";
+        _txtSearch.CueHint.CueHintText = "ابحث باسم العميل أو الهاتف أو الرمز";
         _txtSearch.CueHint.Font = AppTheme.FontRegular(10.5f);
         _txtSearch.CueHint.Color1 = AppTheme.TextMuted;
         _txtSearch.CueHint.TextH = PaletteRelativeAlign.Near;
@@ -151,19 +163,23 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         };
 
         _gridMatches.Dock = DockStyle.Top;
-        _gridMatches.Height = GridHeight;
         _gridMatches.ReadOnly = true;
         AppTheme.StyleDataGrid(_gridMatches);
+        AppTheme.UseHorizontalGridScroll(_gridMatches);
+        stage.ForwardGridWheel(_gridMatches);
+        _gridMatches.RowsAdded += (_, _) => RequestLayoutCard();
+        _gridMatches.RowsRemoved += (_, _) => RequestLayoutCard();
         _gridMatches.RightToLeft = RightToLeft.Yes;
         _gridMatches.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         _gridMatches.MultiSelect = false;
-        AddColumn("Name", "العميل", 50);
-        AddColumn("Phone", "الهاتف", 25);
-        AddColumn("Debt", "الدين المستحق", 25);
+        AddColumn("Code", "الرمز", 20);
+        AddColumn("Name", "العميل", 38);
+        AddColumn("Phone", "الهاتف", 21);
+        AddColumn("Debt", "الدين المستحق", 21);
         _gridMatches.CellClick += (_, e) =>
         {
             if (e.RowIndex >= 0)
-                SelectMatch(e.RowIndex);
+                SelectMatch(_matchesPager.AbsoluteIndex(e.RowIndex));
         };
         _gridMatches.VisibleChanged += (_, _) => LayoutCard();
 
@@ -194,6 +210,7 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         _numAmount.MaximumSize = new Size(4096, fieldH);
         _cmbMethod.MinimumSize = new Size(0, fieldH);
         _cmbMethod.MaximumSize = new Size(4096, fieldH);
+        _cmbMethod.SelectedIndexChanged += (_, _) => RefreshAccounts();
         _payment = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -214,6 +231,26 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
             control.Margin = column == 0 ? new Padding(0, 0, 8, 0) : new Padding(8, 0, 0, 0);
             _payment.Controls.Add(control, column, row);
         }
+
+        var accountCaption = MakeCaption("الحساب المالي");
+        AppTheme.StyleCombo(_cmbAccount, 10.5f);
+        _cmbAccount.DropDownStyle = ComboBoxStyle.DropDownList;
+        _cmbAccount.RightToLeft = RightToLeft.No;
+        _cmbAccount.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
+        _cmbAccount.MinimumSize = new Size(0, fieldH);
+        _cmbAccount.MaximumSize = new Size(4096, fieldH);
+        _lblAccountIssue.Dock = DockStyle.Top;
+        _accountRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = accountCaption.Height + fieldH + 6,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No
+        };
+        accountCaption.Dock = DockStyle.Top;
+        _cmbAccount.Dock = DockStyle.Top;
+        _accountRow.Controls.Add(_cmbAccount);
+        _accountRow.Controls.Add(accountCaption);
 
         // ---- action: sized to its label, at the reading start, not stretched over the card ----
         AppTheme.StyleSuccessButton(_btnCollect, 10.5f);
@@ -237,16 +274,25 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         _card.Controls.Add(_lblRemaining);
         _card.Controls.Add(_buttonRow);
         _card.Controls.Add(Spacer());
+        _card.Controls.Add(_lblAccountIssue);
+        _card.Controls.Add(_accountRow);
+        _card.Controls.Add(Spacer());
         _card.Controls.Add(_payment);
         _card.Controls.Add(Spacer());
         _card.Controls.Add(_summary);
         _card.Controls.Add(Spacer());
-        _card.Controls.Add(_gridMatches);
+        var matchesHost = new Panel { Dock = DockStyle.Top, BackColor = Color.White };
+        _gridMatches.Dock = DockStyle.Fill;
+        matchesHost.Controls.Add(_gridMatches);
+        _matchesPager = CapturedGridPager.Attach(matchesHost, _gridMatches);
+        _matchesHost = matchesHost;
+        _card.Controls.Add(matchesHost);
         _card.Controls.Add(_txtSearch);
         _card.Controls.Add(searchCaption);
         Controls.Add(_stage);
 
         ClearSelection();
+        RefreshAccounts();
 
         // PolishText and some resize paths flip labels back to LTR, which moves the colon and full stop to the wrong end.
         _stage.Resize += (_, _) => { RestoreRtl(); LayoutCard(); };
@@ -283,6 +329,13 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
             PaymentMethods.Other => 3,
             _ => 0
         };
+    }
+
+    public void SetAccountForTests(string financialAccountId)
+    {
+        var index = _accounts.FindIndex(a => a.Id == financialAccountId);
+        if (index >= 0)
+            _cmbAccount.SelectedIndex = index;
     }
 
     public void CollectForTests()
@@ -351,14 +404,15 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
                     _stage.AutoScrollMargin = new Size(0, margin);
                 var width = CardWidth(available);
 
-                // Content height with the matches list at its base height; any spare workspace height goes to that list.
-                if (_gridMatches.Height != GridHeight)
-                    _gridMatches.Height = GridHeight;
+                // Content height with the matches list showing every row of its page; any spare workspace height goes to that list.
+                var matchesH = MatchesHostHeight();
+                if (_matchesHost.Height != matchesH)
+                    _matchesHost.Height = matchesH;
                 var content = _card.Padding.Vertical + _card.Controls.Cast<Control>().Where(c => c.Visible).Sum(c => c.Height);
                 var workspace = availableHeight - 2 * margin;
                 var height = Math.Max(content, workspace);
-                if (_gridMatches.Visible && height > content)
-                    _gridMatches.Height = GridHeight + (height - content);
+                if (_matchesHost.Visible && height > content)
+                    _matchesHost.Height = matchesH + (height - content);
                 _card.SetBounds(Math.Max(0, (available - width) / 2), margin, width, height);
                 PlaceCollectButton();
                 // AutoScroll only retires a stale scrollbar once it re-lays out.
@@ -371,6 +425,24 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         {
             _layingOut = false;
         }
+    }
+
+    /// <summary>Matches list height for the rows on the current page (up to ten) plus its pager.</summary>
+    private int MatchesHostHeight() =>
+        AppTheme.GridHeightForRows(_gridMatches, Math.Max(1, _gridMatches.Rows.GetRowCount(DataGridViewElementStates.Visible)), _matchesPager.Bar.Height);
+
+    private bool _layoutCardQueued;
+
+    private void RequestLayoutCard()
+    {
+        if (_layoutCardQueued || !IsHandleCreated)
+            return;
+        _layoutCardQueued = true;
+        BeginInvoke(() =>
+        {
+            _layoutCardQueued = false;
+            LayoutCard();
+        });
     }
 
     private void PlaceCollectButton()
@@ -394,6 +466,7 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         var query = _txtSearch.Text.Trim();
         if (string.IsNullOrWhiteSpace(query))
         {
+            _matchesHost.Visible = false;
             _gridMatches.Visible = false;
             return;
         }
@@ -403,10 +476,13 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         foreach (var customer in _matches)
         {
             _gridMatches.Rows.Add(
+                string.IsNullOrWhiteSpace(customer.Code) ? "—" : customer.Code,
                 customer.Name,
                 string.IsNullOrWhiteSpace(customer.Phone) ? "—" : customer.Phone,
                 Money.Format(customer.BalanceMinor, cur));
         }
+        _matchesPager.Capture(resetPage: true);
+        _matchesHost.Visible = _matches.Count > 0;
         _gridMatches.Visible = _matches.Count > 0;
     }
 
@@ -433,6 +509,7 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         _numAmount.Maximum = Math.Max(0.01m, Money.ToDecimal(Math.Max(OutstandingMinor, 1)));
         _numAmount.Value = OutstandingMinor > 0 ? Money.ToDecimal(OutstandingMinor) : 0;
         _btnCollect.Enabled = OutstandingMinor > 0;
+        _matchesHost.Visible = false;
         _gridMatches.Visible = false;
         _summary.Selected = true;
     }
@@ -446,6 +523,7 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         _lblOutstanding.Text = "—";
         _lblRemaining.Text = "";
         _btnCollect.Enabled = false;
+        _matchesHost.Visible = false;
         _gridMatches.Visible = false;
         _summary.Selected = false;
     }
@@ -466,12 +544,17 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
             Notify("مبلغ الدفعة أكبر من الدين المستحق.");
             return;
         }
+        if (string.IsNullOrWhiteSpace(FinancialAccountId))
+        {
+            Notify(FinancialAccountPaymentRules.NoEligibleAccountMessage);
+            return;
+        }
 
         var cur = _services.CurrentSettings.CurrencySymbol;
         var remainingAfter = OutstandingMinor - amount;
         LastProceedPrompt =
             $"هل تريد تسجيل التحصيل؟\n" +
-            $"العميل: {_selected.Name}\n" +
+            $"العميل: {HumanIdRules.FormatNameWithCode(_selected.Name, _selected.Code)}\n" +
             $"المبلغ المستلم: {Money.Format(amount, cur)}\n" +
             $"طريقة الدفع: {SalePaymentRules.DescribePaymentMethod(MethodCode())}\n" +
             $"الدين المتبقي بعد التحصيل: {Money.Format(remainingAfter, cur)}";
@@ -488,12 +571,20 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         _busy = true;
         try
         {
+            var accountId = FinancialAccountId;
+            if (string.IsNullOrWhiteSpace(accountId))
+            {
+                Notify(FinancialAccountPaymentRules.NoEligibleAccountMessage);
+                return;
+            }
+
             _services.CustomerAccounts.CollectOutstandingDebt(
                 _selected.Id,
                 amount,
                 MethodCode(),
                 _services.RequireUserId(),
-                clientRequestId: _clientRequestId);
+                clientRequestId: _clientRequestId,
+                financialAccountId: accountId);
             _services.SyncCoordinator.NotifyLocalChange();
             _clientRequestId = Guid.NewGuid().ToString("D");
             SelectCustomer(_selected.Id);
@@ -529,6 +620,16 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         if (SuppressDialogsForTests)
             return;
         AppTheme.ShowRtlMessage(this, message, caption);
+    }
+
+    private void RefreshAccounts()
+    {
+        _accounts.Clear();
+        _accounts.AddRange(PaymentAccountUi.Load(_services, MethodCode()));
+        PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, enabled: true);
+        if (_accountRow is not null)
+            _accountRow.Height = Math.Max(_accountRow.Height, _cmbAccount.Height + 36);
+        LayoutCard();
     }
 
     private string MethodCode() => _cmbMethod.SelectedIndex switch

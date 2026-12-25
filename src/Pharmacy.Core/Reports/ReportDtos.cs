@@ -22,9 +22,15 @@ public sealed class SaleReportRow
     public string SaleId { get; set; } = string.Empty;
     public string InvoiceNumber { get; set; } = string.Empty;
     public string SaleDateUtc { get; set; } = string.Empty;
+    public string? CustomerCode { get; set; }
     public string CustomerName { get; set; } = string.Empty;
+    public string? CashierCode { get; set; }
     public string CashierName { get; set; } = string.Empty;
     public string PaymentMethod { get; set; } = string.Empty;
+    public string? FinancialAccountId { get; set; }
+    public string? FinancialAccountCode { get; set; }
+    public string? FinancialAccountNameAr { get; set; }
+    public bool FinancialAccountIsActive { get; set; } = true;
     public int TotalUnits { get; set; }
     public long SubtotalMinor { get; set; }
     public long DiscountMinor { get; set; }
@@ -54,8 +60,10 @@ public sealed class PurchaseReportRow
     public string PurchaseId { get; set; } = string.Empty;
     public string InvoiceNumber { get; set; } = string.Empty;
     public string PurchaseDateUtc { get; set; } = string.Empty;
+    public string? SupplierCode { get; set; }
     public string SupplierName { get; set; } = string.Empty;
     public string SupplierInvoiceRef { get; set; } = string.Empty;
+    public string? RecordedByCode { get; set; }
     public string RecordedByName { get; set; } = string.Empty;
     public int TotalUnits { get; set; }
     public long SubtotalMinor { get; set; }
@@ -97,6 +105,7 @@ public sealed class DailyFinancialPoint
 public sealed class TopSellingMedicineRow
 {
     public string MedicineId { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
     public string ArabicName { get; set; } = string.Empty;
     public int TotalQuantitySold { get; set; }
     public long TotalRevenueMinor { get; set; }
@@ -139,6 +148,7 @@ public sealed class ReportRefundTotal
 public sealed class EmployeeSalesReportRow
 {
     public string CashierUserId { get; set; } = string.Empty;
+    public string CashierCode { get; set; } = string.Empty;
     public string CashierName { get; set; } = string.Empty;
     public int InvoiceCount { get; set; }
     public int DiscountedInvoiceCount { get; set; }
@@ -175,6 +185,7 @@ public sealed class EmployeeSalesReportSummary
 public sealed class StockAlertItem
 {
     public string MedicineId { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
     public string? Barcode { get; set; }
     public string ArabicName { get; set; } = string.Empty;
     public string? Category { get; set; }
@@ -187,6 +198,7 @@ public sealed class ExpiryAlertItem
 {
     public string BatchId { get; set; } = string.Empty;
     public string MedicineId { get; set; } = string.Empty;
+    public string MedicineCode { get; set; } = string.Empty;
     public string ArabicName { get; set; } = string.Empty;
     public string BatchNumber { get; set; } = string.Empty;
     public string ExpiryDate { get; set; } = string.Empty;

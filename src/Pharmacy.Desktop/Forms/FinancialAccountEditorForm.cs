@@ -21,6 +21,7 @@ public sealed class FinancialAccountEditorForm : KryptonForm
     private readonly KryptonComboBox _cmbDefault = new();
     private readonly KryptonCheckBox _chkNegative = new() { Text = "السماح برصيد سالب" };
     private readonly KryptonNumericUpDown _numOpening = new();
+    private readonly Label _lblSubtitle = new();
     private readonly Label _lblPreview = new();
     private readonly Label _lblReserved = new();
     private readonly Label _lblError = new();
@@ -56,6 +57,7 @@ public sealed class FinancialAccountEditorForm : KryptonForm
     public bool PreviewValid { get; private set; } = true;
     public string ReservedDefaultsText => _lblReserved.Text.TrimStart('\u200F');
     public string ErrorText => _lblError.Text.TrimStart('\u200F');
+    public string CodeSubtitleText => _lblSubtitle.Text.TrimStart('\u200F');
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string SelectedKind
@@ -170,6 +172,10 @@ public sealed class FinancialAccountEditorForm : KryptonForm
             body.SetColumnSpan(c, 2);
         }
 
+        _lblSubtitle.Text = editing is null
+            ? "\u200Fرمز الحساب القصير: يُولَّد تلقائياً عند الإنشاء"
+            : $"\u200Fرمز الحساب: {editing.Code}  ·  رمز الدفتر المحاسبي: {FinancialAccountRules.DisplayCode(editing.AccountCode)}";
+        AddWide(Note(_lblSubtitle, AppTheme.TextMuted, 10f));
         AddField("اسم الحساب", _txtName);
         AddField("النوع", _cmbKind);
         AddField("اسم البنك / المزوّد", _txtBank);

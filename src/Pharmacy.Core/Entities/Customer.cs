@@ -3,6 +3,7 @@ namespace Pharmacy.Core.Entities;
 public sealed class Customer
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("D");
+    public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? Phone { get; set; }
     public string? Address { get; set; }

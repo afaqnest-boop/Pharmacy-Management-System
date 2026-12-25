@@ -68,7 +68,23 @@ public sealed class CashboxRepository
         var userFilter = string.IsNullOrWhiteSpace(responsibleUserId) ? "" : "AND e.ResponsibleUserId = @UserId";
         cmd.CommandText = $"""
             SELECT e.EntryDateUtc, e.BusinessDate, e.JournalSeq, l.DebitMinor, l.CreditMinor,
-                   e.Description, l.PaymentMethod, COALESCE(u.FullName, ''), e.SourceType, e.SourceId
+                   e.Description, l.PaymentMethod, COALESCE(u.FullName, ''), e.SourceType, e.SourceId,
+                   CASE e.SourceType
+                       WHEN 'Sale' THEN (SELECT InvoiceNumber FROM Sales WHERE Id = e.SourceId)
+                       WHEN 'SaleVoid' THEN (SELECT InvoiceNumber FROM Sales WHERE Id = e.SourceId)
+                       WHEN 'SalePayment' THEN (SELECT PaymentNumber FROM SalePayments WHERE Id = e.SourceId)
+                       WHEN 'SaleReturn' THEN (SELECT ReturnNumber FROM SaleReturns WHERE Id = e.SourceId)
+                       WHEN 'QuickSaleReturn' THEN (SELECT ReturnNumber FROM QuickSaleReturns WHERE Id = e.SourceId)
+                       WHEN 'Purchase' THEN (SELECT InvoiceNumber FROM Purchases WHERE Id = e.SourceId)
+                       WHEN 'PurchasePayment' THEN (SELECT PaymentNumber FROM PurchasePayments WHERE Id = e.SourceId)
+                       WHEN 'PurchaseReturn' THEN (SELECT ReturnNumber FROM PurchaseReturns WHERE Id = e.SourceId)
+                       WHEN 'CashVoucher' THEN (SELECT VoucherNumber FROM CashVouchers WHERE Id = e.SourceId)
+                       WHEN 'FinancialTransfer' THEN (SELECT TransferNumber FROM FinancialTransfers WHERE Id = e.SourceId)
+                       WHEN 'CashReconciliation' THEN (SELECT ReconciliationNumber FROM CashReconciliations WHERE Id = e.SourceId)
+                       WHEN 'StockMovement' THEN (SELECT AdjustmentNumber FROM StockMovements WHERE Id = e.SourceId)
+                       WHEN 'FinancialAccountOpening' THEN (SELECT Code FROM FinancialAccounts WHERE Id = e.SourceId)
+                       ELSE e.EntryNumber
+                   END AS RefNumber
             FROM JournalLines l
             INNER JOIN Accounts a ON a.Id = l.AccountId
             INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
@@ -104,6 +120,7 @@ public sealed class CashboxRepository
                 ResponsibleName = reader.GetString(7),
                 SourceType = reader.GetString(8),
                 SourceId = reader.GetString(9),
+                ReferenceNumber = reader.FieldCount > 10 && !reader.IsDBNull(10) ? reader.GetString(10) : string.Empty,
                 RunningBalanceMinor = running
             });
         }
@@ -149,10 +166,12 @@ public sealed class CashboxRepository
         cmd.CommandText = """
             SELECT v.Id, v.VoucherNumber, v.VoucherType, v.VoucherDateUtc, v.BusinessDate, v.AmountMinor,
                    v.PaymentMethod, v.CategoryId, c.NameAr, v.PartyName, v.Description, v.ResponsibleUserId,
-                   COALESCE(u.FullName, ''), v.ClientRequestId, v.ReversesVoucherId, v.ReversalReason, v.JournalEntryId
+                   COALESCE(u.FullName, ''), v.ClientRequestId, v.ReversesVoucherId, v.ReversalReason, v.JournalEntryId,
+                   v.FinancialAccountId, fa.NameAr, fa.IsActive, fa.Code, COALESCE(u.Code, '')
             FROM CashVouchers v
             INNER JOIN VoucherCategories c ON c.Id = v.CategoryId
             LEFT JOIN Users u ON u.Id = v.ResponsibleUserId
+            LEFT JOIN FinancialAccounts fa ON fa.Id = v.FinancialAccountId
             ORDER BY v.VoucherDateUtc DESC
             LIMIT @Limit;
             """;
@@ -244,11 +263,18 @@ public sealed class CashboxRepository
             };
             var seq = SqliteUnitOfWork.NextSequence(conn, tx, $"{prefix}_{year}");
             var method = request.VoucherType == CashVoucherTypes.Transfer ? PaymentMethods.Cash : request.PaymentMethod.Trim();
+            ResolvedPaymentAccount? resolved = null;
+            if (request.VoucherType != CashVoucherTypes.Transfer)
+            {
+                resolved = FinancialAccountPaymentResolver.Resolve(
+                    conn, tx, method, request.FinancialAccountId, request.AmountMinor,
+                    outgoing: request.VoucherType == CashVoucherTypes.Payment);
+            }
 
             List<JournalLineDraft> lines = request.VoucherType switch
             {
-                CashVoucherTypes.Receipt => PostingRules.ReceiptVoucher(request.AmountMinor, method, category.AccountCode),
-                CashVoucherTypes.Payment => PostingRules.PaymentVoucher(request.AmountMinor, method, category.AccountCode),
+                CashVoucherTypes.Receipt => PostingRules.ReceiptVoucher(request.AmountMinor, method, category.AccountCode, resolved!.AccountCode),
+                CashVoucherTypes.Payment => PostingRules.PaymentVoucher(request.AmountMinor, method, category.AccountCode, resolved!.AccountCode),
                 _ => PostingRules.Transfer(request.AmountMinor, request.CashToBank)
             };
 
@@ -272,11 +298,14 @@ public sealed class CashboxRepository
                 BusinessDate = LedgerWriter.BusinessDate(now),
                 AmountMinor = request.AmountMinor,
                 PaymentMethod = method,
+                FinancialAccountId = resolved?.FinancialAccountId,
+                LedgerAccountCode = resolved?.AccountCode,
                 CategoryId = category.Id,
                 CategoryNameAr = category.NameAr,
                 PartyName = string.IsNullOrWhiteSpace(request.PartyName) ? null : request.PartyName.Trim(),
                 Description = request.Description.Trim(),
                 ResponsibleUserId = actor.Id,
+                ResponsibleCode = actor.Code,
                 ResponsibleFullName = actor.FullName,
                 ClientRequestId = request.ClientRequestId.Trim(),
                 JournalEntryId = entryId
@@ -291,6 +320,7 @@ public sealed class CashboxRepository
             };
             UserActivityRepository.Insert(conn, tx, actor.Id, action, voucher.VoucherNumber);
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.CashVoucher, voucher.Id, SyncOperations.Append, voucher);
+            FinancialAccountLabelLookup.Apply(conn, tx, voucher);
             return voucher;
         });
     }
@@ -344,11 +374,13 @@ public sealed class CashboxRepository
                 BusinessDate = LedgerWriter.BusinessDate(now),
                 AmountMinor = original.AmountMinor,
                 PaymentMethod = original.PaymentMethod,
+                FinancialAccountId = original.FinancialAccountId,
                 CategoryId = original.CategoryId,
                 CategoryNameAr = original.CategoryNameAr,
                 PartyName = original.PartyName,
                 Description = "عكس " + original.VoucherNumber,
                 ResponsibleUserId = actor.Id,
+                ResponsibleCode = actor.Code,
                 ResponsibleFullName = actor.FullName,
                 ClientRequestId = request.ClientRequestId.Trim(),
                 ReversesVoucherId = original.Id,
@@ -359,6 +391,7 @@ public sealed class CashboxRepository
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.CashVoucherReversed,
                 $"{original.VoucherNumber}: {request.Reason.Trim()}");
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.CashVoucher, reversal.Id, SyncOperations.Append, reversal);
+            FinancialAccountLabelLookup.Apply(conn, tx, reversal);
             return reversal;
         });
     }
@@ -382,9 +415,11 @@ public sealed class CashboxRepository
 
             var through = LedgerWriter.MaxJournalSeq(conn, tx);
             var expected = LedgerWriter.CashBalanceThrough(conn, tx, through);
+            var reconciliationNumber = EntityCodeAllocator.NextCashReconciliation(conn, tx);
             var record = new CashReconciliationRecord
             {
                 Id = Guid.NewGuid().ToString("D"),
+                ReconciliationNumber = reconciliationNumber,
                 BusinessDate = businessDate,
                 CountedAtUtc = now,
                 CountedByUserId = actor.Id,
@@ -400,15 +435,16 @@ public sealed class CashboxRepository
             ins.Transaction = tx;
             ins.CommandText = """
                 INSERT INTO CashReconciliations (
-                    Id, CashboxId, BusinessDate, CountedAtUtc, CountedByUserId, ThroughJournalSeq,
+                    Id, ReconciliationNumber, CashboxId, BusinessDate, CountedAtUtc, CountedByUserId, ThroughJournalSeq,
                     ExpectedMinor, CountedMinor, DifferenceMinor, DenominationsJson, Notes,
                     IsDayClose, ClientRequestId, CreatedAtUtc)
                 VALUES (
-                    @Id, @Cashbox, @Date, @Now, @UserId, @Seq,
+                    @Id, @ReconciliationNumber, @Cashbox, @Date, @Now, @UserId, @Seq,
                     @Expected, @Counted, @Diff, @Denom, @Notes,
                     @Close, @Client, @Now);
                 """;
             ins.Parameters.AddWithValue("@Id", record.Id);
+            ins.Parameters.AddWithValue("@ReconciliationNumber", record.ReconciliationNumber);
             ins.Parameters.AddWithValue("@Cashbox", MainCashboxId);
             ins.Parameters.AddWithValue("@Date", record.BusinessDate);
             ins.Parameters.AddWithValue("@Now", now);
@@ -424,7 +460,7 @@ public sealed class CashboxRepository
             ins.ExecuteNonQuery();
 
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.CashCountRecorded,
-                $"متوقع {expected} معدود {request.CountedMinor}");
+                $"{record.ReconciliationNumber}: متوقع {expected} معدود {request.CountedMinor}");
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.CashReconciliation, record.Id, SyncOperations.Append, record);
             return record;
         });
@@ -440,14 +476,16 @@ public sealed class CashboxRepository
             if (!string.IsNullOrWhiteSpace(record.ApprovedAtUtc))
                 throw new InvalidOperationException(AlreadyApprovedMessage);
 
+            var recLabel = string.IsNullOrWhiteSpace(record.ReconciliationNumber) ? record.BusinessDate : record.ReconciliationNumber;
             string? adjustmentId = null;
             if (record.DifferenceMinor != 0)
             {
+                var baseDesc = record.DifferenceMinor < 0 ? "عجز الصندوق" : "زيادة الصندوق";
                 adjustmentId = LedgerWriter.Post(conn, tx, new JournalEntryDraft
                 {
                     SourceType = JournalSourceTypes.CashReconciliation,
                     SourceId = record.Id,
-                    Description = record.DifferenceMinor < 0 ? "عجز الصندوق" : "زيادة الصندوق",
+                    Description = $"{baseDesc} ({recLabel})",
                     ResponsibleUserId = actor.Id,
                     Lines = PostingRules.Reconciliation(record.DifferenceMinor)
                 });
@@ -476,7 +514,7 @@ public sealed class CashboxRepository
                 UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.DayClosed, record.BusinessDate);
             }
 
-            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.CashReconciliationApproved, record.Id);
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.CashReconciliationApproved, recLabel);
             record.ApprovedByUserId = actor.Id;
             record.ApprovedAtUtc = now;
             record.AdjustmentEntryId = adjustmentId;
@@ -491,7 +529,7 @@ public sealed class CashboxRepository
         cmd.CommandText = """
             SELECT Id, BusinessDate, CountedAtUtc, CountedByUserId, ThroughJournalSeq,
                    ExpectedMinor, CountedMinor, DifferenceMinor, Notes, IsDayClose,
-                   ApprovedByUserId, ApprovedAtUtc, AdjustmentEntryId
+                   ApprovedByUserId, ApprovedAtUtc, AdjustmentEntryId, ReconciliationNumber
             FROM CashReconciliations
             ORDER BY CountedAtUtc DESC
             LIMIT @Limit;
@@ -590,11 +628,11 @@ public sealed class CashboxRepository
             INSERT INTO CashVouchers (
                 Id, VoucherNumber, VoucherType, VoucherDateUtc, BusinessDate, AmountMinor, PaymentMethod,
                 CategoryId, PartyName, Description, ResponsibleUserId, ClientRequestId,
-                ReversesVoucherId, ReversalReason, JournalEntryId, CreatedAtUtc)
+                ReversesVoucherId, ReversalReason, JournalEntryId, CreatedAtUtc, FinancialAccountId)
             VALUES (
                 @Id, @Number, @Type, @Date, @Business, @Amount, @Method,
                 @Category, @Party, @Description, @UserId, @Client,
-                @Reverses, @Reason, @Entry, @Date);
+                @Reverses, @Reason, @Entry, @Date, @FinancialAccountId);
             """;
         cmd.Parameters.AddWithValue("@Id", voucher.Id);
         cmd.Parameters.AddWithValue("@Number", voucher.VoucherNumber);
@@ -611,6 +649,7 @@ public sealed class CashboxRepository
         cmd.Parameters.AddWithValue("@Reverses", (object?)voucher.ReversesVoucherId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Reason", (object?)voucher.ReversalReason ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Entry", (object?)voucher.JournalEntryId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@FinancialAccountId", (object?)voucher.FinancialAccountId ?? DBNull.Value);
         cmd.ExecuteNonQuery();
     }
 
@@ -631,10 +670,12 @@ public sealed class CashboxRepository
         cmd.CommandText = """
             SELECT v.Id, v.VoucherNumber, v.VoucherType, v.VoucherDateUtc, v.BusinessDate, v.AmountMinor,
                    v.PaymentMethod, v.CategoryId, c.NameAr, v.PartyName, v.Description, v.ResponsibleUserId,
-                   COALESCE(u.FullName, ''), v.ClientRequestId, v.ReversesVoucherId, v.ReversalReason, v.JournalEntryId
+                   COALESCE(u.FullName, ''), v.ClientRequestId, v.ReversesVoucherId, v.ReversalReason, v.JournalEntryId,
+                   v.FinancialAccountId, fa.NameAr, fa.IsActive, fa.Code, COALESCE(u.Code, '')
             FROM CashVouchers v
             INNER JOIN VoucherCategories c ON c.Id = v.CategoryId
             LEFT JOIN Users u ON u.Id = v.ResponsibleUserId
+            LEFT JOIN FinancialAccounts fa ON fa.Id = v.FinancialAccountId
             WHERE v.Id = @Id LIMIT 1;
             """;
         cmd.Parameters.AddWithValue("@Id", id);
@@ -678,7 +719,7 @@ public sealed class CashboxRepository
         cmd.CommandText = """
             SELECT Id, BusinessDate, CountedAtUtc, CountedByUserId, ThroughJournalSeq,
                    ExpectedMinor, CountedMinor, DifferenceMinor, Notes, IsDayClose,
-                   ApprovedByUserId, ApprovedAtUtc, AdjustmentEntryId
+                   ApprovedByUserId, ApprovedAtUtc, AdjustmentEntryId, ReconciliationNumber
             FROM CashReconciliations WHERE Id = @Id LIMIT 1;
             """;
         cmd.Parameters.AddWithValue("@Id", id);
@@ -704,7 +745,12 @@ public sealed class CashboxRepository
         ClientRequestId = reader.IsDBNull(13) ? null : reader.GetString(13),
         ReversesVoucherId = reader.IsDBNull(14) ? null : reader.GetString(14),
         ReversalReason = reader.IsDBNull(15) ? null : reader.GetString(15),
-        JournalEntryId = reader.IsDBNull(16) ? null : reader.GetString(16)
+        JournalEntryId = reader.IsDBNull(16) ? null : reader.GetString(16),
+        FinancialAccountId = reader.FieldCount > 17 && !reader.IsDBNull(17) ? reader.GetString(17) : null,
+        FinancialAccountNameAr = FinancialAccountLabelLookup.ReadName(reader, 18),
+        FinancialAccountIsActive = FinancialAccountLabelLookup.ReadIsActive(reader, 19),
+        FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(reader, 20),
+        ResponsibleCode = reader.FieldCount > 21 && !reader.IsDBNull(21) ? reader.GetString(21) : null
     };
 
     private static CashReconciliationRecord MapReconciliation(SqliteDataReader reader) => new()
@@ -721,6 +767,7 @@ public sealed class CashboxRepository
         IsDayClose = reader.GetInt32(9) == 1,
         ApprovedByUserId = reader.IsDBNull(10) ? null : reader.GetString(10),
         ApprovedAtUtc = reader.IsDBNull(11) ? null : reader.GetString(11),
-        AdjustmentEntryId = reader.IsDBNull(12) ? null : reader.GetString(12)
+        AdjustmentEntryId = reader.IsDBNull(12) ? null : reader.GetString(12),
+        ReconciliationNumber = reader.FieldCount > 13 && !reader.IsDBNull(13) ? reader.GetString(13) : string.Empty
     };
 }

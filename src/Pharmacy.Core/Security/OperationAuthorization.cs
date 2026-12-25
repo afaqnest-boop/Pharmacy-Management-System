@@ -29,7 +29,8 @@ public enum PharmacyOperation
     AccountingReports,
     FinancialAccountsView,
     FinancialAccountsManage,
-    FinancialAccountsTransfer
+    FinancialAccountsTransfer,
+    FinancialAccountsSelect
 }
 
 /// <summary>
@@ -39,12 +40,22 @@ public static class OperationAuthorization
 {
     public static void Require(User user, PharmacyOperation operation)
     {
+        if (!IsAllowed(user, operation))
+        {
+            if (!user.IsActive || user.DeletedAtUtc is not null)
+                throw new InvalidOperationException("المستخدم غير نشط.");
+            throw new InvalidOperationException("ليست لديك صلاحية لهذه العملية.");
+        }
+    }
+
+    private static bool IsAllowed(User user, PharmacyOperation operation)
+    {
         if (!user.IsActive || user.DeletedAtUtc is not null)
-            throw new InvalidOperationException("المستخدم غير نشط.");
+            return false;
 
         var tabs = AppNavKeys.ResolveFor(user);
         var admin = AccessPolicy.IsAdmin(user);
-        var ok = operation switch
+        return operation switch
         {
             PharmacyOperation.SaleCheckout => tabs.Contains(AppNavKeys.Pos),
             PharmacyOperation.SaleVoid => admin,
@@ -75,10 +86,18 @@ public static class OperationAuthorization
             PharmacyOperation.FinancialAccountsView => admin && tabs.Contains(AppNavKeys.Accounting),
             PharmacyOperation.FinancialAccountsManage => admin && tabs.Contains(AppNavKeys.Accounting),
             PharmacyOperation.FinancialAccountsTransfer => admin && tabs.Contains(AppNavKeys.Accounting),
+            PharmacyOperation.FinancialAccountsSelect =>
+                IsAllowed(user, PharmacyOperation.SaleCheckout)
+                || IsAllowed(user, PharmacyOperation.CustomerWrite)
+                || IsAllowed(user, PharmacyOperation.CustomerDebtCollect)
+                || IsAllowed(user, PharmacyOperation.CashReceiptWrite)
+                || IsAllowed(user, PharmacyOperation.PurchaseReceive)
+                || IsAllowed(user, PharmacyOperation.SupplierWrite)
+                || IsAllowed(user, PharmacyOperation.SaleReturn)
+                || IsAllowed(user, PharmacyOperation.QuickSaleReturn)
+                || IsAllowed(user, PharmacyOperation.PurchaseReturn)
+                || IsAllowed(user, PharmacyOperation.CashPaymentWrite),
             _ => false
         };
-
-        if (!ok)
-            throw new InvalidOperationException("ليست لديك صلاحية لهذه العملية.");
     }
 }
