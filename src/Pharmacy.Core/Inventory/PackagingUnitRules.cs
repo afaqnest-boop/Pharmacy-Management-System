@@ -58,6 +58,27 @@ public static class PackagingUnitRules
     }
 
     /// <summary>
+    /// Price of one packaging unit: its own price when set and positive, otherwise the base (حبة) price × factor.
+    /// Stock never depends on it; it only seeds the price typed for a purchase / sale line.
+    /// </summary>
+    public static long UnitPrice(long basePriceMinor, int factorToBase, long? customUnitPriceMinor)
+    {
+        ValidateFactor(factorToBase);
+        if (customUnitPriceMinor is > 0)
+            return customUnitPriceMinor.Value;
+        if (basePriceMinor < 0)
+            throw new ArgumentException("السعر لا يمكن أن يكون سالباً.", nameof(basePriceMinor));
+        try
+        {
+            return checked(basePriceMinor * factorToBase);
+        }
+        catch (OverflowException ex)
+        {
+            throw new ArgumentException("سعر الوحدة أكبر من الحد المسموح.", nameof(basePriceMinor), ex);
+        }
+    }
+
+    /// <summary>
     /// Exact line total from the price of the entered unit × the entered quantity. Unlike
     /// <see cref="ToBaseUnitPrice"/> × base quantity it never loses the remainder (1000 for a pack of 3 stays 1000, not 999).
     /// </summary>

@@ -104,7 +104,7 @@ public sealed class FinancialAccountsTests
 
         Assert.Equal(before, AccountingSnapshot(fx));
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(31L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(32L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(after, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 27;"));
         Assert.Equal(4L, Scalar(after, "SELECT COUNT(*) FROM FinancialAccounts;"));
     }

@@ -28,9 +28,13 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         public int PackagingFactor { get; set; } = 1;
         public int AvailableStockBase { get; set; }
         public string? NearestExpiryDate { get; set; }
+        /// <summary>The chosen unit's own sale price, if the catalog sets one; null = base price × factor.</summary>
+        public long? UnitSalePriceMinor { get; set; }
         public int BaseQty => PackagingQty * Math.Max(1, PackagingFactor);
-        public long PricePerChosenUnitMinor => BaseUnitPriceMinor * Math.Max(1, PackagingFactor);
-        public long LineTotalMinor => BaseUnitPriceMinor * BaseQty;
+        public long PricePerChosenUnitMinor =>
+            PackagingUnitRules.UnitPrice(BaseUnitPriceMinor, Math.Max(1, PackagingFactor), UnitSalePriceMinor);
+        /// <summary>Same total the sale is saved with: price of the chosen unit × entered quantity.</summary>
+        public long LineTotalMinor => PackagingUnitRules.LineTotal(PricePerChosenUnitMinor, PackagingQty);
     }
 
     private readonly AppServices _services;
@@ -887,6 +891,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             ArabicName = med.ArabicName,
             Barcode = med.Barcode,
             BaseUnitPriceMinor = med.SalePriceMinor,
+            UnitSalePriceMinor = UnitSalePrice(med.Id, unitNameAr, factor),
             PackagingQty = 1,
             PackagingUnitNameAr = unitNameAr,
             PackagingFactor = factor,
@@ -933,6 +938,40 @@ public sealed class PosControl : UserControl, IRefreshableScreen
     public bool DiscountReasonVisible => _txtDiscountReason.Visible;
 
     public void SetDiscountForTests(decimal amount) => _numDiscount.Value = amount;
+
+    private List<SaleCheckoutItemRequest> CheckoutItems() => _cart.Select(c => new SaleCheckoutItemRequest
+    {
+        MedicineId = c.MedicineId,
+        Quantity = c.PackagingQty,
+        UnitPriceMinor = c.PricePerChosenUnitMinor,
+        PackagingUnitNameAr = c.PackagingUnitNameAr,
+        PackagingFactor = c.PackagingFactor
+    }).ToList();
+
+    /// <summary>Adds one base unit of the medicine, as scanning it does.</summary>
+    public bool AddToCartForTests(string medicineId) =>
+        AddMedicineToCart(_services.Medicines.GetById(medicineId)!, PackagingUnitNames.Base, 1);
+
+    /// <summary>Switches the last cart line to another packaging unit, as the line-unit picker does.</summary>
+    public void SetLastLineUnitForTests(string unitName) => ApplyUnitToLine(_cart[^1], unitName);
+
+    public void SetLastLineQuantityForTests(int packagingQty)
+    {
+        _cart[^1].PackagingQty = packagingQty;
+        RenderCart(_cart[^1].LineId);
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public (long UnitPriceMinor, long LineTotalMinor) LastLinePriceForTests =>
+        (_cart[^1].PricePerChosenUnitMinor, _cart[^1].LineTotalMinor);
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<SaleCheckoutItemRequest> CheckoutItemsForTests => CheckoutItems();
+
+    /// <summary>Custom sale price of a medicine's packaging unit (matched by name and factor), if one is set.</summary>
+    private long? UnitSalePrice(string medicineId, string unitNameAr, int factor) =>
+        UnitsFor(medicineId).FirstOrDefault(u =>
+            u.FactorToBase == factor && string.Equals(u.UnitNameAr, unitNameAr, StringComparison.Ordinal))?.SalePriceMinor;
 
     private IReadOnlyList<MedicineUnit> UnitsFor(string medicineId)
     {
@@ -1410,6 +1449,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
         line.PackagingUnitNameAr = name;
         line.PackagingFactor = factor;
+        line.UnitSalePriceMinor = unit?.SalePriceMinor;
         RenderCart(line.LineId);
         SyncToolbarUnitFromSelection();
     }
@@ -1641,14 +1681,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 PaymentMethod = dlg.PaymentMethod,
                 CashierUserId = _services.RequireUserId(),
                 ClientRequestId = Guid.NewGuid().ToString("D"),
-                Items = _cart.Select(c => new SaleCheckoutItemRequest
-                {
-                    MedicineId = c.MedicineId,
-                    Quantity = c.PackagingQty,
-                    UnitPriceMinor = c.PricePerChosenUnitMinor,
-                    PackagingUnitNameAr = c.PackagingUnitNameAr,
-                    PackagingFactor = c.PackagingFactor
-                }).ToList()
+                Items = CheckoutItems()
             });
 
             _services.SyncCoordinator.NotifyLocalChange();

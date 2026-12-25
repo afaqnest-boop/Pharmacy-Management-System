@@ -380,14 +380,19 @@ public sealed class SyncRepository
             using var upsert = conn.CreateCommand();
             upsert.Transaction = tx;
             upsert.CommandText = """
-                INSERT INTO MedicineUnits (Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive, UpdatedAtUtc)
-                VALUES (@Id, @MedicineId, @Name, @Factor, @Sort, 1, @Now)
+                INSERT INTO MedicineUnits (Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive, UpdatedAtUtc,
+                                           PurchasePriceMinor, SalePriceMinor)
+                VALUES (@Id, @MedicineId, @Name, @Factor, @Sort, 1, @Now, @Purchase, @Sale)
                 ON CONFLICT(MedicineId, UnitNameAr) DO UPDATE SET
                     FactorToBase = excluded.FactorToBase,
                     SortOrder = excluded.SortOrder,
                     IsActive = 1,
-                    UpdatedAtUtc = excluded.UpdatedAtUtc;
+                    UpdatedAtUtc = excluded.UpdatedAtUtc,
+                    PurchasePriceMinor = excluded.PurchasePriceMinor,
+                    SalePriceMinor = excluded.SalePriceMinor;
                 """;
+            upsert.Parameters.AddWithValue("@Purchase", unit.PurchasePriceMinor is > 0 ? unit.PurchasePriceMinor.Value : DBNull.Value);
+            upsert.Parameters.AddWithValue("@Sale", unit.SalePriceMinor is > 0 ? unit.SalePriceMinor.Value : DBNull.Value);
             upsert.Parameters.AddWithValue("@Id", string.IsNullOrWhiteSpace(unit.Id) ? Guid.NewGuid().ToString("D") : unit.Id);
             upsert.Parameters.AddWithValue("@MedicineId", payload.MedicineId);
             upsert.Parameters.AddWithValue("@Name", name);

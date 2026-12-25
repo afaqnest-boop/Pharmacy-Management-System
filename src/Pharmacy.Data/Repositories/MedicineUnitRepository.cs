@@ -26,13 +26,13 @@ public sealed class MedicineUnitRepository
         using var cmd = conn.CreateCommand();
         cmd.CommandText = activeOnly
             ? """
-                SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive
+                SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive, PurchasePriceMinor, SalePriceMinor
                 FROM MedicineUnits
                 WHERE MedicineId = @MedicineId AND IsActive = 1
                 ORDER BY SortOrder ASC, FactorToBase ASC, UnitNameAr ASC;
                 """
             : """
-                SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive
+                SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive, PurchasePriceMinor, SalePriceMinor
                 FROM MedicineUnits
                 WHERE MedicineId = @MedicineId
                 ORDER BY SortOrder ASC, FactorToBase ASC, UnitNameAr ASC;
@@ -61,7 +61,7 @@ public sealed class MedicineUnitRepository
         {
             find.Transaction = tx;
             find.CommandText = """
-                SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive
+                SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive, PurchasePriceMinor, SalePriceMinor
                 FROM MedicineUnits
                 WHERE MedicineId = @MedicineId AND UnitNameAr = @Name
                 LIMIT 1;
@@ -117,9 +117,12 @@ public sealed class MedicineUnitRepository
                 upd.Transaction = tx;
                 upd.CommandText = """
                     UPDATE MedicineUnits
-                    SET UnitNameAr = @Name, FactorToBase = @Factor, SortOrder = @Sort, IsActive = @Active
+                    SET UnitNameAr = @Name, FactorToBase = @Factor, SortOrder = @Sort, IsActive = @Active,
+                        PurchasePriceMinor = @Purchase, SalePriceMinor = @Sale
                     WHERE Id = @Id;
                     """;
+                upd.Parameters.AddWithValue("@Purchase", PriceParam(unit.PurchasePriceMinor));
+                upd.Parameters.AddWithValue("@Sale", PriceParam(unit.SalePriceMinor));
                 upd.Parameters.AddWithValue("@Id", unit.Id);
                 upd.Parameters.AddWithValue("@Name", unit.UnitNameAr);
                 upd.Parameters.AddWithValue("@Factor", unit.FactorToBase);
@@ -134,8 +137,25 @@ public sealed class MedicineUnitRepository
         });
     }
 
-    /// <summary>Replace active packaging set for a medicine (always keeps حبة=1).</summary>
-    public IReadOnlyList<MedicineUnit> ReplaceForMedicine(string medicineId, IEnumerable<(string NameAr, int Factor)> extras, string? actingUserId = null)
+    /// <summary>Replace active packaging set for a medicine (always keeps حبة=1). Stored per-unit prices are kept.</summary>
+    public IReadOnlyList<MedicineUnit> ReplaceForMedicine(string medicineId, IEnumerable<(string NameAr, int Factor)> extras, string? actingUserId = null) =>
+        Replace(medicineId, extras.Select(e => (e.NameAr, e.Factor, (long?)null, (long?)null)), setPrices: false, actingUserId);
+
+    /// <summary>
+    /// Replace active packaging set with optional per-unit prices; a null / non-positive price is stored as NULL
+    /// (= base price × factor).
+    /// </summary>
+    public IReadOnlyList<MedicineUnit> ReplaceForMedicine(
+        string medicineId,
+        IEnumerable<(string NameAr, int Factor, long? PurchasePriceMinor, long? SalePriceMinor)> extras,
+        string? actingUserId = null) =>
+        Replace(medicineId, extras, setPrices: true, actingUserId);
+
+    private IReadOnlyList<MedicineUnit> Replace(
+        string medicineId,
+        IEnumerable<(string NameAr, int Factor, long? PurchasePriceMinor, long? SalePriceMinor)> extras,
+        bool setPrices,
+        string? actingUserId)
     {
         return _uow.Execute((conn, tx) =>
         {
@@ -156,7 +176,7 @@ public sealed class MedicineUnitRepository
             }
 
             var sort = 1;
-            foreach (var (nameAr, factor) in extras)
+            foreach (var (nameAr, factor, purchaseMinor, saleMinor) in extras)
             {
                 if (string.IsNullOrWhiteSpace(nameAr))
                     continue;
@@ -186,18 +206,32 @@ public sealed class MedicineUnitRepository
                         UnitNameAr = name,
                         FactorToBase = factor,
                         SortOrder = sort,
-                        IsActive = true
+                        IsActive = true,
+                        PurchasePriceMinor = purchaseMinor,
+                        SalePriceMinor = saleMinor
                     });
                 }
                 else
                 {
                     using var upd = conn.CreateCommand();
                     upd.Transaction = tx;
-                    upd.CommandText = """
-                        UPDATE MedicineUnits
-                        SET FactorToBase = @Factor, SortOrder = @Sort, IsActive = 1
-                        WHERE Id = @Id;
-                        """;
+                    upd.CommandText = setPrices
+                        ? """
+                            UPDATE MedicineUnits
+                            SET FactorToBase = @Factor, SortOrder = @Sort, IsActive = 1,
+                                PurchasePriceMinor = @Purchase, SalePriceMinor = @Sale
+                            WHERE Id = @Id;
+                            """
+                        : """
+                            UPDATE MedicineUnits
+                            SET FactorToBase = @Factor, SortOrder = @Sort, IsActive = 1
+                            WHERE Id = @Id;
+                            """;
+                    if (setPrices)
+                    {
+                        upd.Parameters.AddWithValue("@Purchase", PriceParam(purchaseMinor));
+                        upd.Parameters.AddWithValue("@Sale", PriceParam(saleMinor));
+                    }
                     upd.Parameters.AddWithValue("@Id", existingId);
                     upd.Parameters.AddWithValue("@Factor", factor);
                     upd.Parameters.AddWithValue("@Sort", sort);
@@ -211,7 +245,7 @@ public sealed class MedicineUnitRepository
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
-                SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive
+                SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive, PurchasePriceMinor, SalePriceMinor
                 FROM MedicineUnits
                 WHERE MedicineId = @MedicineId AND IsActive = 1
                 ORDER BY SortOrder ASC, FactorToBase ASC;
@@ -240,7 +274,7 @@ public sealed class MedicineUnitRepository
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive
+            SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive, PurchasePriceMinor, SalePriceMinor
             FROM MedicineUnits
             WHERE MedicineId = @MedicineId AND IsActive = 1
             ORDER BY SortOrder ASC, FactorToBase ASC;
@@ -258,9 +292,11 @@ public sealed class MedicineUnitRepository
         using var ins = conn.CreateCommand();
         ins.Transaction = tx;
         ins.CommandText = """
-            INSERT INTO MedicineUnits (Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive)
-            VALUES (@Id, @MedicineId, @Name, @Factor, @Sort, @Active);
+            INSERT INTO MedicineUnits (Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive, PurchasePriceMinor, SalePriceMinor)
+            VALUES (@Id, @MedicineId, @Name, @Factor, @Sort, @Active, @Purchase, @Sale);
             """;
+        ins.Parameters.AddWithValue("@Purchase", PriceParam(unit.PurchasePriceMinor));
+        ins.Parameters.AddWithValue("@Sale", PriceParam(unit.SalePriceMinor));
         ins.Parameters.AddWithValue("@Id", string.IsNullOrWhiteSpace(unit.Id) ? Guid.NewGuid().ToString("D") : unit.Id);
         ins.Parameters.AddWithValue("@MedicineId", unit.MedicineId);
         ins.Parameters.AddWithValue("@Name", unit.UnitNameAr);
@@ -277,6 +313,11 @@ public sealed class MedicineUnitRepository
         UnitNameAr = r.GetString(2),
         FactorToBase = r.GetInt32(3),
         SortOrder = r.GetInt32(4),
-        IsActive = r.GetInt32(5) != 0
+        IsActive = r.GetInt32(5) != 0,
+        PurchasePriceMinor = r.IsDBNull(6) ? null : r.GetInt64(6),
+        SalePriceMinor = r.IsDBNull(7) ? null : r.GetInt64(7)
     };
+
+    /// <summary>Only positive prices are stored; anything else falls back to base price × factor (NULL).</summary>
+    private static object PriceParam(long? priceMinor) => priceMinor is > 0 ? priceMinor.Value : DBNull.Value;
 }

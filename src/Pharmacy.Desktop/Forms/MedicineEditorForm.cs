@@ -79,8 +79,8 @@ public sealed class MedicineEditorForm : KryptonForm
         _existing = existing;
 
         Text = existing is null ? "إضافة دواء جديد" : $"تعديل الدواء: {existing.ArabicName}";
-        Size = new Size(640, 900);
-        MinimumSize = new Size(620, 860);
+        Size = new Size(780, 900);
+        MinimumSize = new Size(760, 860);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -105,14 +105,16 @@ public sealed class MedicineEditorForm : KryptonForm
         StyleFieldLabel(_lblCategory, "\u200Fالتصنيف — مثال مسكنات");
         StyleFieldLabel(_lblStrength, "\u200Fالتركيز — مثال 500mg");
         StyleFieldLabel(_lblUnit, "\u200Fشكل الدواء — أقراص أو كبسول أو شراب");
-        StyleFieldLabel(_lblPurchase, "\u200Fسعر الشراء الافتراضي");
-        StyleFieldLabel(_lblSale, "\u200Fسعر البيع للجمهور\u200E *");
+        StyleFieldLabel(_lblPurchase, "");
+        StyleFieldLabel(_lblSale, "");
+        UpdatePriceCaptions();
         StyleFieldLabel(_lblReorder, "\u200Fحد إعادة الطلب للتنبيه");
         StyleFieldLabel(_lblUnits, "\u200Fوحدات التعبئة");
         StyleFieldLabel(_lblBaseUnit, "\u200Fأصغر وحدة بيع");
         StyleFieldLabel(_lblUnitsStatus, "", muted: true);
         StyleFieldLabel(_lblPackHint,
-            "\u200Fمثال: كرتون = 5 باكت، باكت = 20 حبة. المخزون يُحفظ بأصغر وحدة، والمعامل يُحوَّل إليها عند الحفظ.",
+            "\u200Fمثال: كرتون = 5 باكت، باكت = 20 حبة. المخزون يُحفظ بأصغر وحدة، والمعامل يُحوَّل إليها عند الحفظ. " +
+            "سعرا الشراء والبيع في الجدول اختياريان؛ الفارغ يُحسب من سعر الوحدة الأساسية × المعادل.",
             muted: true);
         // Multi-run Arabic sentences (numbers, «=», a closing full stop) need an RTL paragraph, or the runs and the full
         // stop land in LTR order.
@@ -183,6 +185,8 @@ public sealed class MedicineEditorForm : KryptonForm
         _numSalePrice.DecimalPlaces = 2;
         _numSalePrice.Maximum = 1_000_000m;
         AppTheme.StyleNumeric(_numSalePrice);
+        _numPurchasePrice.ValueChanged += (_, _) => RefreshUnitPriceTips();
+        _numSalePrice.ValueChanged += (_, _) => RefreshUnitPriceTips();
         _numReorder.Maximum = 100_000;
         _numReorder.Value = 10;
         AppTheme.StyleNumeric(_numReorder);
@@ -208,9 +212,11 @@ public sealed class MedicineEditorForm : KryptonForm
             _numPurchasePrice.Value = Money.ToDecimal(existing.DefaultPurchasePriceMinor);
             _numSalePrice.Value = Money.ToDecimal(existing.SalePriceMinor);
             _numReorder.Value = existing.ReorderLevel;
-            var units = _services.MedicineUnits.ListForMedicine(existing.Id).Select(u => (u.UnitNameAr, u.FactorToBase)).ToList();
+            var stored = _services.MedicineUnits.ListForMedicine(existing.Id);
+            var units = stored.Select(u => (u.UnitNameAr, u.FactorToBase)).ToList();
             SelectBaseUnit(PackagingUnitRules.BaseDisplayName(units));
             SetUnitRows(PackagingUnitRules.ToNestedDefinitions(units));
+            ApplyUnitPrices(stored);
         }
         else
         {
@@ -461,7 +467,8 @@ public sealed class MedicineEditorForm : KryptonForm
         _gridUnits.MultiSelect = false;
         _gridUnits.EditMode = DataGridViewEditMode.EditOnEnter;
         _gridUnits.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-        _gridUnits.ScrollBars = ScrollBars.Vertical;
+        // Columns never shrink below their content (FitUnitColumns); a narrow window scrolls instead of clipping.
+        _gridUnits.ScrollBars = ScrollBars.Both;
         _gridUnits.ShowCellToolTips = true;
         // A short editor table: compact rows, but tall enough that Arabic descenders and the combo editors are not clipped.
         _gridUnits.ColumnHeadersHeight = 46;
@@ -499,22 +506,30 @@ public sealed class MedicineEditorForm : KryptonForm
             MinimumWidth = EquivalentMinWidth,
             Width = EquivalentMinWidth
         });
+        // Optional per-unit prices: blank = base price × the unit's factor (shown in each cell's tooltip).
+        foreach (var (name, header, tip) in new[]
+                 {
+                     (PurchasePriceColumn, "شراء خاص", "سعر الشراء الخاص لهذه الوحدة (اتركه فارغاً للحساب التلقائي)"),
+                     (SalePriceColumn, "بيع خاص", "سعر البيع الخاص لهذه الوحدة (اتركه فارغاً للحساب التلقائي)")
+                 })
+        {
+            _gridUnits.Columns.Add(new DataGridViewTextBoxColumn { Name = name, HeaderText = header, ToolTipText = tip });
+        }
         _gridUnits.Columns.Add(new DataGridViewButtonColumn
         {
             Name = "Delete",
             HeaderText = "",
             Text = "حذف",
             UseColumnTextForButtonValue = true,
-            FlatStyle = FlatStyle.Flat,
-            FillWeight = 14,
-            MinimumWidth = 56
+            FlatStyle = FlatStyle.Flat
         });
         _gridUnits.Columns["Delete"]!.DefaultCellStyle.ForeColor = Color.FromArgb(185, 28, 28);
         _gridUnits.Columns["Delete"]!.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
         foreach (DataGridViewColumn column in _gridUnits.Columns)
             column.SortMode = DataGridViewColumnSortMode.NotSortable;
-        foreach (var numeric in new[] { "Count", "Factor" })
+        foreach (var numeric in new[] { "Count", "Factor", PurchasePriceColumn, SalePriceColumn })
             _gridUnits.Columns[numeric]!.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+        FitUnitColumns();
 
         // The unit name list also accepts a typed name: the editor turns editable and the typed text joins the cell's list.
         _gridUnits.EditingControlShowing += (_, e) =>
@@ -708,6 +723,27 @@ public sealed class MedicineEditorForm : KryptonForm
         OnBaseUnitChanged();
     }
 
+    private readonly ToolTip _priceTip = new();
+
+    /// <summary>The catalog prices are per base unit; the captions name it so they are not read as pack prices.</summary>
+    private void UpdatePriceCaptions()
+    {
+        var unit = BaseName;
+        _lblPurchase.Text = $"\u200Fسعر الشراء الافتراضي لكل {unit}";
+        _lblSale.Text = $"\u200Fسعر البيع للجمهور لكل {unit}\u200E *";
+        var tip = $"\u200Fهذا السعر لأصغر وحدة بيع ({unit}). عند الشراء أو البيع بالباكت أو الكرتون يُضرب تلقائياً في معامل العبوة.";
+        foreach (Control c in new Control[] { _lblPurchase, _numPurchasePrice, _lblSale, _numSalePrice })
+            _priceTip.SetToolTip(c, tip);
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string PurchasePriceCaptionForTests => _lblPurchase.Text.Replace("\u200F", "").Replace("\u200E", "");
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool PriceCaptionsFitForTests =>
+        new[] { _lblPurchase, _lblSale }.All(l =>
+            TextRenderer.MeasureText(l.Text, l.Font).Width <= l.Width - l.Padding.Horizontal);
+
     private void OnBaseUnitChanged()
     {
         var typed = _txtBaseUnit.Text.Trim();
@@ -728,6 +764,7 @@ public sealed class MedicineEditorForm : KryptonForm
         if (!_txtBaseUnit.Items.Contains(next))
             _txtBaseUnit.Items.Add(next);
         _lastBaseName = next;
+        UpdatePriceCaptions();
 
         // Untouched suggestions follow the new base (حبة: باكت + كرتون; باكت: كرتون = 10 باكت).
         if (UnitRowsForTests.SequenceEqual(SuggestedRows(previous).Select(d => (d.UnitNameAr, d.Count, d.ContainsUnitNameAr!))))
@@ -972,7 +1009,9 @@ public sealed class MedicineEditorForm : KryptonForm
             _refreshingUnits = false;
         }
 
+        RefreshUnitPriceTips();
         FitEquivalentColumn();
+        FitUnitColumns();
         if (IsHandleCreated)
             LayoutBody();
     }
@@ -990,6 +1029,88 @@ public sealed class MedicineEditorForm : KryptonForm
             cell.Items.Add(choice);
     }
 
+    private const string PurchasePriceColumn = "PurchasePrice";
+    private const string SalePriceColumn = "SalePrice";
+
+    private void ApplyUnitPrices(IEnumerable<MedicineUnit> units)
+    {
+        var byName = units.ToDictionary(u => u.UnitNameAr, StringComparer.Ordinal);
+        foreach (var row in UnitRows())
+        {
+            if (!byName.TryGetValue(NameOf(row), out var unit))
+                continue;
+            row.Cells[PurchasePriceColumn].Value = FormatUnitPrice(unit.PurchasePriceMinor);
+            row.Cells[SalePriceColumn].Value = FormatUnitPrice(unit.SalePriceMinor);
+        }
+        RefreshUnitPriceTips();
+    }
+
+    private static string FormatUnitPrice(long? minor) =>
+        minor is > 0 ? Money.ToDecimal(minor.Value).ToString("0.00", CultureInfo.InvariantCulture) : "";
+
+    /// <summary>Optional prices typed per unit; blank or 0 = automatic (null). Rejects text and negatives.</summary>
+    private Dictionary<string, (long? Purchase, long? Sale)> ReadUnitPrices()
+    {
+        long? Parse(DataGridViewRow row, string column, string caption, string unit)
+        {
+            var text = CellText(row, column);
+            if (text.Length == 0)
+                return null;
+            if (!decimal.TryParse(text, NumberStyles.Number, CultureInfo.InvariantCulture, out var value)
+                && !decimal.TryParse(text, NumberStyles.Number, CultureInfo.CurrentCulture, out value))
+                throw new ArgumentException($"{caption} لـ«{unit}» يجب أن يكون رقماً، أو اتركه فارغاً للحساب التلقائي.");
+            if (value < 0)
+                throw new ArgumentException($"{caption} لـ«{unit}» لا يمكن أن يكون سالباً.");
+            var minor = Money.FromDecimal(value);
+            return minor > 0 ? minor : null;
+        }
+
+        var prices = new Dictionary<string, (long? Purchase, long? Sale)>(StringComparer.Ordinal);
+        foreach (var row in UnitRows())
+        {
+            var name = NameOf(row);
+            if (name.Length == 0)
+                continue;
+            prices[name] = (Parse(row, PurchasePriceColumn, "سعر الشراء", name), Parse(row, SalePriceColumn, "سعر البيع", name));
+        }
+        return prices;
+    }
+
+    /// <summary>Each price cell's tooltip shows what a blank cell means for that unit (base price × factor).</summary>
+    private void RefreshUnitPriceTips()
+    {
+        var baseName = BaseName;
+        var purchase = Money.FromDecimal(_numPurchasePrice.Value);
+        var sale = Money.FromDecimal(_numSalePrice.Value);
+        foreach (var row in UnitRows())
+        {
+            var name = NameOf(row);
+            var factor = row.Cells["Factor"].Tag as int?;
+            foreach (var (column, basePrice) in new[] { (PurchasePriceColumn, purchase), (SalePriceColumn, sale) })
+            {
+                row.Cells[column].ToolTipText = factor is int f && name.Length > 0
+                    ? $"\u200Fاختياري. فارغ = تلقائي: {Money.ToDecimal(basePrice):0.00} لكل {baseName} × {f} = " +
+                      $"{Money.ToDecimal(PackagingUnitRules.UnitPrice(basePrice, f, null)):0.00} لكل {name}."
+                    : "\u200Fاختياري. اتركه فارغاً ليُحسب تلقائياً من سعر الوحدة الأساسية × المعادل.";
+            }
+        }
+    }
+
+    public void SetUnitPriceForTests(int row, decimal? purchase, decimal? sale)
+    {
+        var r = UnitRows().ElementAt(row);
+        r.Cells[PurchasePriceColumn].Value = purchase?.ToString("0.00", CultureInfo.InvariantCulture) ?? "";
+        r.Cells[SalePriceColumn].Value = sale?.ToString("0.00", CultureInfo.InvariantCulture) ?? "";
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<(string Purchase, string Sale)> UnitPricesForTests =>
+        UnitRows().Select(r => (CellText(r, PurchasePriceColumn), CellText(r, SalePriceColumn))).ToList();
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string SalePriceTipForTests(int row) =>
+        UnitRows().ElementAt(row).Cells[SalePriceColumn].ToolTipText.Replace("\u200F", "", StringComparison.Ordinal);
+
     public void SetUnitRowsForTests(IEnumerable<(string Name, int Count, string Contains)> rows) =>
         SetUnitRows(rows.Select(r => new NestedUnitDefinition(r.Name, r.Count, r.Contains)));
 
@@ -1006,7 +1127,70 @@ public sealed class MedicineEditorForm : KryptonForm
     public IReadOnlyList<string> EquivalentCellsForTests =>
         UnitRows().Select(row => CellText(row, "Factor").Replace("\u200F", "", StringComparison.Ordinal)).ToList();
 
-    private const int EquivalentMinWidth = 150;
+    private const int EquivalentMinWidth = 165;
+
+    /// <summary>Preferred minimum widths of the packaging columns; «المعادل» is sized separately by FitEquivalentColumn.</summary>
+    private static readonly (string Column, int Width)[] UnitColumnWidths =
+    [
+        ("Name", 100), ("Count", 65), ("Contains", 100), (PurchasePriceColumn, 85), (SalePriceColumn, 85), ("Delete", 55)
+    ];
+
+    /// <summary>Width a column needs so its header and every value (plus a combo's drop-down button) show whole.</summary>
+    private int UnitColumnWidthNeeded(DataGridViewColumn column, int preferred)
+    {
+        var cellFont = _gridUnits.StateCommon.DataCell.Content.Font ?? _gridUnits.Font;
+        var headerFont = _gridUnits.StateCommon.HeaderColumn.Content.Font ?? _gridUnits.Font;
+        var cellPad = _gridUnits.StateCommon.DataCell.Content.Padding.Horizontal + _gridUnits.DefaultCellStyle.Padding.Horizontal;
+        var headerPad = _gridUnits.StateCommon.HeaderColumn.Content.Padding.Horizontal
+                        + _gridUnits.ColumnHeadersDefaultCellStyle.Padding.Horizontal;
+        var widest = TextRenderer.MeasureText(column.HeaderText, headerFont).Width + headerPad;
+
+        var values = UnitRows().Select(row => CellText(row, column.Name));
+        if (_gridUnits.IsCurrentCellInEditMode && _gridUnits.CurrentCell?.OwningColumn == column && _gridUnits.EditingControl is { } editor)
+            values = values.Append(editor.Text);
+        var extra = 0;
+        if (column is DataGridViewComboBoxColumn)
+        {
+            values = values.Concat(PresetUnitNames);
+            extra = SystemInformation.VerticalScrollBarWidth;
+        }
+        else if (column is DataGridViewButtonColumn button)
+            values = [button.Text];
+        else if (column.Name is PurchasePriceColumn or SalePriceColumn)
+            values = values.Append("0000.00");
+
+        foreach (var value in values)
+            widest = Math.Max(widest, TextRenderer.MeasureText(value, cellFont).Width + cellPad + extra);
+        return Math.Max(preferred, widest);
+    }
+
+    /// <summary>Fill columns share the spare width but never shrink below <see cref="UnitColumnWidthNeeded"/>.</summary>
+    private void FitUnitColumns()
+    {
+        foreach (var (name, preferred) in UnitColumnWidths)
+        {
+            var column = _gridUnits.Columns[name]!;
+            var needed = UnitColumnWidthNeeded(column, preferred);
+            if (column.MinimumWidth != needed)
+                column.MinimumWidth = needed;
+            column.FillWeight = needed;
+        }
+    }
+
+    /// <summary>True when every packaging column is at least as wide as its header and values need.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool UnitColumnsFitForTests =>
+        UnitColumnWidths.All(c => _gridUnits.Columns[c.Column]!.Width >= UnitColumnWidthNeeded(_gridUnits.Columns[c.Column]!, c.Width))
+        && EquivalentCellsFitForTests;
+
+    /// <summary>True when all columns fit the grid's width, so no horizontal scrolling is needed.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool UnitColumnsFitWithoutScrollForTests =>
+        _gridUnits.Columns.Cast<DataGridViewColumn>().Where(c => c.Visible).Sum(c => c.Width) <= _gridUnits.DisplayRectangle.Width;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<(string Header, string ToolTip)> UnitColumnHeadersForTests =>
+        _gridUnits.Columns.Cast<DataGridViewColumn>().OrderBy(c => c.DisplayIndex).Select(c => (c.HeaderText, c.ToolTipText)).ToList();
 
     /// <summary>Width the «المعادل» column needs so its header and every sentence show whole.</summary>
     private int EquivalentWidthNeeded()
@@ -1128,6 +1312,7 @@ public sealed class MedicineEditorForm : KryptonForm
         {
             // Resolve before touching the catalog so an invalid unit definition saves nothing.
             var extras = ResolveUnits();
+            var prices = ReadUnitPrices();
             LastErrorForTests = null;
             var med = _existing ?? SavedMedicine ?? new Medicine();
             med.ArabicName = _txtArabicName.Text.Trim();
@@ -1144,7 +1329,11 @@ public sealed class MedicineEditorForm : KryptonForm
             var userId = _services.RequireUserId();
             SavedMedicine = _services.MedicineRegistration.RegisterOrUpdate(med, userId);
 
-            _services.MedicineUnits.ReplaceForMedicine(SavedMedicine.Id, extras.Select(u => (u.UnitNameAr, u.FactorToBase)), userId);
+            _services.MedicineUnits.ReplaceForMedicine(SavedMedicine.Id,
+                extras.Select(u => prices.TryGetValue(u.UnitNameAr, out var p)
+                    ? (u.UnitNameAr, u.FactorToBase, p.Purchase, p.Sale)
+                    : (u.UnitNameAr, u.FactorToBase, (long?)null, (long?)null)),
+                userId);
 
             if (_existing is null)
             {

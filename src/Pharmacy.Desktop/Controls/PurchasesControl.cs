@@ -76,7 +76,12 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private readonly KryptonTextBox _txtBatchNumber;
     private readonly KryptonDateTimePicker _dtExpiry;
     private readonly KryptonNumericUpDown _numQty;
-    private readonly KryptonButton _btnComposite = new() { Text = "تحديد…" };
+    /// <summary>Trailing RLM keeps the ellipsis after the word (visual left) inside the button's LTR layout.</summary>
+    private const string CompositePickText = "\u200Fتحديد…\u200F";
+    private readonly KryptonButton _btnComposite = new() { Text = CompositePickText };
+    /// <summary>Under the entry rows: which quantity the next «إضافة» uses, and non-blocking cost warnings.</summary>
+    private readonly Label _lblEntryStatus;
+    private string? _lastAddWarning;
     private readonly ToolTip _compositeTip = new();
     /// <summary>Mixed quantity for the line being entered; null = the plain «الكمية» field is used.</summary>
     private IReadOnlyList<PackagingBreakdownPart>? _composite;
@@ -119,14 +124,10 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             Padding = new Padding(4),
             RightToLeft = RightToLeft.No
         };
-        // Include horizontal scrollbar height: AutoScroll shrinks client area and was spilling captions.
-        var fieldCardH = AppTheme.FieldStackHeight() + 28 + SystemInformation.HorizontalScrollBarHeight;
         const int formGap = 8;
-        var formStackH = (fieldCardH * 3) + (formGap * 2);
+        const int fieldRowGap = 6;
 
         tabNew.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        tabNew.RowStyles.Add(new RowStyle(SizeType.Absolute, formStackH));
-        tabNew.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         var formStack = new Panel
         {
@@ -135,43 +136,69 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             RightToLeft = RightToLeft.No
         };
 
-        var headerCard = CreateFieldCard(fieldCardH);
-        var headerFlow = CreateFieldFlow();
-        _cmbSupplier = new KryptonComboBox { Width = 220, DropDownStyle = ComboBoxStyle.DropDownList };
+        // Editable combo: typing filters the list (match anywhere in the name) and the list drops down.
+        _cmbSupplier = new KryptonComboBox { DropDownStyle = ComboBoxStyle.DropDown };
         AppTheme.StyleCombo(_cmbSupplier);
         StyleArabicCombo(_cmbSupplier);
-        var btnQuickSupplier = new KryptonButton { Text = "+ مورد جديد", Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
+        var noSupplierW = MeasureCaption(NoSupplierText) + 56;
+        _cmbSupplier.MinimumSize = new Size(noSupplierW, 0);
+        _cmbSupplier.DropDownWidth = Math.Max(noSupplierW, 260);
+        _cmbSupplier.TextUpdate += (_, _) => OnSupplierTextTyped();
+        _cmbSupplier.Enter += (_, _) => BeginInvoke(() =>
+        {
+            if (_cmbSupplier.Focused && IsNoSupplierText(_cmbSupplier.Text)) _cmbSupplier.SelectAll();
+        });
+        _cmbSupplier.Leave += (_, _) => CommitSupplierText();
+        var btnQuickSupplier = new KryptonButton { Text = "+ مورد جديد" };
         AppTheme.StyleSecondaryButton(btnQuickSupplier, 9f);
         FitActionButton(btnQuickSupplier, actionBtnH, 110);
         btnQuickSupplier.Click += (_, _) => AddSupplierDialog();
-        _txtSupplierRef = new KryptonTextBox { Width = 180 };
+        _txtSupplierRef = new KryptonTextBox();
         AppTheme.StyleTextBox(_txtSupplierRef);
         _txtSupplierRef.RightToLeft = RightToLeft.Yes;
-        _txtNotes = new KryptonTextBox { Width = 220 };
+        _txtNotes = new KryptonTextBox();
         AppTheme.StyleTextBox(_txtNotes);
         _txtNotes.RightToLeft = RightToLeft.Yes;
-        headerFlow.Controls.Add(WrapField("المورد", _cmbSupplier, 220));
-        headerFlow.Controls.Add(btnQuickSupplier);
-        headerFlow.Controls.Add(WrapField("رقم فاتورة المورد", _txtSupplierRef, 190));
-        headerFlow.Controls.Add(WrapField("ملاحظات", _txtNotes, 225));
-        headerCard.Controls.Add(headerFlow);
 
-        var itemEntryCard = CreateFieldCard(fieldCardH);
-        var itemFlow = CreateFieldFlow();
+        var headerGrid = CreateFieldGrid(1,
+            new ColumnStyle(SizeType.Percent, 40f),
+            new ColumnStyle(SizeType.Percent, 25f),
+            new ColumnStyle(SizeType.Percent, 35f));
+        headerGrid.Controls.Add(FieldCell("المورد", _cmbSupplier, btnQuickSupplier), 0, 0);
+        headerGrid.Controls.Add(FieldCell("رقم فاتورة المورد", _txtSupplierRef), 1, 0);
+        headerGrid.Controls.Add(FieldCell("ملاحظات", _txtNotes), 2, 0);
+
         _numQty = new KryptonNumericUpDown { Width = 90, Minimum = 1, Maximum = 100_000, Value = 10 };
         AppTheme.StyleNumeric(_numQty);
         _numUnitCost = new KryptonNumericUpDown { Width = 120, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
         AppTheme.StyleNumeric(_numUnitCost);
         _numSalePrice = new KryptonNumericUpDown { Width = 110, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
         AppTheme.StyleNumeric(_numSalePrice);
-        _cmbMedicine = new KryptonComboBox { Width = 200, DropDownStyle = ComboBoxStyle.DropDownList };
+        // Searchable like the supplier box: typing narrows the list (name, strength, scientific name or barcode).
+        _cmbMedicine = new KryptonComboBox { Width = 200, DropDownStyle = ComboBoxStyle.DropDown };
         AppTheme.StyleCombo(_cmbMedicine);
         StyleArabicCombo(_cmbMedicine);
+        _cmbMedicine.DropDownWidth = 360;
+        _cmbMedicine.TextUpdate += (_, _) => OnMedicineTextTyped();
+        _cmbMedicine.Leave += (_, _) => CommitMedicineText();
+        _cmbMedicine.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            CommitMedicineText();
+            e.Handled = e.SuppressKeyPress = true;
+        };
+        _cmbMedicine.Enter += (_, _) => BeginInvoke(() =>
+        {
+            if (_cmbMedicine.Focused) _cmbMedicine.SelectAll();
+        });
         AppTheme.StyleCombo(_cmbPackUnit);
         StyleArabicCombo(_cmbPackUnit);
-        _cmbMedicine.SelectedIndexChanged += (_, _) => OnMedicineOrPackChanged(reloadUnits: true);
+        _cmbMedicine.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_fillingMedicines) OnMedicineOrPackChanged(reloadUnits: true);
+        };
         _cmbPackUnit.SelectedIndexChanged += (_, _) => OnMedicineOrPackChanged(reloadUnits: false);
-        var btnQuickMedicine = new KryptonButton { Text = "+ دواء", Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
+        var btnQuickMedicine = new KryptonButton { Text = "+ دواء" };
         AppTheme.StyleSecondaryButton(btnQuickMedicine, 9f);
         FitActionButton(btnQuickMedicine, actionBtnH, 90);
         btnQuickMedicine.Click += (_, _) => AddMedicineDialog();
@@ -180,28 +207,62 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _txtBatchNumber.RightToLeft = RightToLeft.Yes;
         _dtExpiry = new KryptonDateTimePicker { Width = 176, Format = DateTimePickerFormat.Short, Value = DateTime.Today.AddYears(1) };
         AppTheme.StyleDate(_dtExpiry);
-        var btnAddLine = new KryptonButton { Text = "+ إضافة للفاتورة", Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0) };
+        var btnAddLine = new KryptonButton { Text = "+ إضافة للفاتورة" };
         AppTheme.StylePrimaryButton(btnAddLine, 9.5f);
         FitActionButton(btnAddLine, actionBtnH, 150);
         btnAddLine.Click += (_, _) => AddDraftItem();
-        itemFlow.Controls.Add(WrapField("الدواء", _cmbMedicine, 204));
-        itemFlow.Controls.Add(btnQuickMedicine);
-        itemFlow.Controls.Add(WrapField("رقم التشغيلة", _txtBatchNumber, 140));
-        itemFlow.Controls.Add(WrapField("تاريخ الصلاحية", _dtExpiry, 188));
-        itemFlow.Controls.Add(WrapField("العبوة", _cmbPackUnit, 140));
-        itemFlow.Controls.Add(WrapField("الكمية", _numQty, 100));
         AppTheme.StyleSecondaryButton(_btnComposite, 9.5f);
-        _btnComposite.Size = new Size(170, Math.Max(AppTheme.InputHeight(), 40));
-        _btnComposite.StateCommon.Content.ShortText.Trim = PaletteTextTrim.Hide;
+        _btnComposite.Height = Math.Max(AppTheme.InputHeight(), 40);
+        // Hide blanked the whole label once a long mix no longer fit; the full mix is in the status line and tooltip.
+        foreach (var content in new[]
+                 {
+                     _btnComposite.StateCommon.Content, _btnComposite.StateNormal.Content, _btnComposite.StateTracking.Content,
+                     _btnComposite.StatePressed.Content, _btnComposite.StateDisabled.Content,
+                     _btnComposite.OverrideDefault.Content, _btnComposite.OverrideFocus.Content
+                 })
+        {
+            content.ShortText.Trim = PaletteTextTrim.EllipsisCharacter;
+            content.ShortText.MultiLine = InheritBool.False;
+        }
         _btnComposite.Click += (_, _) => EditComposite();
-        itemFlow.Controls.Add(WrapField("الكمية المركّبة", _btnComposite, 180));
-        itemFlow.Controls.Add(WrapField("تكلفة الوحدة", _numUnitCost, 140));
-        itemFlow.Controls.Add(WrapField("سعر البيع", _numSalePrice, 120));
-        itemFlow.Controls.Add(btnAddLine);
-        itemEntryCard.Controls.Add(itemFlow);
 
-        var paymentCard = CreateFieldCard(fieldCardH);
-        var paymentFlow = CreateFieldFlow();
+        // Six columns: five equal input columns, then a fixed one (leftmost in RTL) sized for the add button.
+        var itemGrid = CreateFieldGrid(3,
+            new ColumnStyle(SizeType.Percent, 20f),
+            new ColumnStyle(SizeType.Percent, 20f),
+            new ColumnStyle(SizeType.Percent, 20f),
+            new ColumnStyle(SizeType.Percent, 20f),
+            new ColumnStyle(SizeType.Percent, 20f),
+            new ColumnStyle(SizeType.Absolute, btnAddLine.MinimumSize.Width + 8));
+        var medicineCell = FieldCell("الدواء", _cmbMedicine, btnQuickMedicine);
+        itemGrid.Controls.Add(medicineCell, 0, 0);
+        itemGrid.SetColumnSpan(medicineCell, 3);
+        itemGrid.Controls.Add(FieldCell("رقم التشغيلة", _txtBatchNumber), 3, 0);
+        itemGrid.Controls.Add(FieldCell("تاريخ الصلاحية", _dtExpiry), 4, 0);
+        itemGrid.Controls.Add(FieldCell("العبوة", _cmbPackUnit), 0, 1);
+        itemGrid.Controls.Add(FieldCell("الكمية", _numQty), 1, 1);
+        itemGrid.Controls.Add(FieldCell("الكمية المركّبة", _btnComposite), 2, 1);
+        itemGrid.Controls.Add(FieldCell("تكلفة الوحدة", _numUnitCost), 3, 1);
+        itemGrid.Controls.Add(FieldCell("سعر البيع", _numSalePrice), 4, 1);
+        itemGrid.Controls.Add(FieldCell("", btnAddLine), 5, 1);
+        _lblEntryStatus = new Label
+        {
+            Dock = DockStyle.Fill,
+            Font = AppTheme.FontRegular(10f),
+            ForeColor = AppTheme.TextMuted,
+            AutoSize = false,
+            // Long medicine / unit names: one line with an ellipsis; the label's own tooltip shows the full text.
+            AutoEllipsis = true,
+            BackColor = Color.White,
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.No,
+            Margin = new Padding(6, 0, 6, 0)
+        };
+        itemGrid.Controls.Add(_lblEntryStatus, 0, 2);
+        itemGrid.SetColumnSpan(_lblEntryStatus, 6);
+        _numQty.ValueChanged += (_, _) => OnEntryInputChanged();
+        _numUnitCost.ValueChanged += (_, _) => OnEntryInputChanged();
+
         _numDiscount = new KryptonNumericUpDown { Width = 120, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
         AppTheme.StyleNumeric(_numDiscount);
         _numDiscount.ValueChanged += (_, _) => UpdatePaymentSummary();
@@ -215,23 +276,42 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _cmbPaymentMethod.SelectedIndex = 0;
         _lblRemaining = new Label
         {
-            Text = "\u200Fالمتبقي للمورد: 0.00",
+            Text = RtlLine("المتبقي للمورد: \u200E0.00"),
             Font = AppTheme.FontBold(10.5f),
             ForeColor = AppTheme.PrimaryDark,
             AutoSize = false,
             AutoEllipsis = false,
             BackColor = Color.White,
-            Width = 340,
-            Height = AppTheme.FieldStackHeight(),
+            Height = AppTheme.InputHeight(),
             TextAlign = ContentAlignment.MiddleRight,
-            RightToLeft = RightToLeft.No,
-            Margin = new Padding(8, 0, 0, 0)
+            RightToLeft = RightToLeft.No
         };
-        paymentFlow.Controls.Add(WrapField("خصم الفاتورة", _numDiscount, 150));
-        paymentFlow.Controls.Add(WrapField("المبلغ المدفوع", _numPaid, 150));
-        paymentFlow.Controls.Add(WrapField("طريقة الدفع", _cmbPaymentMethod, 160));
-        paymentFlow.Controls.Add(_lblRemaining);
-        paymentCard.Controls.Add(paymentFlow);
+
+        var paymentGrid = CreateFieldGrid(1,
+            new ColumnStyle(SizeType.Absolute, 170f),
+            new ColumnStyle(SizeType.Absolute, 170f),
+            new ColumnStyle(SizeType.Absolute, 180f),
+            new ColumnStyle(SizeType.Percent, 100f));
+        paymentGrid.Controls.Add(FieldCell("خصم الفاتورة", _numDiscount), 0, 0);
+        paymentGrid.Controls.Add(FieldCell("المبلغ المدفوع", _numPaid), 1, 0);
+        paymentGrid.Controls.Add(FieldCell("طريقة الدفع", _cmbPaymentMethod), 2, 0);
+        paymentGrid.Controls.Add(FieldCell("", _lblRemaining), 3, 0);
+
+        var fieldRowH = new[] { headerGrid, itemGrid, paymentGrid }
+            .SelectMany(g => g.Controls.Cast<Control>())
+            .Max(c => c.Controls.Cast<Control>().Sum(part => part.Height)) + 4;
+        SetFieldRowHeights(headerGrid, fieldRowH, fieldRowGap);
+        SetFieldRowHeights(itemGrid, fieldRowH, fieldRowGap);
+        itemGrid.RowStyles[2].Height = AppTheme.CaptionHeight(10f) + 4;
+        SetFieldRowHeights(paymentGrid, fieldRowH, fieldRowGap);
+        _fieldGrids = [headerGrid, itemGrid, paymentGrid];
+
+        var headerCard = CreateFieldCard(headerGrid);
+        var itemEntryCard = CreateFieldCard(itemGrid);
+        var paymentCard = CreateFieldCard(paymentGrid);
+        var formStackH = headerCard.Height + itemEntryCard.Height + paymentCard.Height + (formGap * 2);
+        tabNew.RowStyles.Add(new RowStyle(SizeType.Absolute, formStackH));
+        tabNew.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         // Stack form cards top-to-bottom via Dock.Top (last added = topmost).
         formStack.Controls.Add(paymentCard);
@@ -478,57 +558,162 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         Controls.Add(tabs);
     }
 
-    private static Panel CreateFieldCard(int height)
+    private const string NoSupplierText = "-- بدون مورد محدد --";
+
+    private sealed record SupplierChoice(Supplier? Supplier, string Text)
+    {
+        public override string ToString() => Text;
+    }
+
+    private List<SupplierChoice> _supplierChoices = [];
+    private bool _fillingSuppliers;
+
+    private static bool IsNoSupplierText(string? text) =>
+        string.Equals(text?.Trim(), NoSupplierText, StringComparison.Ordinal);
+
+    private void FillSupplierItems(IReadOnlyList<SupplierChoice> choices)
+    {
+        _fillingSuppliers = true;
+        try
+        {
+            _cmbSupplier.BeginUpdate();
+            _cmbSupplier.Items.Clear();
+            foreach (var c in choices) _cmbSupplier.Items.Add(c);
+            _cmbSupplier.EndUpdate();
+        }
+        finally
+        {
+            _fillingSuppliers = false;
+        }
+    }
+
+    /// <summary>Narrows the drop-down to suppliers whose name contains what was typed, and opens it.</summary>
+    private void OnSupplierTextTyped()
+    {
+        if (_fillingSuppliers) return;
+        var typed = _cmbSupplier.Text;
+        var caret = _cmbSupplier.SelectionStart;
+        var query = typed.Trim();
+
+        var matches = query.Length == 0
+            ? _supplierChoices
+            : _supplierChoices
+                .Where(c => c.Supplier is not null && c.Text.Contains(query, StringComparison.CurrentCultureIgnoreCase))
+                .ToList();
+
+        FillSupplierItems(matches);
+        // Refilling items resets the edit box: put back exactly what the user typed.
+        _fillingSuppliers = true;
+        try
+        {
+            _cmbSupplier.Text = typed;
+            _cmbSupplier.SelectionStart = Math.Min(caret, typed.Length);
+            _cmbSupplier.SelectionLength = 0;
+        }
+        finally
+        {
+            _fillingSuppliers = false;
+        }
+
+        if (_cmbSupplier.Focused && matches.Count > 0)
+        {
+            Cursor.Current = Cursors.Default;
+            _cmbSupplier.DroppedDown = true;
+        }
+    }
+
+    /// <summary>Resolves the typed text to a supplier: empty / the placeholder = none; otherwise an exact name match.</summary>
+    private bool TryResolveSupplier(out Supplier? supplier)
+    {
+        supplier = null;
+        if (_cmbSupplier.SelectedItem is SupplierChoice picked
+            && string.Equals(picked.Text, _cmbSupplier.Text, StringComparison.CurrentCulture))
+        {
+            supplier = picked.Supplier;
+            return true;
+        }
+
+        var text = _cmbSupplier.Text.Trim();
+        if (text.Length == 0 || IsNoSupplierText(text)) return true;
+
+        var match = _supplierChoices.FirstOrDefault(c =>
+            c.Supplier is not null && string.Equals(c.Text.Trim(), text, StringComparison.CurrentCultureIgnoreCase));
+        supplier = match?.Supplier;
+        return match is not null;
+    }
+
+    /// <summary>On leaving the box: restore the full list and normalise empty text / exact names to a real selection.</summary>
+    private void CommitSupplierText()
+    {
+        if (_supplierChoices.Count == 0) return;
+        var typed = _cmbSupplier.Text;
+        var resolved = TryResolveSupplier(out var supplier);
+        _cmbSupplier.DroppedDown = false;
+        FillSupplierItems(_supplierChoices);
+        if (resolved)
+            _cmbSupplier.SelectedItem = _supplierChoices.First(c => c.Supplier?.Id == supplier?.Id);
+        else
+        {
+            _fillingSuppliers = true;
+            try { _cmbSupplier.Text = typed; }
+            finally { _fillingSuppliers = false; }
+        }
+    }
+
+    private TableLayoutPanel[] _fieldGrids = [];
+
+    private static Panel CreateFieldCard(TableLayoutPanel grid)
     {
         var card = AppTheme.CreateCardPanel(new Padding(12, 10, 12, 10));
         card.Dock = DockStyle.Top;
-        card.Height = height;
+        card.Height = grid.RowStyles.Cast<RowStyle>().Sum(r => (int)r.Height) + card.Padding.Vertical;
         card.RightToLeft = RightToLeft.No;
+        card.Controls.Add(grid);
         return card;
     }
 
-    private static FlowLayoutPanel CreateFieldFlow()
+    /// <summary>Columns are given right-to-left: column 0 is the rightmost. Cells stretch with the card, so it never scrolls sideways.</summary>
+    private static TableLayoutPanel CreateFieldGrid(int rows, params ColumnStyle[] columns)
     {
-        return new FlowLayoutPanel
+        var grid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false,
+            ColumnCount = columns.Length,
+            RowCount = rows,
             BackColor = Color.White,
-            RightToLeft = RightToLeft.No,
-            AutoScroll = true,
-            // Prefer horizontal scrollbar only; vertical overflow was painting captions into grey gaps.
-            Padding = new Padding(0, 0, 0, 0)
+            RightToLeft = RightToLeft.Yes,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
         };
+        foreach (var c in columns) grid.ColumnStyles.Add(c);
+        return grid;
+    }
+
+    private static void SetFieldRowHeights(TableLayoutPanel grid, int rowH, int rowGap)
+    {
+        grid.RowStyles.Clear();
+        for (var i = 0; i < grid.RowCount; i++)
+            grid.RowStyles.Add(new RowStyle(SizeType.Absolute, rowH + (i < grid.RowCount - 1 ? rowGap : 0)));
     }
 
     private static Panel MakeVGap(int height) =>
         new() { Dock = DockStyle.Top, Height = height, BackColor = AppTheme.CanvasBg };
 
-    private static Panel WrapField(string label, Control ctrl, int width)
+    private static int MeasureCaption(string text)
     {
-        var inputH = AppTheme.InputHeight();
-        // Date picker is intentionally taller; size the stack to the real control height.
-        var ctrlH = Math.Max(ctrl.Height, inputH);
-        ctrl.Height = ctrlH;
-        ctrl.Width = Math.Max(ctrl.Width, Math.Max(80, width - 8));
+        using var font = AppTheme.FontBold(10.5f);
+        return TextRenderer.MeasureText(text, font, new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+    }
 
+    /// <summary>Caption right-aligned directly above an input that fills the cell width; <paramref name="trailing"/> sits at the input's left end.</summary>
+    private static Panel FieldCell(string label, Control ctrl, Control? trailing = null)
+    {
         var captionText = label.StartsWith('\u200F') ? label : "\u200F" + label;
-        using var captionFont = AppTheme.FontBold(10.5f);
-        var captionH = AppTheme.CaptionHeight();
-        var captionW = TextRenderer.MeasureText(
-            captionText,
-            captionFont,
-            new Size(int.MaxValue, int.MaxValue),
-            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + 16;
-
-        var panelW = Math.Max(Math.Max(width, ctrl.Width + 8), captionW);
-        var panelH = captionH + ctrlH + 6;
-        var p = new Panel
+        var cell = new Panel
         {
-            Width = panelW,
-            Height = panelH,
-            Margin = new Padding(8, 0, 0, 0),
+            Dock = DockStyle.Fill,
+            Margin = new Padding(6, 0, 6, 0),
             BackColor = Color.White,
             RightToLeft = RightToLeft.No
         };
@@ -543,18 +728,41 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             BackColor = Color.White,
             RightToLeft = RightToLeft.No,
             TextAlign = ContentAlignment.MiddleRight,
-            Location = new Point(0, 0),
-            Size = new Size(panelW, captionH)
+            Dock = DockStyle.Top,
+            Height = AppTheme.CaptionHeight()
         };
 
-        ctrl.Dock = DockStyle.None;
-        ctrl.Location = new Point(0, captionH + 2);
-        ctrl.Width = panelW - 4;
+        // Date picker and action buttons are taller than a text box; size the row to the real control.
+        var inputH = Math.Max(Math.Max(ctrl.Height, ctrl.MinimumSize.Height), AppTheme.InputHeight());
+        if (trailing is not null)
+            inputH = Math.Max(inputH, Math.Max(trailing.Height, trailing.MinimumSize.Height));
+        var inputRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = inputH,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No,
+            Margin = Padding.Empty
+        };
 
-        p.Controls.Add(ctrl);
-        p.Controls.Add(caption);
-        return p;
+        ctrl.Dock = DockStyle.Fill;
+        ctrl.Margin = Padding.Empty;
+        inputRow.Controls.Add(ctrl);
+        if (trailing is not null)
+        {
+            trailing.Margin = Padding.Empty;
+            trailing.Dock = DockStyle.Left;
+            inputRow.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 6, BackColor = Color.White });
+            inputRow.Controls.Add(trailing);
+        }
+
+        cell.Controls.Add(inputRow);
+        cell.Controls.Add(caption);
+        return cell;
     }
+
+    /// <summary>Lays the text out as one right-to-left line inside a left-to-right label, so the colon and amount do not flip.</summary>
+    private static string RtlLine(string text) => "\u202B" + text + "\u202C";
 
     private void UpdateDraftActionButtons()
     {
@@ -633,9 +841,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _suppliers = _services.Suppliers.GetAll();
         ReloadMedicineSelector(preserveSelectedId: null);
 
-        _cmbSupplier.Items.Clear();
-        _cmbSupplier.Items.Add("-- بدون مورد محدد --");
-        foreach (var s in _suppliers) _cmbSupplier.Items.Add(s.Name);
+        _supplierChoices = [new SupplierChoice(null, NoSupplierText), .. _suppliers.Select(s => new SupplierChoice(s, s.Name))];
+        FillSupplierItems(_supplierChoices);
         _cmbSupplier.SelectedIndex = 0;
 
         var cur = _services.CurrentSettings.CurrencySymbol;
@@ -682,29 +889,134 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private void ReloadMedicineSelector(string? preserveSelectedId)
     {
         _medicines = _services.MedicineRegistration.GetActiveCatalog().ToList();
-        _cmbMedicine.Items.Clear();
-        foreach (var m in _medicines)
-        {
-            var label = string.IsNullOrWhiteSpace(m.Strength)
-                ? m.ArabicName
-                : $"{m.ArabicName} ({m.Strength})";
-            _cmbMedicine.Items.Add(label);
-        }
+        _medicineChoices = _medicines
+            .Select(m => new MedicineChoice(m, string.IsNullOrWhiteSpace(m.Strength) ? m.ArabicName : $"{m.ArabicName} ({m.Strength})"))
+            .ToList();
+        FillMedicineItems(_medicineChoices);
 
         if (_medicines.Count == 0)
         {
-            _cmbMedicine.SelectedIndex = -1;
+            SetMedicineText("");
             return;
         }
 
-        var idx = 0;
-        if (!string.IsNullOrWhiteSpace(preserveSelectedId))
-        {
-            var found = _medicines.FindIndex(m => m.Id == preserveSelectedId);
-            if (found >= 0) idx = found;
-        }
-        _cmbMedicine.SelectedIndex = idx;
+        var choice = _medicineChoices.FirstOrDefault(c => c.Medicine.Id == preserveSelectedId) ?? _medicineChoices[0];
+        _fillingMedicines = true;
+        try { _cmbMedicine.SelectedItem = choice; }
+        finally { _fillingMedicines = false; }
         OnMedicineOrPackChanged(reloadUnits: true);
+    }
+
+    private sealed record MedicineChoice(Medicine Medicine, string Text)
+    {
+        public override string ToString() => Text;
+    }
+
+    private List<MedicineChoice> _medicineChoices = [];
+    private bool _fillingMedicines;
+
+    private void FillMedicineItems(IReadOnlyList<MedicineChoice> choices)
+    {
+        _fillingMedicines = true;
+        try
+        {
+            _cmbMedicine.BeginUpdate();
+            _cmbMedicine.Items.Clear();
+            foreach (var c in choices) _cmbMedicine.Items.Add(c);
+            _cmbMedicine.EndUpdate();
+        }
+        finally
+        {
+            _fillingMedicines = false;
+        }
+    }
+
+    private void SetMedicineText(string text)
+    {
+        _fillingMedicines = true;
+        try { _cmbMedicine.Text = text; }
+        finally { _fillingMedicines = false; }
+    }
+
+    private static bool MedicineMatches(MedicineChoice c, string query) =>
+        c.Text.Contains(query, StringComparison.CurrentCultureIgnoreCase)
+        || (c.Medicine.ScientificName?.Contains(query, StringComparison.CurrentCultureIgnoreCase) ?? false)
+        || (c.Medicine.Barcode?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false);
+
+    /// <summary>The medicine the box currently names, or null while the text is only a partial search.</summary>
+    private Medicine? SelectedMedicine() =>
+        _cmbMedicine.SelectedItem is MedicineChoice picked
+        && string.Equals(picked.Text, _cmbMedicine.Text, StringComparison.CurrentCulture)
+            ? picked.Medicine
+            : null;
+
+    /// <summary>Narrows the drop-down to medicines matching what was typed, and opens it.</summary>
+    private void OnMedicineTextTyped()
+    {
+        if (_fillingMedicines) return;
+        var typed = _cmbMedicine.Text;
+        var caret = _cmbMedicine.SelectionStart;
+        var query = typed.Trim();
+        var matches = query.Length == 0 ? _medicineChoices : _medicineChoices.Where(c => MedicineMatches(c, query)).ToList();
+
+        FillMedicineItems(matches);
+        // Refilling items resets the edit box: put back exactly what the user typed.
+        _fillingMedicines = true;
+        try
+        {
+            _cmbMedicine.Text = typed;
+            _cmbMedicine.SelectionStart = Math.Min(caret, typed.Length);
+            _cmbMedicine.SelectionLength = 0;
+        }
+        finally
+        {
+            _fillingMedicines = false;
+        }
+
+        OnEntryInputChanged();
+        if (_cmbMedicine.Focused && matches.Count > 0)
+        {
+            Cursor.Current = Cursors.Default;
+            _cmbMedicine.DroppedDown = true;
+        }
+    }
+
+    /// <summary>
+    /// On leaving the box (or Enter): restore the full list and pick the medicine named exactly, or the only one matching.
+    /// Anything else stays as typed and cannot be added until a medicine is chosen.
+    /// </summary>
+    private void CommitMedicineText()
+    {
+        if (_medicineChoices.Count == 0 || _fillingMedicines) return;
+        var typed = _cmbMedicine.Text;
+        var query = typed.Trim();
+        var current = SelectedMedicine();
+        MedicineChoice? target = current is null
+            ? _medicineChoices.FirstOrDefault(c => string.Equals(c.Text.Trim(), query, StringComparison.CurrentCultureIgnoreCase))
+            : _medicineChoices.First(c => c.Medicine.Id == current.Id);
+        if (target is null && query.Length > 0)
+        {
+            var matches = _medicineChoices.Where(c => MedicineMatches(c, query)).Take(2).ToList();
+            if (matches.Count == 1) target = matches[0];
+        }
+
+        _cmbMedicine.DroppedDown = false;
+        FillMedicineItems(_medicineChoices);
+        if (target is null)
+        {
+            SetMedicineText(typed);
+            return;
+        }
+
+        if (current?.Id == target.Medicine.Id)
+        {
+            // Same medicine as before: restore the selection quietly so entered cost / quantity are kept.
+            _fillingMedicines = true;
+            try { _cmbMedicine.SelectedItem = target; }
+            finally { _fillingMedicines = false; }
+        }
+        else
+            _cmbMedicine.SelectedItem = target;
     }
 
     private void AddMedicineDialog()
@@ -715,23 +1027,26 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             return;
 
         _services.SyncCoordinator.NotifyLocalChange();
+        // Selecting it fills cost / sale price for the chosen pack unit (catalog prices are per base unit).
         ReloadMedicineSelector(dlg.SavedMedicine.Id);
-        _numUnitCost.Value = Money.ToDecimal(dlg.SavedMedicine.DefaultPurchasePriceMinor);
-        _numSalePrice.Value = Money.ToDecimal(dlg.SavedMedicine.SalePriceMinor);
     }
 
     private void AddDraftItem()
     {
-        if (_cmbMedicine.SelectedIndex < 0 || _cmbMedicine.SelectedIndex >= _medicines.Count)
+        CommitMedicineText();
+        var med = SelectedMedicine();
+        if (med is null)
         {
             AppTheme.ShowRtlMessage(this,
-                "لا توجد أدوية في الكتالوج. اضغط «+ دواء» لتسجيل دواء جديد، أو أضفه من شاشة الأدوية والمخزون.",
+                _medicines.Count == 0
+                    ? "لا توجد أدوية في الكتالوج. اضغط «+ دواء» لتسجيل دواء جديد، أو أضفه من شاشة الأدوية والمخزون."
+                    : "اختر الدواء من القائمة: اكتب جزءاً من اسمه أو باركوده ثم اخترْه من النتائج.",
                 "تنبيه",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
+            _cmbMedicine.Focus();
             return;
         }
 
-        var med = _medicines[_cmbMedicine.SelectedIndex];
         var (unitName, factor) = SelectedPackUnit();
         var item = new DraftPurchaseItem
         {
@@ -757,8 +1072,58 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         }
         _draftItems.Add(item);
         ClearComposite();
+        // Not blocking: a free/bonus line is legitimate, but it is usually a forgotten price.
+        _lastAddWarning = item.UnitCostMinor == 0
+            ? $"تنبيه: أُضيف «{item.MedicineName}» بتكلفة 0.00. راجع تكلفة الوحدة في جدول الأصناف قبل الحفظ إن لم يكن بلا مقابل."
+            : null;
+        UpdateEntryStatus();
 
         RenderDraft();
+    }
+
+    private void OnEntryInputChanged()
+    {
+        _lastAddWarning = null;
+        UpdateEntryStatus();
+    }
+
+    private void UpdateEntryStatus()
+    {
+        if (_lblEntryStatus is null) return;
+        if (_lastAddWarning is not null)
+        {
+            _lblEntryStatus.Text = RtlLine(_lastAddWarning);
+            _lblEntryStatus.ForeColor = AppTheme.Danger;
+            return;
+        }
+
+        if (SelectedMedicine() is null)
+        {
+            var searching = _cmbMedicine.Text.Trim().Length > 0 && _medicines.Count > 0;
+            _lblEntryStatus.Text = searching ? RtlLine("اختر الدواء من نتائج البحث ليُفعَّل الإدخال.") : "";
+            _lblEntryStatus.ForeColor = AppTheme.TextMuted;
+            return;
+        }
+
+        var (unitName, factor) = SelectedPackUnit();
+        var baseName = BaseUnitName();
+        string text;
+        if (_composite is { Count: > 0 } parts && _compositeBaseQty > 0)
+        {
+            text = $"سيُعتمد عند الإضافة: الكمية المركّبة {CompositeSummary(parts, _compositeBaseQty, baseName)}، والتكلفة والسعر لكل {unitName}.";
+        }
+        else
+        {
+            var qty = (int)_numQty.Value;
+            var inBase = factor > 1 ? $" = {(long)qty * factor} {baseName}" : "";
+            text = $"سيُعتمد عند الإضافة: الكمية {qty} {unitName}{inBase}. لأكثر من وحدة معاً استخدم «الكمية المركّبة».";
+        }
+
+        var zeroCost = _numUnitCost.Value == 0;
+        if (zeroCost)
+            text += " تنبيه: تكلفة الوحدة 0.00.";
+        _lblEntryStatus.Text = RtlLine(text);
+        _lblEntryStatus.ForeColor = zeroCost ? AppTheme.Danger : AppTheme.TextMuted;
     }
 
     /// <summary>Smallest sellable unit of the selected medicine (حبة, or e.g. باكت for a pack-only medicine).</summary>
@@ -767,7 +1132,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
     private void EditComposite()
     {
-        if (_cmbMedicine.SelectedIndex < 0 || _cmbMedicine.SelectedIndex >= _medicines.Count)
+        if (SelectedMedicine() is null)
             return;
         using var dlg = new CompositeQuantityForm(_packUnits.Select(u => (u.UnitNameAr, Math.Max(1, u.FactorToBase))), _composite);
         AppTheme.PolishText(dlg);
@@ -786,22 +1151,43 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _composite = parts;
         _compositeBaseQty = baseQty;
         var summary = CompositeSummary(parts, baseQty, BaseUnitName());
-        _btnComposite.Values.Text = "\u200F" + PackagingUnitRules.FormatComposite(parts);
+        // RTL embedding, or a mix like «2 كرتون + 3 باكت» comes out with its runs reversed in the button's LTR layout.
+        _btnComposite.Values.Text = RtlLine(PackagingUnitRules.FormatComposite(parts));
         _compositeTip.SetToolTip(_btnComposite, "\u200F" + summary);
         _numQty.Enabled = false;
+        OnEntryInputChanged();
     }
 
     private void ClearComposite()
     {
         _composite = null;
         _compositeBaseQty = 0;
-        _btnComposite.Values.Text = "تحديد…";
-        _compositeTip.SetToolTip(_btnComposite, "\u200Fأدخل كمية من أكثر من وحدة، مثل 2 كرتون + 3 باكت.");
+        _btnComposite.Values.Text = CompositePickText;
+        _compositeTip.SetToolTip(_btnComposite,
+            "\u200Fأدخل كمية من أكثر من وحدة، مثل 2 كرتون + 3 باكت. عند تحديدها تُعتمد بدل حقل «الكمية».");
         _numQty.Enabled = true;
+        UpdateEntryStatus();
     }
 
     public void SelectMedicineForTests(string medicineId) =>
-        _cmbMedicine.SelectedIndex = _medicines.FindIndex(m => m.Id == medicineId);
+        _cmbMedicine.SelectedItem = _medicineChoices.First(c => c.Medicine.Id == medicineId);
+
+    /// <summary>Types into the medicine box like a user; returns the names left in the drop-down.</summary>
+    public IReadOnlyList<string> TypeMedicineForTests(string text)
+    {
+        _cmbMedicine.Text = text;
+        OnMedicineTextTyped();
+        return _cmbMedicine.Items.Cast<MedicineChoice>().Select(c => c.Text).ToList();
+    }
+
+    /// <summary>Leaves the box (resolving exact / single matches); returns the chosen medicine's id, if any.</summary>
+    public string? CommitMedicineForTests()
+    {
+        CommitMedicineText();
+        return SelectedMedicine()?.Id;
+    }
+
+    public int MedicineItemCountForTests => _cmbMedicine.Items.Count;
 
     public void SelectPackUnitForTests(string unitName) =>
         _cmbPackUnit.SelectedIndex = _packUnits.FindIndex(u => u.UnitNameAr == unitName);
@@ -829,10 +1215,52 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     public long DraftSubtotalForTests => DraftSubtotal();
 
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-    public string CompositeButtonTextForTests => _btnComposite.Values.Text.Replace("\u200F", "", StringComparison.Ordinal);
+    public string CompositeButtonTextForTests => StripBidiMarks(_btnComposite.Values.Text);
 
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool QuantityFieldEnabledForTests => _numQty.Enabled;
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public string RemainingTextForTests => StripBidiMarks(_lblRemaining.Text);
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool FormFieldsFitWithoutScrollForTests =>
+        _fieldGrids.All(g => !g.HorizontalScroll.Visible
+            && g.Controls.Cast<Control>().All(c => c.Left >= 0 && c.Right <= g.ClientSize.Width
+                && c.Controls.Cast<Control>().All(part => part.Width > 0 && part.Right <= c.ClientSize.Width)));
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool SupplierPlaceholderFitsForTests =>
+        _cmbSupplier.Width >= MeasureCaption(NoSupplierText) + 40;
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public decimal UnitCostForTests => _numUnitCost.Value;
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public decimal SalePriceForTests => _numSalePrice.Value;
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public string EntryStatusForTests => StripBidiMarks(_lblEntryStatus.Text);
+
+    /// <summary>Types into the supplier box as a user would and returns the names left in the drop-down.</summary>
+    public IReadOnlyList<string> TypeSupplierForTests(string text)
+    {
+        _cmbSupplier.Text = text;
+        OnSupplierTextTyped();
+        return _cmbSupplier.Items.Cast<SupplierChoice>().Select(c => c.Text).ToList();
+    }
+
+    /// <summary>Supplier the invoice would be saved with after leaving the box; false = typed text matches nothing.</summary>
+    public bool TryResolveSupplierForTests(out string? supplierName)
+    {
+        CommitSupplierText();
+        var ok = TryResolveSupplier(out var s);
+        supplierName = s?.Name;
+        return ok;
+    }
+
+    private static string StripBidiMarks(string text) =>
+        new(text.Where(ch => ch is not ('\u200E' or '\u200F' or '\u202A' or '\u202B' or '\u202C')).ToArray());
 
     public string DraftCellForTests(int row, string column) =>
         Convert.ToString(_gridDraft.Rows[row].Cells[column].Value, CultureInfo.InvariantCulture)?.Replace("\u200F", "", StringComparison.Ordinal) ?? "";
@@ -842,10 +1270,10 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
     private void OnMedicineOrPackChanged(bool reloadUnits)
     {
-        if (_cmbMedicine.SelectedIndex < 0 || _cmbMedicine.SelectedIndex >= _medicines.Count)
+        var med = SelectedMedicine();
+        if (med is null)
             return;
 
-        var med = _medicines[_cmbMedicine.SelectedIndex];
         if (reloadUnits)
         {
             ReloadPackUnits(med.Id);
@@ -853,10 +1281,17 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         }
 
         var (_, factor) = SelectedPackUnit();
-        // Prices in UI are per chosen packaging unit; catalog stores per-base.
-        _numUnitCost.Value = Money.ToDecimal(med.DefaultPurchasePriceMinor * (long)factor);
-        _numSalePrice.Value = Money.ToDecimal(med.SalePriceMinor * (long)factor);
+        var unit = SelectedPackUnitRow();
+        // Prices in UI are per chosen packaging unit: the unit's own price when set, else catalog per-base × factor.
+        _numUnitCost.Value = ClampTo(_numUnitCost,
+            Money.ToDecimal(PackagingUnitRules.UnitPrice(med.DefaultPurchasePriceMinor, factor, unit?.PurchasePriceMinor)));
+        _numSalePrice.Value = ClampTo(_numSalePrice,
+            Money.ToDecimal(PackagingUnitRules.UnitPrice(med.SalePriceMinor, factor, unit?.SalePriceMinor)));
+        OnEntryInputChanged();
     }
+
+    private static decimal ClampTo(KryptonNumericUpDown field, decimal value) =>
+        Math.Clamp(value, field.Minimum, field.Maximum);
 
     private void ReloadPackUnits(string medicineId)
     {
@@ -876,6 +1311,11 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             _cmbPackUnit.Items.Add("حبة = 1");
         _cmbPackUnit.SelectedIndex = 0;
     }
+
+    private MedicineUnit? SelectedPackUnitRow() =>
+        _cmbPackUnit.SelectedIndex >= 0 && _cmbPackUnit.SelectedIndex < _packUnits.Count
+            ? _packUnits[_cmbPackUnit.SelectedIndex]
+            : null;
 
     private (string Name, int Factor) SelectedPackUnit()
     {
@@ -923,15 +1363,17 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 subtotal,
                 Money.FromDecimal(_numDiscount.Value),
                 Money.FromDecimal(_numPaid.Value));
-            // Keep amount then status (LTR mark avoids Arabic reshaping reversing the clause order).
-            _lblRemaining.Text =
-                $"\u200Fالمتبقي للمورد: {Money.Format(totals.RemainingMinor, cur)}" +
-                $"  —  {PurchaseReceivingRules.DescribePaymentStatus(totals.PaymentStatus)}";
+            // Money.Format isolates the symbol left-to-right, which places it before the amount in an RTL line.
+            // In an RTL run Cairo draws the bare dash flush against the next word; LRMs around it keep both gaps.
+            var amount = Money.Format(totals.RemainingMinor);
+            var symbol = string.IsNullOrWhiteSpace(cur) ? "" : "\u00A0" + cur.Trim();
+            _lblRemaining.Text = RtlLine(
+                $"المتبقي للمورد: {amount}{symbol} \u200E—\u200E {PurchaseReceivingRules.DescribePaymentStatus(totals.PaymentStatus)}");
             _lblRemaining.ForeColor = AppTheme.PrimaryDark;
         }
         catch (ArgumentException ex)
         {
-            _lblRemaining.Text = "\u200F" + ex.Message;
+            _lblRemaining.Text = RtlLine(ex.Message);
             _lblRemaining.ForeColor = AppTheme.Danger;
         }
     }
@@ -960,9 +1402,15 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             return;
         }
 
-        var supplier = _cmbSupplier.SelectedIndex > 0 && _cmbSupplier.SelectedIndex <= _suppliers.Count
-            ? _suppliers[_cmbSupplier.SelectedIndex - 1]
-            : null;
+        CommitSupplierText();
+        if (!TryResolveSupplier(out var supplier))
+        {
+            AppTheme.ShowRtlMessage(this,
+                "المورد المكتوب غير موجود في القائمة. اختر مورداً من القائمة، أو اضغط «+ مورد جديد»، أو امسح الخانة لحفظ الفاتورة بدون مورد.",
+                "تنبيه", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            _cmbSupplier.Focus();
+            return;
+        }
         var subtotal = DraftSubtotal();
         var discount = Money.FromDecimal(_numDiscount.Value);
         var manualPaid = Money.FromDecimal(_numPaid.Value);
@@ -1066,6 +1514,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         var idx = _suppliers.FindIndex(s => s.Id == dlg.SavedSupplier.Id);
         if (idx >= 0)
             _cmbSupplier.SelectedIndex = idx + 1;
+        _cmbSupplier.SelectionLength = 0;
     }
 
     private void DeleteSelectedSupplier()

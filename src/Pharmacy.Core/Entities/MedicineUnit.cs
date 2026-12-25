@@ -14,6 +14,10 @@ public sealed class MedicineUnit
     public int FactorToBase { get; set; } = 1;
     public int SortOrder { get; set; }
     public bool IsActive { get; set; } = true;
+    /// <summary>Optional purchase price for one of this unit. Null (or ≤ 0) = base price × <see cref="FactorToBase"/>.</summary>
+    public long? PurchasePriceMinor { get; set; }
+    /// <summary>Optional sale price for one of this unit. Null (or ≤ 0) = base price × <see cref="FactorToBase"/>.</summary>
+    public long? SalePriceMinor { get; set; }
 }
 
 /// <summary>Well-known Arabic packaging names seeded as suggestions.</summary>

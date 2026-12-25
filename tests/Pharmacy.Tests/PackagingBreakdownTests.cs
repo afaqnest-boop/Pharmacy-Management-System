@@ -44,7 +44,7 @@ public sealed class PackagingBreakdownTests
         {
             foreach (var table in DatabaseInitializer.PackagingBreakdownTables)
                 Exec(conn, $"ALTER TABLE {table} DROP COLUMN PackagingBreakdown;");
-            Exec(conn, "DELETE FROM SchemaMigrations WHERE Version = 31;");
+            Exec(conn, "DELETE FROM SchemaMigrations WHERE Version >= 31;");
             Assert.Equal(30L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
         }
 
@@ -59,7 +59,7 @@ public sealed class PackagingBreakdownTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(31L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(32L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(itemsBefore, Scalar(after, "SELECT COUNT(*) FROM PurchaseItems;"));
         Assert.Equal(purchasesBefore, Scalar(after, "SELECT COUNT(*) FROM Purchases;"));
         Assert.Equal(batchesBefore, Scalar(after, "SELECT COALESCE(SUM(QuantityRemaining), 0) FROM MedicineBatches;"));

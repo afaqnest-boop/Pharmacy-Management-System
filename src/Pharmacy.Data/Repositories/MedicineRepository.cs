@@ -218,7 +218,7 @@ public sealed class MedicineRepository
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive
+            SELECT Id, MedicineId, UnitNameAr, FactorToBase, SortOrder, IsActive, PurchasePriceMinor, SalePriceMinor
             FROM MedicineUnits
             WHERE MedicineId = @MedicineId AND IsActive = 1
             ORDER BY SortOrder ASC, FactorToBase ASC;
@@ -235,7 +235,9 @@ public sealed class MedicineRepository
                 UnitNameAr = r.GetString(2),
                 FactorToBase = r.GetInt32(3),
                 SortOrder = r.GetInt32(4),
-                IsActive = r.GetInt32(5) != 0
+                IsActive = r.GetInt32(5) != 0,
+                PurchasePriceMinor = r.IsDBNull(6) ? null : r.GetInt64(6),
+                SalePriceMinor = r.IsDBNull(7) ? null : r.GetInt64(7)
             });
         }
 

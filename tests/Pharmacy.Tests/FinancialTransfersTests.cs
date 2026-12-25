@@ -22,7 +22,7 @@ public sealed class FinancialTransfersTests
         fx.Initializer.Initialize();
 
         using var conn = fx.Factory.OpenConnection();
-        Assert.Equal(31L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(32L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 29 AND Name = 'FinancialTransfers';"));
         Assert.Equal(7L, Scalar(conn, """
             SELECT COUNT(*) FROM sqlite_master WHERE name IN (
@@ -63,7 +63,7 @@ public sealed class FinancialTransfersTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(31L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(32L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(ledger, LedgerChecksum(after));
         Assert.Equal(4L, Scalar(after, "SELECT COUNT(*) FROM FinancialAccounts WHERE IsSystem = 1;"));
     }
