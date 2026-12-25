@@ -1,5 +1,6 @@
 using System.Globalization;
 using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Inventory;
@@ -91,6 +92,9 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private readonly KryptonNumericUpDown _numDiscount;
     private readonly KryptonNumericUpDown _numPaid;
     private readonly KryptonComboBox _cmbPaymentMethod;
+    private readonly KryptonComboBox _cmbAccount = new() { Width = 180, DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly Label _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
+    private readonly List<PaymentAccountOption> _accounts = [];
     private readonly Label _lblRemaining;
     private readonly KryptonDataGridView _gridDraft;
     private readonly Label _lblDraftTotal;
@@ -100,6 +104,10 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
     private readonly KryptonDataGridView _gridRecentPurchases;
     private readonly KryptonDataGridView _gridSuppliers;
+    private CapturedGridPager _recentPager = null!;
+    private CapturedGridPager _suppliersPager = null!;
+    private CapturedGridPager _draftPager = null!;
+    private List<Purchase> _recentPurchases = [];
 
     public PurchasesControl(AppServices services)
     {
@@ -274,6 +282,10 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         AppTheme.StyleCombo(_cmbPaymentMethod);
         StyleArabicCombo(_cmbPaymentMethod);
         _cmbPaymentMethod.SelectedIndex = 0;
+        AppTheme.FitCombo(_cmbPaymentMethod);
+        _cmbPaymentMethod.SelectedIndexChanged += (_, _) => RefreshAccounts();
+        AppTheme.StyleCombo(_cmbAccount);
+        StyleArabicCombo(_cmbAccount);
         _lblRemaining = new Label
         {
             Text = RtlLine("المتبقي للمورد: \u200E0.00"),
@@ -286,8 +298,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             TextAlign = ContentAlignment.MiddleRight,
             RightToLeft = RightToLeft.No
         };
-
-        var paymentGrid = CreateFieldGrid(1,
+        var paymentGrid = CreateFieldGrid(2,
             new ColumnStyle(SizeType.Absolute, 170f),
             new ColumnStyle(SizeType.Absolute, 170f),
             new ColumnStyle(SizeType.Absolute, 180f),
@@ -296,6 +307,12 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         paymentGrid.Controls.Add(FieldCell("المبلغ المدفوع", _numPaid), 1, 0);
         paymentGrid.Controls.Add(FieldCell("طريقة الدفع", _cmbPaymentMethod), 2, 0);
         paymentGrid.Controls.Add(FieldCell("", _lblRemaining), 3, 0);
+        var accountCell = FieldCell("الحساب المالي", _cmbAccount);
+        paymentGrid.Controls.Add(accountCell, 0, 1);
+        paymentGrid.SetColumnSpan(accountCell, 2);
+        var accountIssueCell = FieldCell("", _lblAccountIssue);
+        paymentGrid.Controls.Add(accountIssueCell, 2, 1);
+        paymentGrid.SetColumnSpan(accountIssueCell, 2);
 
         var fieldRowH = new[] { headerGrid, itemGrid, paymentGrid }
             .SelectMany(g => g.Controls.Cast<Control>())
@@ -385,7 +402,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _btnRemoveDraft.Click += (_, _) =>
         {
             if (_gridDraft.SelectedRows.Count == 0) return;
-            var idx = _gridDraft.SelectedRows[0].Index;
+            var idx = _draftPager.AbsoluteIndex(_gridDraft.SelectedRows[0].Index);
             if (idx >= 0 && idx < _draftItems.Count)
             {
                 _draftItems.RemoveAt(idx);
@@ -413,6 +430,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         draftFooter.Controls.Add(footerActions);
 
         draftCard.Controls.Add(_gridDraft);
+        _draftPager = CapturedGridPager.Attach(draftCard, _gridDraft);
         draftCard.Controls.Add(draftFooter);
         draftCard.Controls.Add(draftTitle);
 
@@ -464,6 +482,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         ApplyGridRtlAlignment(_gridRecentPurchases);
         _gridRecentPurchases.CellDoubleClick += (_, _) => OpenSelectedPurchase();
         purchasesCard.Controls.Add(_gridRecentPurchases);
+        _recentPager = CapturedGridPager.Attach(purchasesCard, _gridRecentPurchases);
         _gridRecentPurchases.BringToFront();
 
         var suppliersCard = AppTheme.CreateCardPanel(new Padding(12));
@@ -526,6 +545,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         AppTheme.StyleDataGrid(_gridSuppliers);
         _gridSuppliers.Columns.Add("Id", "Id");
         _gridSuppliers.Columns["Id"]!.Visible = false;
+        _gridSuppliers.Columns.Add("Code", "الرمز");
         _gridSuppliers.Columns.Add("Name", "اسم المورد");
         _gridSuppliers.Columns.Add("Phone", "الهاتف");
         _gridSuppliers.Columns.Add("Address", "العنوان");
@@ -534,28 +554,31 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridSuppliers.SelectionChanged += (_, _) => UpdateSupplierActionButtons();
 
         suppliersCard.Controls.Add(_gridSuppliers);
+        _suppliersPager = CapturedGridPager.Attach(suppliersCard, _gridSuppliers);
         suppliersCard.Controls.Add(supButtonsRow);
         suppliersCard.Controls.Add(supTitle);
 
         historySplit.Controls.Add(purchasesCard, 0, 0);
         historySplit.Controls.Add(suppliersCard, 1, 0);
         tabHistory.Controls.Add(historySplit);
+        GridPageScrollHost.Wrap(tabHistory, null, _gridRecentPurchases, _gridSuppliers);
 
         // On shorter windows the form cards + draft grid do not fit: let the whole tab scroll
         // vertically instead of squeezing the grid and footer to nothing.
         const int draftMinH = 360;
-        var tabNewScroll = new Panel
+        var tabNewPage = new Panel
         {
             Dock = DockStyle.Fill,
-            AutoScroll = true,
             BackColor = AppTheme.CanvasBg,
             RightToLeft = RightToLeft.No
         };
-        tabNewScroll.AutoScrollMinSize = new Size(0, formStackH + draftMinH + tabNew.Padding.Vertical + 8);
-        tabNewScroll.Controls.Add(tabNew);
-        tabs.AddPage("فاتورة جديدة", tabNewScroll);
+        tabNewPage.Controls.Add(tabNew);
+        var tabNewScroll = GridPageScrollHost.Wrap(tabNewPage, null, _gridDraft);
+        tabNewScroll.MinimumContentHeight = formStackH + draftMinH + tabNew.Padding.Vertical + 8;
+        tabs.AddPage("فاتورة جديدة", tabNewPage);
         tabs.AddPage("السجل والموردون", tabHistory);
         Controls.Add(tabs);
+        RefreshAccounts();
     }
 
     private const string NoSupplierText = "-- بدون مورد محدد --";
@@ -598,7 +621,9 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         var matches = query.Length == 0
             ? _supplierChoices
             : _supplierChoices
-                .Where(c => c.Supplier is not null && c.Text.Contains(query, StringComparison.CurrentCultureIgnoreCase))
+                .Where(c => c.Supplier is not null && (
+                    c.Text.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+                    HumanIdRules.MatchesCode(c.Supplier.Code, query, HumanIdRules.SupplierPrefix)))
                 .ToList();
 
         FillSupplierItems(matches);
@@ -638,6 +663,15 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
         var match = _supplierChoices.FirstOrDefault(c =>
             c.Supplier is not null && string.Equals(c.Text.Trim(), text, StringComparison.CurrentCultureIgnoreCase));
+        if (match is null)
+        {
+            var codeMatches = _supplierChoices
+                .Where(c => c.Supplier is not null && HumanIdRules.MatchesCode(c.Supplier.Code, text, HumanIdRules.SupplierPrefix))
+                .Take(2)
+                .ToList();
+            if (codeMatches.Count == 1)
+                match = codeMatches[0];
+        }
         supplier = match?.Supplier;
         return match is not null;
     }
@@ -846,14 +880,17 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _cmbSupplier.SelectedIndex = 0;
 
         var cur = _services.CurrentSettings.CurrencySymbol;
-        var recent = _services.PurchaseReceiving.GetRecent(60);
+        _recentPurchases = _services.PurchaseReceiving.GetRecent(60).ToList();
         _gridRecentPurchases.Rows.Clear();
-        foreach (var p in recent)
+        foreach (var p in _recentPurchases)
         {
+            var supplierCell = string.IsNullOrWhiteSpace(p.SupplierName)
+                ? "-"
+                : HumanIdRules.FormatNameWithCode(p.SupplierName, p.SupplierCode);
             _gridRecentPurchases.Rows.Add(
                 p.InvoiceNumber,
                 UtcClock.FormatLocalDateTime(p.PurchaseDateUtc),
-                p.SupplierName ?? "-",
+                supplierCell,
                 p.SupplierInvoiceRef ?? "-",
                 Money.Format(p.TotalCostMinor, cur),
                 Money.Format(p.PaidAmountMinor, cur),
@@ -865,11 +902,19 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridSuppliers.Rows.Clear();
         foreach (var s in _suppliers)
         {
-            _gridSuppliers.Rows.Add(s.Id, s.Name, s.Phone ?? "-", s.Address ?? "-", Money.Format(s.BalanceMinor, cur));
+            _gridSuppliers.Rows.Add(
+                s.Id,
+                string.IsNullOrWhiteSpace(s.Code) ? "-" : s.Code,
+                s.Name,
+                s.Phone ?? "-",
+                s.Address ?? "-",
+                Money.Format(s.BalanceMinor, cur));
         }
 
         AppTheme.FitArabicGridColumns(_gridRecentPurchases, maxColWidth: 280);
         AppTheme.FitArabicGridColumns(_gridSuppliers, maxColWidth: 320);
+        _recentPager.Capture();
+        _suppliersPager.Capture();
 
         RenderDraft();
         UpdateSupplierActionButtons();
@@ -938,10 +983,16 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         finally { _fillingMedicines = false; }
     }
 
-    private static bool MedicineMatches(MedicineChoice c, string query) =>
-        c.Text.Contains(query, StringComparison.CurrentCultureIgnoreCase)
-        || (c.Medicine.ScientificName?.Contains(query, StringComparison.CurrentCultureIgnoreCase) ?? false)
-        || (c.Medicine.Barcode?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false);
+    private static bool MedicineMatches(MedicineChoice c, string query)
+    {
+        var normalized = HumanIdRules.NormalizeSearchQuery(query);
+        return HumanIdRules.MatchesCode(c.Medicine.Code, query, HumanIdRules.MedicinePrefix)
+            || c.Text.Contains(query, StringComparison.CurrentCultureIgnoreCase)
+            || (c.Medicine.ScientificName?.Contains(query, StringComparison.CurrentCultureIgnoreCase) ?? false)
+            || (c.Medicine.Barcode is { Length: > 0 } bc && (
+                bc.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                bc.Contains(normalized, StringComparison.OrdinalIgnoreCase)));
+    }
 
     /// <summary>The medicine the box currently names, or null while the text is only a partial search.</summary>
     private Medicine? SelectedMedicine() =>
@@ -1262,8 +1313,14 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private static string StripBidiMarks(string text) =>
         new(text.Where(ch => ch is not ('\u200E' or '\u200F' or '\u202A' or '\u202B' or '\u202C')).ToArray());
 
-    public string DraftCellForTests(int row, string column) =>
-        Convert.ToString(_gridDraft.Rows[row].Cells[column].Value, CultureInfo.InvariantCulture)?.Replace("\u200F", "", StringComparison.Ordinal) ?? "";
+    public string DraftCellForTests(int row, string column)
+    {
+        _draftPager.GoToIndex(row);
+        var visible = row - _draftPager.Offset;
+        if (visible < 0 || visible >= _gridDraft.Rows.Count)
+            return "";
+        return Convert.ToString(_gridDraft.Rows[visible].Cells[column].Value, CultureInfo.InvariantCulture)?.Replace("\u200F", "", StringComparison.Ordinal) ?? "";
+    }
 
     private static string CompositeSummary(IReadOnlyList<PackagingBreakdownPart> parts, int baseQty, string baseName) =>
         $"{PackagingUnitRules.FormatComposite(parts)} = {baseQty} {baseName}";
@@ -1349,6 +1406,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         }
         _lblDraftTotal.Text = $"\u200Fإجمالي فاتورة المشتريات: {Money.Format(DraftSubtotal(), cur)}";
         AppTheme.FitArabicGridColumns(_gridDraft, maxColWidth: 300);
+        _draftPager.Capture();
         UpdatePaymentSummary();
         UpdateDraftActionButtons();
     }
@@ -1376,6 +1434,56 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             _lblRemaining.Text = RtlLine(ex.Message);
             _lblRemaining.ForeColor = AppTheme.Danger;
         }
+
+        RefreshAccounts();
+    }
+
+    public string? FinancialAccountId => NeedsPaymentAccount
+        ? PaymentAccountUi.SelectedId(_cmbAccount, _accounts)
+        : null;
+
+    public bool AccountSelectorEnabled => _cmbAccount.Enabled;
+
+    public IReadOnlyList<string> AccountNamesForTests => _accounts.Select(a => a.NameAr).ToList();
+
+    public void SetPaymentMethodForTests(string method)
+    {
+        _cmbPaymentMethod.SelectedIndex = method switch
+        {
+            PaymentMethods.Card => 1,
+            PaymentMethods.BankTransfer => 2,
+            PaymentMethods.Other => 3,
+            _ => 0
+        };
+    }
+
+    public void SetPaidForTests(decimal amount) => _numPaid.Value = amount;
+
+    public void SetAccountForTests(string financialAccountId)
+    {
+        var index = _accounts.FindIndex(a => a.Id == financialAccountId);
+        if (index >= 0)
+            _cmbAccount.SelectedIndex = index;
+    }
+
+    private bool NeedsPaymentAccount => Money.FromDecimal(_numPaid.Value) > 0;
+
+    private string PaymentMethodCode() => _cmbPaymentMethod.SelectedIndex switch
+    {
+        1 => PaymentMethods.Card,
+        2 => PaymentMethods.BankTransfer,
+        3 => PaymentMethods.Other,
+        _ => PaymentMethods.Cash
+    };
+
+    private void RefreshAccounts()
+    {
+        var needsAccount = NeedsPaymentAccount;
+        _accounts.Clear();
+        if (needsAccount)
+            _accounts.AddRange(PaymentAccountUi.Load(_services, PaymentMethodCode()));
+        PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, needsAccount);
+        AppTheme.FitCombo(_cmbPaymentMethod);
     }
 
     /// <summary>Same subtotal the repository stores (entered cost × entered quantity), so totals shown here match the saved invoice.</summary>
@@ -1449,13 +1557,25 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 PurchaseReceivingRules.ResolvePaidAmount(paymentMode, subtotal, discount, manualPaid));
             PurchaseReceivingRules.ValidateSupplierForBalance(supplierId, previewTotals.RemainingMinor);
 
-            var paymentMethod = _cmbPaymentMethod.SelectedIndex switch
+            var paymentMethod = PaymentMethodCode();
+            var resolvedPaid = PurchaseReceivingRules.ResolvePaidAmount(paymentMode, subtotal, discount, manualPaid);
+            string? accountId = null;
+            if (resolvedPaid > 0)
             {
-                1 => PaymentMethods.Card,
-                2 => PaymentMethods.BankTransfer,
-                3 => PaymentMethods.Other,
-                _ => PaymentMethods.Cash
-            };
+                if (_accounts.Count == 0)
+                {
+                    _accounts.AddRange(PaymentAccountUi.Load(_services, paymentMethod));
+                    PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, enabled: true);
+                }
+
+                accountId = PaymentAccountUi.SelectedId(_cmbAccount, _accounts);
+                if (string.IsNullOrWhiteSpace(accountId))
+                {
+                    AppTheme.ShowRtlMessage(this, FinancialAccountPaymentRules.NoEligibleAccountMessage, "تنبيه",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+            }
 
             var purchase = _services.PurchaseReceiving.Receive(new PurchaseCreateRequest
             {
@@ -1467,6 +1587,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 PaidAmountMinor = manualPaid,
                 PaymentMode = paymentMode,
                 PaymentMethod = paymentMethod,
+                FinancialAccountId = accountId,
                 ClientRequestId = _clientRequestId,
                 Items = _draftItems.Select(d => d.ToRequest()).ToList()
             });

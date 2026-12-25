@@ -1,10 +1,12 @@
 using System.ComponentModel;
 using System.Globalization;
 using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
 using Pharmacy.Data.Repositories;
+using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
@@ -19,12 +21,16 @@ public sealed class SaleReturnForm : KryptonForm
     private readonly KryptonDataGridView _grid;
     private readonly KryptonTextBox _txtReason;
     private readonly KryptonComboBox _cmbMethod;
+    private readonly KryptonComboBox _cmbAccount;
+    private readonly Label _lblAccountIssue;
+    private readonly List<PaymentAccountOption> _accounts = [];
     private readonly KryptonButton _btnPost = new() { Text = "تسجيل المرتجع" };
     private readonly Label _lblHeader;
     private readonly string _clientRequestId = Guid.NewGuid().ToString("D");
     private bool _loading = true;
     private bool _busy;
     private bool _posted;
+    private GridPagerBar _pager = null!;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string ClientRequestId => _clientRequestId;
@@ -88,7 +94,7 @@ public sealed class SaleReturnForm : KryptonForm
         // RTL base direction everywhere below: "قيمة البضاعة: 0.00 ر.ي" then reads label → amount → currency from the right.
         _lblHeader = RtlLabel(AppTheme.FontBold(11f), AppTheme.TextPrimary);
         _lblHeader.Dock = DockStyle.Top;
-        _lblHeader.Padding = new Padding(16, 10, 16, 6);
+        _lblHeader.Padding = new Padding(16, 4, 16, 2);
         _summary = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -96,7 +102,7 @@ public sealed class SaleReturnForm : KryptonForm
             RowCount = 1,
             BackColor = Color.White,
             RightToLeft = RightToLeft.Yes,
-            Padding = new Padding(12, 0, 12, 4)
+            Padding = new Padding(12, 0, 12, 2)
         };
         _summary.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         foreach (var caption in SummaryCaptions)
@@ -110,9 +116,9 @@ public sealed class SaleReturnForm : KryptonForm
 
         var hint = RtlLabel(AppTheme.FontRegular(10f), AppTheme.TextMuted);
         hint.Dock = DockStyle.Top;
-        hint.Padding = new Padding(16, 0, 16, 4);
+        hint.Padding = new Padding(16, 0, 16, 2);
         hint.Text = "الكميات بالوحدة الأساسية (حبة). يمكن الجمع بين الكمية القابلة للبيع وغير القابلة للبيع في نفس البند.";
-        hint.Height = TextRenderer.MeasureText(hint.Text, hint.Font).Height + hint.Padding.Vertical + 6;
+        hint.Height = TextRenderer.MeasureText(hint.Text, hint.Font).Height + hint.Padding.Vertical + 2;
 
         _txtReason = new KryptonTextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, Multiline = false, Margin = new Padding(0) };
         AppTheme.StyleTextBox(_txtReason, 10.5f);
@@ -146,10 +152,9 @@ public sealed class SaleReturnForm : KryptonForm
         _reasonHost = new Panel
         {
             Dock = DockStyle.Top,
-            Padding = new Padding(16, 2, 16, 6),
+            Padding = new Padding(16, 0, 16, 1),
             BackColor = Color.White
         };
-        _reasonHost.Controls.Add(reasonRow);
 
         _grid = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_grid);
@@ -185,7 +190,7 @@ public sealed class SaleReturnForm : KryptonForm
         _grid.DataError += (_, e) => { e.ThrowException = false; };
         _grid.CellEndEdit += (_, e) =>
         {
-            if (_loading || e.RowIndex < 0 || e.RowIndex >= _edits.Count)
+            if (_loading || e.RowIndex < 0)
                 return;
             ReadRow(e.RowIndex);
             RefreshPreview();
@@ -206,7 +211,12 @@ public sealed class SaleReturnForm : KryptonForm
         {
             if (!_loading)
                 RefreshPreview();
+            RefreshAccounts();
         };
+
+        _cmbAccount = new KryptonComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.None, Margin = new Padding(0), Width = 220 };
+        AppTheme.StyleCombo(_cmbAccount, 10.5f);
+        _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
 
         _lblNotice = RtlLabel(AppTheme.FontBold(10f), Color.FromArgb(185, 28, 28));
         _lblNotice.AutoSize = false;
@@ -228,6 +238,40 @@ public sealed class SaleReturnForm : KryptonForm
         const string methodTip = "تُستخدم فقط إذا بقي مبلغ يُرد للعميل بعد إلغاء دين الفاتورة.";
         _tips.SetToolTip(_cmbMethod, methodTip);
         _tips.SetToolTip(methodCaption, methodTip);
+
+        var accountCaption = RtlLabel(AppTheme.FontBold(10.5f), AppTheme.TextPrimary);
+        accountCaption.AutoSize = true;
+        accountCaption.Anchor = AnchorStyles.None;
+        accountCaption.Margin = new Padding(12, 0, 0, 0);
+        accountCaption.Text = "الحساب المالي";
+        _accountRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            RowCount = 1,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.Yes
+        };
+        _accountRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _accountRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _accountRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _accountRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        _accountRow.Controls.Add(accountCaption, 0, 0);
+        _accountRow.Controls.Add(_cmbAccount, 1, 0);
+        _accountRow.Controls.Add(_lblAccountIssue, 2, 0);
+        _reasonStack = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.Yes
+        };
+        _reasonStack.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        _reasonStack.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        _reasonStack.Controls.Add(_reasonRow, 0, 0);
+        _reasonStack.Controls.Add(_accountRow, 0, 1);
+        _reasonHost.Controls.Add(_reasonStack);
 
         // RTL table, column 0 at the right: [caption][amount] for each total, the debt-first note at the far end.
         _previewTable = new TableLayoutPanel
@@ -265,7 +309,7 @@ public sealed class SaleReturnForm : KryptonForm
         {
             Dock = DockStyle.Bottom,
             BackColor = Color.White,
-            Padding = new Padding(16, 6, 16, 4)
+            Padding = new Padding(16, 2, 16, 2)
         };
         _previewHost.Controls.Add(_previewTable);
         _previewHost.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = AppTheme.BorderColor });
@@ -274,7 +318,7 @@ public sealed class SaleReturnForm : KryptonForm
         {
             Dock = DockStyle.Bottom,
             BackColor = Color.White,
-            Padding = new Padding(16, 10, 28, 14),
+            Padding = new Padding(16, 6, 28, 12),
             RightToLeft = RightToLeft.No
         };
         _footer.Height = _footer.Padding.Vertical + FooterButtonHeight;
@@ -289,8 +333,15 @@ public sealed class SaleReturnForm : KryptonForm
         CancelButton = _btnClose;
 
         var host = AppTheme.ClientHost(this);
-        var gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 8), BackColor = Color.White };
+        var gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 0), BackColor = Color.White };
         gridHost.Controls.Add(_grid);
+        _pager = new GridPagerBar();
+        _pager.PageChanged += (_, _) =>
+        {
+            FlushVisibleEdits();
+            RenderEditPage();
+        };
+        gridHost.Controls.Add(_pager);
         host.Controls.Add(gridHost);
         host.Controls.Add(_previewHost);
         host.Controls.Add(_reasonHost);
@@ -298,6 +349,8 @@ public sealed class SaleReturnForm : KryptonForm
         host.Controls.Add(_summary);
         host.Controls.Add(_lblHeader);
         host.Controls.Add(_footer);
+        // Totals and the post button stay pinned; the header, refund fields and lines scroll together.
+        _bodyScroll = GridPageScrollHost.Wrap(host, [_footer, _previewHost], _grid);
 
         BindWorkspace();
         FitColumns();
@@ -315,6 +368,7 @@ public sealed class SaleReturnForm : KryptonForm
             BeginInvoke(() =>
             {
                 LayoutSections();
+                _bodyScroll.GrowFormToFit(this);
                 ScrollGridToStart();
             });
         };
@@ -347,18 +401,38 @@ public sealed class SaleReturnForm : KryptonForm
     private readonly List<SummaryChip> _summaryChips = [];
     private readonly Panel _reasonHost;
     private readonly TableLayoutPanel _reasonRow;
+    private readonly TableLayoutPanel _accountRow;
+    private readonly TableLayoutPanel _reasonStack;
     private readonly Panel _previewHost;
     private readonly TableLayoutPanel _previewTable;
     private readonly List<Label> _previewAmounts = [];
     private readonly Label _lblNotice;
     private readonly Label _lblNote;
     private readonly Panel _footer;
+    private readonly GridPageScrollHost _bodyScroll;
     private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
     private string _headerSummary = "";
     private readonly ToolTip _tips = new();
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool RefundMethodPickerEnabled => _cmbMethod.Enabled;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool AccountSelectorEnabled => _cmbAccount.Enabled;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string? FinancialAccountId => PreviewRefundMinor > 0
+        ? PaymentAccountUi.SelectedId(_cmbAccount, _accounts)
+        : null;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> AccountNamesForTests => _accounts.Select(a => a.NameAr).ToList();
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int AccountRowHeight => _cmbAccount.Height;
+
+    public void SetAccountForTests(string financialAccountId)
+    {
+        var index = _accounts.FindIndex(a => a.Id == financialAccountId);
+        if (index >= 0)
+            _cmbAccount.SelectedIndex = index;
+    }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string FirstDisplayedColumnName => _grid.FirstDisplayedScrollingColumnIndex >= 0
         ? _grid.Columns[_grid.FirstDisplayedScrollingColumnIndex].Name
@@ -407,9 +481,16 @@ public sealed class SaleReturnForm : KryptonForm
                 .ToList();
         }
     }
-    /// <summary>How many full rows fit under the column headers.</summary>
+    /// <summary>How many full rows fit under the column headers (and above the horizontal scrollbar when shown).</summary>
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public int GridRowCapacity => (_grid.ClientSize.Height - _grid.ColumnHeadersHeight - SystemInformation.HorizontalScrollBarHeight) / Math.Max(1, _grid.RowTemplate.Height);
+    public int GridRowCapacity => (_grid.ClientSize.Height - _grid.ColumnHeadersHeight
+        - (_grid.Controls.OfType<HScrollBar>().Any(bar => bar.Visible) ? SystemInformation.HorizontalScrollBarHeight : 0)) / Math.Max(1, _grid.RowTemplate.Height);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int GridRowCount => _grid.Rows.GetRowCount(DataGridViewElementStates.Visible);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool GridScrollsVertically => _grid.ScrollBars is ScrollBars.Both or ScrollBars.Vertical;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool PostButtonOutsideScrollBody => !_bodyScroll.Content.Contains(_btnPost);
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool EditableColumnsBeforePrices =>
         _grid.Columns["Resellable"]!.DisplayIndex < _grid.Columns["Unit"]!.DisplayIndex
@@ -452,14 +533,16 @@ public sealed class SaleReturnForm : KryptonForm
         if (_summary.Height != chipH)
             _summary.Height = chipH;
 
-        var reasonH = Math.Max(_txtReason.Height, _cmbMethod.Height) + _reasonHost.Padding.Vertical;
-        if (_reasonHost.Height != reasonH)
-            _reasonHost.Height = reasonH;
+        var reasonH = Math.Max(_txtReason.Height, _cmbMethod.Height);
+        var accountH = Math.Max(_cmbAccount.Height, 32);
+        var hostH = reasonH + accountH + _reasonHost.Padding.Vertical;
+        if (_reasonHost.Height != hostH)
+            _reasonHost.Height = hostH;
 
         var noticeW = Math.Max(200, _previewTable.Width);
         var noticeH = _lblNotice.Text.Length == 0 ? 0 : TextRenderer.MeasureText(_lblNotice.Text, _lblNotice.Font, new Size(noticeW, int.MaxValue),
             TextFormatFlags.RightToLeft | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl).Height + 4;
-        var amountH = TextRenderer.MeasureText("قيمة 0.00", AppTheme.FontBold(10.5f)).Height + 4;
+        var amountH = TextRenderer.MeasureText("قيمة 0.00", AppTheme.FontBold(10.5f)).Height + 1;
         _previewTable.RowStyles.Clear();
         _previewTable.RowStyles.Add(new RowStyle(SizeType.Absolute, noticeH + (noticeH > 0 ? _lblNotice.Margin.Vertical : 0)));
         for (var i = 0; i < PreviewCaptions.Length; i++)
@@ -481,10 +564,8 @@ public sealed class SaleReturnForm : KryptonForm
         _edits[index].WriteOff = writeOff;
         if (reasonDisplay is not null)
             _edits[index].ReasonDisplay = reasonDisplay;
-        _grid.Rows[index].Cells["Resellable"].Value = resellable.ToString(CultureInfo.InvariantCulture);
-        _grid.Rows[index].Cells["WriteOff"].Value = writeOff.ToString(CultureInfo.InvariantCulture);
-        if (reasonDisplay is not null)
-            _grid.Rows[index].Cells["Reason"].Value = reasonDisplay;
+        _pager.JumpToIndex(index);
+        RenderEditPage();
         _loading = false;
         RefreshPreview();
     }
@@ -550,6 +631,15 @@ public sealed class SaleReturnForm : KryptonForm
             return;
         }
 
+        var accountId = calculation.RefundMinor > 0
+            ? PaymentAccountUi.SelectedId(_cmbAccount, _accounts)
+            : null;
+        if (calculation.RefundMinor > 0 && string.IsNullOrWhiteSpace(accountId))
+        {
+            Notify(FinancialAccountPaymentRules.NoEligibleAccountMessage, "مرتجع المبيعات", MessageBoxIcon.Warning);
+            return;
+        }
+
         LastConfirmation = BuildSummary(calculation);
         var accepted = ConfirmForTests?.Invoke(LastConfirmation)
             ?? AppTheme.ShowRtlMessage(this, LastConfirmation, "تأكيد المرتجع",
@@ -564,6 +654,7 @@ public sealed class SaleReturnForm : KryptonForm
             ClientRequestId = _clientRequestId,
             Reason = ReturnReason.Trim(),
             RefundMethod = calculation.RefundMinor > 0 ? calculation.RefundMethod : null,
+            FinancialAccountId = accountId,
             Lines = requests
         };
 
@@ -610,7 +701,9 @@ public sealed class SaleReturnForm : KryptonForm
         }
 
         var sale = _workspace.Sale;
-        var customer = string.IsNullOrWhiteSpace(sale.CustomerName) ? "عميل نقدي" : sale.CustomerName;
+        var customer = string.IsNullOrWhiteSpace(sale.CustomerName)
+            ? "عميل نقدي"
+            : HumanIdRules.FormatNameWithCode(sale.CustomerName, sale.CustomerCode);
         var cur = _services.CurrentSettings.CurrencySymbol;
         var remainingDebt = Math.Max(0, sale.NetTotalMinor - sale.PaidAmountMinor - _workspace.PreviouslyCancelledDebtMinor);
         var refundable = Math.Max(0, sale.PaidAmountMinor - _workspace.PreviouslyRefundedMinor);
@@ -623,8 +716,18 @@ public sealed class SaleReturnForm : KryptonForm
         _headerSummary = string.Join(" · ", SummaryCaptions.Select((caption, i) => $"{caption}: {Money.Format(amounts[i], cur)}"));
 
         foreach (var line in _workspace.Lines)
-        {
             _edits.Add(new LineEdit { Line = line, ReasonDisplay = "—" });
+        RenderEditPage();
+    }
+
+    private void RenderEditPage()
+    {
+        var cur = _services.CurrentSettings.CurrencySymbol;
+        _pager.Bind(_edits.Count);
+        _grid.Rows.Clear();
+        foreach (var edit in _pager.CurrentSlice(_edits))
+        {
+            var line = edit.Line;
             _grid.Rows.Add(
                 line.MedicineArabicName,
                 string.IsNullOrWhiteSpace(line.BatchNumber) ? "—" : line.BatchNumber,
@@ -634,10 +737,17 @@ public sealed class SaleReturnForm : KryptonForm
                 $"{line.RemainingQuantity} حبة",
                 Money.Format(line.UnitPriceMinor, cur),
                 Money.Format(line.LineTotalMinor, cur),
-                "0",
-                "0",
-                "—");
+                edit.Resellable.ToString(CultureInfo.InvariantCulture),
+                edit.WriteOff.ToString(CultureInfo.InvariantCulture),
+                string.IsNullOrWhiteSpace(edit.ReasonDisplay) ? "—" : edit.ReasonDisplay);
         }
+    }
+
+    private void FlushVisibleEdits()
+    {
+        var page = _pager.CurrentSlice(_edits);
+        for (var i = 0; i < page.Count && i < _grid.Rows.Count; i++)
+            ReadRow(i);
     }
 
     private void ApplyAccess()
@@ -734,8 +844,21 @@ public sealed class SaleReturnForm : KryptonForm
         _lblNotice.ForeColor = posted ? AppTheme.PrimaryDark : Color.FromArgb(185, 28, 28);
         // Stays usable even while the refund is 0: the return cancels debt first, and the choice only applies to a cash remainder.
         _cmbMethod.Enabled = CanPost;
+        RefreshAccounts();
         if (IsHandleCreated)
             LayoutSections();
+    }
+
+    private void RefreshAccounts()
+    {
+        var needsAccount = CanPost && PreviewRefundMinor > 0;
+        _accounts.Clear();
+        if (needsAccount)
+        {
+            var method = SelectedRefundMethodCode ?? PaymentMethods.Cash;
+            _accounts.AddRange(PaymentAccountUi.Load(_services, method));
+        }
+        PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, needsAccount);
     }
 
     private bool TryReadGrid(out string? error)
@@ -748,7 +871,8 @@ public sealed class SaleReturnForm : KryptonForm
             if (_grid.IsCurrentCellInEditMode)
                 _grid.EndEdit();
         }
-        for (var i = 0; i < _edits.Count; i++)
+        FlushVisibleEdits();
+        for (var i = 0; i < _pager.CurrentSlice(_edits).Count && i < _grid.Rows.Count; i++)
         {
             if (!ReadRow(i))
             {
@@ -760,15 +884,18 @@ public sealed class SaleReturnForm : KryptonForm
         return true;
     }
 
-    private bool ReadRow(int index)
+    private bool ReadRow(int visibleIndex)
     {
-        var row = _grid.Rows[index];
+        var absolute = _pager.AbsoluteIndex(visibleIndex);
+        if (visibleIndex < 0 || visibleIndex >= _grid.Rows.Count || absolute >= _edits.Count)
+            return false;
+        var row = _grid.Rows[visibleIndex];
         if (!TryParseQty(row.Cells["Resellable"].Value, out var resellable)
             || !TryParseQty(row.Cells["WriteOff"].Value, out var writeOff))
             return false;
-        _edits[index].Resellable = resellable;
-        _edits[index].WriteOff = writeOff;
-        _edits[index].ReasonDisplay = Convert.ToString(row.Cells["Reason"].Value);
+        _edits[absolute].Resellable = resellable;
+        _edits[absolute].WriteOff = writeOff;
+        _edits[absolute].ReasonDisplay = Convert.ToString(row.Cells["Reason"].Value);
         return true;
     }
 
@@ -839,7 +966,9 @@ public sealed class SaleReturnForm : KryptonForm
             saved,
             sale.InvoiceNumber,
             sale.CustomerName,
-            _services.CurrentUser?.FullName);
+            _services.CurrentUser?.FullName,
+            sale.CustomerCode,
+            _services.CurrentUser?.Code);
     }
 
     private void Notify(string text, string title, MessageBoxIcon icon)
@@ -1023,7 +1152,7 @@ public sealed class SaleReturnForm : KryptonForm
         for (var i = 0; i < order.Length; i++)
             _grid.Columns[order[i]]!.DisplayIndex = i;
 
-        _grid.ScrollBars = ScrollBars.Both;
+        _grid.ScrollBars = AppTheme.GridScrollBars(_grid);
         _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
         var headerFont = _grid.ColumnHeadersDefaultCellStyle.Font ?? _grid.StateCommon.HeaderColumn.Content.Font ?? AppTheme.FontBold(10.5f);
         var cellFont = _grid.DefaultCellStyle.Font ?? _grid.StateCommon.DataCell.Content.Font ?? AppTheme.FontRegular(10.5f);

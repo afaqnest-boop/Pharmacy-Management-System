@@ -18,6 +18,8 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
     private readonly Label _kpiDebtorsVal;
     private readonly Label _kpiDebtVal;
     private List<Supplier> _suppliers = [];
+    private CapturedGridPager _pager = null!;
+    private string _lastQuery = "";
 
     public SuppliersControl(AppServices services)
     {
@@ -138,7 +140,7 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
 
         var searchCaption = new Label
         {
-            Text = "\u200Fبحث بالاسم أو الهاتف",
+            Text = "\u200Fبحث بالاسم أو الهاتف أو رمز المورد",
             Font = AppTheme.FontBold(10f),
             ForeColor = AppTheme.TextMuted,
             Dock = DockStyle.Top,
@@ -184,6 +186,7 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
         _grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         _grid.Columns.Add("Id", "Id");
         _grid.Columns["Id"]!.Visible = false;
+        _grid.Columns.Add("Code", "الرمز");
         _grid.Columns.Add("Name", "اسم المورد");
         _grid.Columns.Add("Phone", "الهاتف");
         _grid.Columns.Add("Purchases", "إجمالي المشتريات");
@@ -204,12 +207,15 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
                 OpenDetails(s);
         };
         gridCard.Controls.Add(_grid);
+        _pager = CapturedGridPager.Attach(gridCard, _grid);
+        _pager.PageChanged += (_, _) => ReselectSupplier();
 
         Controls.Add(gridCard);
         Controls.Add(new Panel { Dock = DockStyle.Top, Height = 12, BackColor = AppTheme.CanvasBg });
         Controls.Add(toolbar);
         Controls.Add(new Panel { Dock = DockStyle.Top, Height = 12, BackColor = AppTheme.CanvasBg });
         Controls.Add(kpiRow);
+        GridPageScrollHost.Wrap(this, null, _grid);
     }
 
     public void RefreshData()
@@ -221,23 +227,49 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
         SetKpi(_kpiDebtVal, Money.Format(overview.TotalOutstandingMinor, cur));
 
         var selectedId = SelectedSupplier()?.Id;
-        _suppliers = _services.SupplierAccounts.Search(_txtSearch.Text).ToList();
+        var query = _txtSearch.Text ?? "";
+        var resetPage = !string.Equals(query, _lastQuery, StringComparison.Ordinal);
+        _lastQuery = query;
+        _suppliers = _services.SupplierAccounts.Search(query).ToList();
         _grid.Rows.Clear();
         foreach (var s in _suppliers)
         {
-            var idx = _grid.Rows.Add(
+            _grid.Rows.Add(
                 s.Id,
+                string.IsNullOrWhiteSpace(s.Code) ? "-" : s.Code,
                 s.Name,
                 s.Phone ?? "-",
                 Money.Format(s.TotalPurchasesMinor, cur),
                 Money.Format(s.TotalPaidMinor, cur),
                 Money.Format(s.BalanceMinor, cur),
                 s.BalanceMinor > 0 ? "عليه مستحقات" : "مسدد");
-            if (selectedId is not null && s.Id == selectedId)
-                _grid.Rows[idx].Selected = true;
         }
 
+        _pager.Capture(resetPage);
+        if (selectedId is not null)
+        {
+            var index = _suppliers.FindIndex(s => s.Id == selectedId);
+            if (index >= 0)
+                _pager.GoToIndex(index);
+        }
+        ReselectSupplier(selectedId);
         UpdateActionButtons();
+    }
+
+    private void ReselectSupplier(string? selectedId = null)
+    {
+        selectedId ??= SelectedSupplier()?.Id;
+        if (selectedId is null)
+            return;
+        foreach (DataGridViewRow row in _grid.Rows)
+        {
+            if (row.Cells["Id"].Value?.ToString() == selectedId)
+            {
+                row.Selected = true;
+                _grid.CurrentCell = row.Cells["Name"];
+                break;
+            }
+        }
     }
 
     private void UpdateActionButtons()

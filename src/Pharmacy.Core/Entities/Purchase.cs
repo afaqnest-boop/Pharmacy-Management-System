@@ -9,6 +9,7 @@ public sealed class Purchase
     public string DeviceId { get; set; } = string.Empty;
     public string InvoiceNumber { get; set; } = string.Empty;
     public string? SupplierId { get; set; }
+    public string? SupplierCode { get; set; }
     public string? SupplierName { get; set; }
     public string? SupplierInvoiceRef { get; set; }
     public string PurchaseDateUtc { get; set; } = string.Empty;
@@ -21,9 +22,16 @@ public sealed class Purchase
     public long ReturnDebtCancelledMinor { get; set; }
     public long CollectibleRemainingMinor => Math.Max(0, RemainingMinor - ReturnDebtCancelledMinor);
     public string PaymentStatus { get; set; } = PurchasePaymentStatuses.Unpaid;
+    public string? PaymentMethod { get; set; }
+    /// <summary>Account used for invoice payments. Null when unpaid or when every payment is historical.</summary>
+    public string? FinancialAccountId { get; set; }
+    public string? FinancialAccountCode { get; set; }
+    public string? FinancialAccountNameAr { get; set; }
+    public bool FinancialAccountIsActive { get; set; } = true;
     public string? ClientRequestId { get; set; }
     public string? Notes { get; set; }
     public string RecordedByUserId { get; set; } = string.Empty;
+    public string? RecordedByCode { get; set; }
     public string? RecordedByFullName { get; set; }
     public string CreatedAtUtc { get; set; } = string.Empty;
     public List<PurchaseItem> Items { get; set; } = [];
@@ -74,6 +82,7 @@ public sealed class PurchaseCreateRequest
     public PurchasePaymentMode PaymentMode { get; set; } = PurchasePaymentMode.ManualAmount;
     /// <summary>Method for the initial amount paid at receive. Defaults to Cash.</summary>
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
+    public string? FinancialAccountId { get; set; }
     /// <summary>Optional idempotency key to prevent duplicate stock increases on double-submit.</summary>
     public string? ClientRequestId { get; set; }
     public List<PurchaseCreateItemRequest> Items { get; set; } = [];

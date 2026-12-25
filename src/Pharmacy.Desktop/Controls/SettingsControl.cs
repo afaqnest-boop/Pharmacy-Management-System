@@ -42,9 +42,8 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     private KryptonButton _btnSyncNow = null!;
     private KryptonButton _btnRetryDead = null!;
     private KryptonButton _btnToggleToken = null!;
-    private KryptonButton _btnShowMoreOutbox = null!;
-    private const int OutboxPageSize = 10;
-    private int _outboxVisibleLimit = OutboxPageSize;
+    private GridPagerBar _outboxPager = null!;
+    private const int OutboxPageSize = GridPaging.PageSize;
     private string _storedCloudToken = string.Empty;
     private bool _cloudTokenDirty;
     private bool _tokenVisible;
@@ -212,13 +211,12 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     private Panel BuildCloudSyncTab()
     {
         // Dock.None stack + AutoScroll: docked Fill/Top children of the tab break page scroll.
-        var tab = new Panel
+        var tab = new PageScrollPanel
         {
             Dock = DockStyle.Fill,
             BackColor = AppTheme.CanvasBg,
             Padding = new Padding(4),
-            RightToLeft = RightToLeft.Yes,
-            AutoScroll = true
+            RightToLeft = RightToLeft.Yes
         };
 
         var fieldStack = AppTheme.FieldStackHeight() + 10;
@@ -231,7 +229,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         var actionsH = btnH + 12;
         var configPad = 28;
         var configH = identityH + statsH + feedbackH + pairH + (fieldStack * 2) + checkH + actionsH + configPad;
-        // Title + show-more + header + ~10 data rows so the grid scrolls inside the card.
+        // Starting height only; LayoutStack sizes the queue card to the rows on the current page.
         const int queueH = 480;
         const int stackGap = 10;
 
@@ -376,7 +374,6 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         var queueCard = AppTheme.CreateCardPanel(new Padding(12));
         queueCard.Dock = DockStyle.Top;
         queueCard.Height = queueH;
-        queueCard.MinimumSize = new Size(0, queueH);
 
         var gap = new Panel
         {
@@ -396,21 +393,14 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             RightToLeft = RightToLeft.Yes
         };
 
-        _btnShowMoreOutbox = new KryptonButton
-        {
-            Text = "إظهار المزيد",
-            Dock = DockStyle.Bottom,
-            Height = btnH,
-            Visible = false
-        };
-        AppTheme.StyleSecondaryButton(_btnShowMoreOutbox, 9.5f);
-        UniformSyncActionButton(_btnShowMoreOutbox, btnH, 160);
-        _btnShowMoreOutbox.Click += (_, _) => ShowMoreOutboxRows();
+        _outboxPager = new GridPagerBar();
+        _outboxPager.PageChanged += (_, _) => RefreshSyncOutbox();
 
         ConfigureOutboxGrid();
-        // Fill first, then Bottom, then Top — grid keeps the remaining viewport and scrolls.
+        tab.ForwardGridWheel(_gridOutbox);
+        // Fill first, then Bottom, then Top — the card is sized so the grid shows its whole page.
         queueCard.Controls.Add(_gridOutbox);
-        queueCard.Controls.Add(_btnShowMoreOutbox);
+        queueCard.Controls.Add(_outboxPager);
         queueCard.Controls.Add(queueTitle);
 
         // Dock.Top inside stack: last added sits highest.
@@ -426,11 +416,16 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             w = Math.Max(280, w - SystemInformation.VerticalScrollBarWidth);
             stack.Width = w;
             configCard.Height = configH;
-            queueCard.Height = queueH;
-            stack.Height = configH + stackGap + queueH;
+            var rows = Math.Max(1, _gridOutbox.Rows.GetRowCount(DataGridViewElementStates.Visible));
+            var queueCardH = queueCard.Padding.Vertical + queueTitle.Height + _outboxPager.Height
+                             + AppTheme.GridHeightForRows(_gridOutbox, rows);
+            queueCard.Height = queueCardH;
+            stack.Height = configH + stackGap + queueCardH;
             tab.AutoScrollMinSize = new Size(0, stack.Height + 8);
         }
         tab.Resize += (_, _) => LayoutStack();
+        _gridOutbox.RowsAdded += (_, _) => LayoutStack();
+        _gridOutbox.RowsRemoved += (_, _) => LayoutStack();
         tab.HandleCreated += (_, _) => tab.BeginInvoke(LayoutStack);
         return tab;
     }
@@ -490,7 +485,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         AppTheme.StyleDataGrid(_gridOutbox);
         _gridOutbox.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
         _gridOutbox.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
-        _gridOutbox.ScrollBars = ScrollBars.Both;
+        AppTheme.UseHorizontalGridScroll(_gridOutbox);
         _gridOutbox.ColumnHeadersHeight = 40;
         _gridOutbox.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
         _gridOutbox.RowTemplate.Height = 36;
@@ -622,12 +617,6 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             Padding = new Padding(0, 0, 0, 2)
         });
         return host;
-    }
-
-    private void ShowMoreOutboxRows()
-    {
-        _outboxVisibleLimit += OutboxPageSize;
-        RefreshSyncOutbox();
     }
 
     private Control BuildTokenFieldHost()
@@ -1027,16 +1016,13 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         if (_btnRetryDead is not null)
             _btnRetryDead.Enabled = dead > 0;
 
-        if (_outboxVisibleLimit < OutboxPageSize)
-            _outboxVisibleLimit = OutboxPageSize;
-        if (total > 0 && _outboxVisibleLimit > total)
-            _outboxVisibleLimit = Math.Max(OutboxPageSize, total);
+        _outboxPager.Bind(total);
 
         // Newest first (repo ORDER BY SeqNo DESC). Page index # is display-only — not SeqNo.
         // Note: duplicate-looking rows are separate Outbox events; do not auto-delete from DB.
-        var items = _services.SyncRepo.GetRecentOutboxItems(_outboxVisibleLimit);
+        var items = _services.SyncRepo.GetRecentOutboxItems(OutboxPageSize, _outboxPager.Offset);
         _gridOutbox.Rows.Clear();
-        var displayNo = 0;
+        var displayNo = _outboxPager.Offset;
         foreach (var item in items)
         {
             displayNo++;
@@ -1051,21 +1037,6 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             _gridOutbox.Rows[rowIndex].Tag = item.Status;
         }
 
-        UpdateOutboxShowMoreButton(total, items.Count);
-    }
-
-    private void UpdateOutboxShowMoreButton(int total, int shown)
-    {
-        if (_btnShowMoreOutbox is null)
-            return;
-
-        var remaining = Math.Max(0, total - shown);
-        _btnShowMoreOutbox.Visible = remaining > 0;
-        if (remaining <= 0)
-            return;
-
-        _btnShowMoreOutbox.Enabled = true;
-        _btnShowMoreOutbox.Text = $"إظهار المزيد ({remaining} متبقية)";
     }
 
     private void SetSyncFeedback(string message, Color color)

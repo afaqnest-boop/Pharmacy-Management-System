@@ -1,4 +1,5 @@
 using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Desktop.Services;
@@ -14,9 +15,13 @@ public sealed class SupplierPaymentDialog : KryptonForm
     private readonly Label _lblSummary = new();
     private readonly Label _lblAmount = new();
     private readonly Label _lblMethod = new();
+    private readonly Label _lblAccount = new();
+    private readonly Label _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
     private readonly Label _lblNotes = new();
     private readonly KryptonNumericUpDown _numAmount = new();
     private readonly KryptonComboBox _cmbMethod = new();
+    private readonly KryptonComboBox _cmbAccount = new();
+    private readonly List<PaymentAccountOption> _accounts = [];
     private readonly KryptonTextBox _txtNotes = new();
     private readonly KryptonButton _btnSave = new() { Text = "تأكيد الدفعة" };
     private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
@@ -37,12 +42,36 @@ public sealed class SupplierPaymentDialog : KryptonForm
     {
         _openingBalanceId = opening.Id;
         _lblSummary.Text =
-            $"\u200Fالمورد: {supplier.Name}\nالمتبقي من الرصيد الافتتاحي: {Money.Format(opening.RemainingMinor, services.CurrentSettings.CurrencySymbol)}";
+            $"\u200Fالمورد: {HumanIdRules.FormatNameWithCode(supplier.Name, supplier.Code)}\nالمتبقي من الرصيد الافتتاحي: {Money.Format(opening.RemainingMinor, services.CurrentSettings.CurrencySymbol)}";
     }
 
     public void SetAmountForTests(decimal amount) => _numAmount.Value = amount;
 
     public void SaveForTests() => Save();
+
+    public string? FinancialAccountId => PaymentAccountUi.SelectedId(_cmbAccount, _accounts);
+
+    public IReadOnlyList<string> AccountNamesForTests => _accounts.Select(a => a.NameAr).ToList();
+
+    public bool AccountSelectorEnabled => _cmbAccount.Enabled;
+
+    public void SetMethodForTests(string method)
+    {
+        _cmbMethod.SelectedIndex = method switch
+        {
+            PaymentMethods.Card => 1,
+            PaymentMethods.BankTransfer => 2,
+            PaymentMethods.Other => 3,
+            _ => 0
+        };
+    }
+
+    public void SetAccountForTests(string financialAccountId)
+    {
+        var index = _accounts.FindIndex(a => a.Id == financialAccountId);
+        if (index >= 0)
+            _cmbAccount.SelectedIndex = index;
+    }
 
     public SupplierPaymentDialog(AppServices services, Supplier supplier, Purchase purchase)
     {
@@ -51,8 +80,8 @@ public sealed class SupplierPaymentDialog : KryptonForm
         _purchase = purchase;
 
         Text = "تسجيل دفعة للمورد";
-        Size = new Size(480, 480);
-        MinimumSize = new Size(460, 440);
+        Size = new Size(480, 580);
+        MinimumSize = new Size(460, 540);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -69,7 +98,7 @@ public sealed class SupplierPaymentDialog : KryptonForm
         _body.RightToLeft = RightToLeft.No;
 
         _lblSummary.Text =
-            $"\u200Fالمورد: {supplier.Name}\nالمتبقي على الفاتورة {purchase.InvoiceNumber}: {Money.Format(purchase.CollectibleRemainingMinor, cur)}";
+            $"\u200Fالمورد: {HumanIdRules.FormatNameWithCode(supplier.Name, supplier.Code)}\nالمتبقي على الفاتورة {purchase.InvoiceNumber}: {Money.Format(purchase.CollectibleRemainingMinor, cur)}";
         _lblSummary.Font = AppTheme.FontBold(10f);
         _lblSummary.ForeColor = AppTheme.TextPrimary;
         _lblSummary.AutoSize = false;
@@ -80,6 +109,7 @@ public sealed class SupplierPaymentDialog : KryptonForm
 
         StyleFieldLabel(_lblAmount, $"\u200Fمبلغ الدفعة ({cur})");
         StyleFieldLabel(_lblMethod, "\u200Fطريقة الدفع");
+        StyleFieldLabel(_lblAccount, "\u200Fالحساب المالي");
         StyleFieldLabel(_lblNotes, "\u200Fمرجع / ملاحظات (اختياري)");
 
         _numAmount.DecimalPlaces = 2;
@@ -104,6 +134,11 @@ public sealed class SupplierPaymentDialog : KryptonForm
         _cmbMethod.SelectedIndex = 0;
         AppTheme.StyleCombo(_cmbMethod);
         StyleArabicCombo(_cmbMethod);
+        _cmbMethod.SelectedIndexChanged += (_, _) => RefreshAccounts();
+
+        _cmbAccount.DropDownStyle = ComboBoxStyle.DropDownList;
+        AppTheme.StyleCombo(_cmbAccount);
+        StyleArabicCombo(_cmbAccount);
 
         AppTheme.StyleTextBox(_txtNotes);
         _txtNotes.RightToLeft = RightToLeft.Yes;
@@ -114,6 +149,9 @@ public sealed class SupplierPaymentDialog : KryptonForm
         _body.Controls.Add(_numAmount);
         _body.Controls.Add(_lblMethod);
         _body.Controls.Add(_cmbMethod);
+        _body.Controls.Add(_lblAccount);
+        _body.Controls.Add(_cmbAccount);
+        _body.Controls.Add(_lblAccountIssue);
         _body.Controls.Add(_lblNotes);
         _body.Controls.Add(_txtNotes);
         _body.Resize += (_, _) => LayoutBody();
@@ -148,7 +186,9 @@ public sealed class SupplierPaymentDialog : KryptonForm
             PolishDialogButton(_btnCancel, btnH, 120);
             LayoutBody();
             LayoutFooter(btnH);
+            RefreshAccounts();
         };
+        RefreshAccounts();
     }
 
     private static void StyleFieldLabel(Label lbl, string text)
@@ -197,8 +237,31 @@ public sealed class SupplierPaymentDialog : KryptonForm
 
         Place(_lblAmount, _numAmount);
         Place(_lblMethod, _cmbMethod);
+        Place(_lblAccount, _cmbAccount);
+        if (_lblAccountIssue.Visible)
+        {
+            _lblAccountIssue.SetBounds(x, y, w, 28);
+            y += 32;
+        }
         Place(_lblNotes, _txtNotes);
     }
+
+    private void RefreshAccounts()
+    {
+        _accounts.Clear();
+        _accounts.AddRange(PaymentAccountUi.Load(_services, MethodCode()));
+        PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, enabled: true);
+        _btnSave.Enabled = _accounts.Count > 0;
+        LayoutBody();
+    }
+
+    private string MethodCode() => _cmbMethod.SelectedIndex switch
+    {
+        1 => PaymentMethods.Card,
+        2 => PaymentMethods.BankTransfer,
+        3 => PaymentMethods.Other,
+        _ => PaymentMethods.Cash
+    };
 
     private void LayoutFooter(int btnH)
     {
@@ -236,26 +299,23 @@ public sealed class SupplierPaymentDialog : KryptonForm
     {
         try
         {
-            var method = _cmbMethod.SelectedIndex switch
-            {
-                1 => PaymentMethods.Card,
-                2 => PaymentMethods.BankTransfer,
-                3 => PaymentMethods.Other,
-                _ => PaymentMethods.Cash
-            };
+            var method = MethodCode();
+            var accountId = FinancialAccountId;
+            if (string.IsNullOrWhiteSpace(accountId))
+                throw new InvalidOperationException(FinancialAccountPaymentRules.NoEligibleAccountMessage);
 
             var notes = string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim();
             if (_openingBalanceId is not null)
             {
                 _services.SupplierAccounts.CollectPaymentForOpeningBalance(
                     _supplier.Id, _openingBalanceId, Money.FromDecimal(_numAmount.Value), method,
-                    _services.RequireUserId(), notes, _clientRequestId);
+                    _services.RequireUserId(), notes, _clientRequestId, accountId);
             }
             else
             {
                 _services.SupplierAccounts.CollectPaymentForPurchase(
                     _supplier.Id, _purchase.Id, Money.FromDecimal(_numAmount.Value), method,
-                    _services.RequireUserId(), notes, _clientRequestId);
+                    _services.RequireUserId(), notes, _clientRequestId, accountId);
             }
 
             DialogResult = DialogResult.OK;

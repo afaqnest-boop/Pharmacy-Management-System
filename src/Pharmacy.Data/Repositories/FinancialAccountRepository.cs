@@ -71,6 +71,7 @@ public sealed class FinancialAccountRepository
 
             var (_, deviceId, _) = SqliteUnitOfWork.GetSyncIdentity(conn, tx);
             var code = AllocateCode(conn, tx, request.Kind, deviceId);
+            var humanCode = EntityCodeAllocator.NextFinancialAccount(conn, tx, isSystem: false);
             var now = UtcClock.NowIso();
             var accountId = "acct-" + Guid.NewGuid().ToString("D");
             var financialId = "fin-" + Guid.NewGuid().ToString("D");
@@ -97,15 +98,16 @@ public sealed class FinancialAccountRepository
                 fin.Transaction = tx;
                 fin.CommandText = """
                     INSERT INTO FinancialAccounts (
-                        Id, AccountId, Kind, NameAr, BankName, AccountNumber, Notes, DefaultPaymentMethod,
+                        Id, Code, AccountId, Kind, NameAr, BankName, AccountNumber, Notes, DefaultPaymentMethod,
                         AllowNegativeBalance, IsSystem, IsActive, SortOrder, ClientRequestId, RowVersion,
                         CreatedByUserId, UpdatedByUserId, CreatedAtUtc, UpdatedAtUtc)
                     VALUES (
-                        @Id, @AccountId, @Kind, @Name, @Bank, @Number, @Notes, NULL,
+                        @Id, @HumanCode, @AccountId, @Kind, @Name, @Bank, @Number, @Notes, NULL,
                         @AllowNegative, 0, 1, 100, @ClientRequestId, 1,
                         @UserId, @UserId, @Now, @Now);
                     """;
                 fin.Parameters.AddWithValue("@Id", financialId);
+                fin.Parameters.AddWithValue("@HumanCode", humanCode);
                 fin.Parameters.AddWithValue("@AccountId", accountId);
                 fin.Parameters.AddWithValue("@Kind", request.Kind);
                 fin.Parameters.AddWithValue("@Name", request.NameAr);
@@ -123,6 +125,7 @@ public sealed class FinancialAccountRepository
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.FinancialAccount, financialId, SyncOperations.Upsert, new
             {
                 Id = financialId,
+                Code = humanCode,
                 AccountId = accountId,
                 AccountCode = code,
                 request.NameAr,
@@ -161,7 +164,7 @@ public sealed class FinancialAccountRepository
             }
 
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.FinancialAccountCreated,
-                $"{request.NameAr} ({code}) رصيد افتتاحي {request.OpeningBalanceMinor}");
+                $"{request.NameAr} ({humanCode} / {code}) رصيد افتتاحي {request.OpeningBalanceMinor}");
             return Load(conn, tx, financialId)!;
         });
     }
@@ -216,7 +219,7 @@ public sealed class FinancialAccountRepository
             var updated = Load(conn, tx, current.Id)!;
             EnqueueUpsert(conn, tx, updated);
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.FinancialAccountUpdated,
-                $"{current.NameAr} → {updated.NameAr} ({updated.AccountCode})");
+                $"{current.NameAr} → {updated.NameAr} ({updated.Code} / {updated.AccountCode})");
             return updated;
         });
     }
@@ -256,7 +259,7 @@ public sealed class FinancialAccountRepository
             var updated = Load(conn, tx, current.Id)!;
             EnqueueUpsert(conn, tx, updated);
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.FinancialAccountDeactivated,
-                $"{updated.NameAr} ({updated.AccountCode})");
+                $"{updated.NameAr} ({updated.Code} / {updated.AccountCode})");
             return updated;
         });
     }
@@ -286,6 +289,7 @@ public sealed class FinancialAccountRepository
         SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.FinancialAccount, account.Id, SyncOperations.Upsert, new
         {
             account.Id,
+            account.Code,
             account.AccountId,
             account.AccountCode,
             account.NameAr,
@@ -344,7 +348,8 @@ public sealed class FinancialAccountRepository
                COALESCE(SUM(l.DebitMinor), 0) - COALESCE(SUM(l.CreditMinor), 0),
                f.Notes, f.OpeningJournalEntryId, f.ClientRequestId, f.RowVersion,
                f.CreatedByUserId, f.UpdatedByUserId, f.DeactivatedAtUtc, f.DeactivatedByUserId,
-               EXISTS (SELECT 1 FROM Cashboxes c WHERE c.AccountId = f.AccountId)
+               EXISTS (SELECT 1 FROM Cashboxes c WHERE c.AccountId = f.AccountId),
+               f.Code
         FROM FinancialAccounts f
         INNER JOIN Accounts a ON a.Id = f.AccountId
         LEFT JOIN JournalLines l ON l.AccountId = a.Id
@@ -373,6 +378,7 @@ public sealed class FinancialAccountRepository
         UpdatedByUserId = r.IsDBNull(17) ? null : r.GetString(17),
         DeactivatedAtUtc = r.IsDBNull(18) ? null : r.GetString(18),
         DeactivatedByUserId = r.IsDBNull(19) ? null : r.GetString(19),
-        IsLinkedToCashbox = r.GetInt32(20) == 1
+        IsLinkedToCashbox = r.GetInt32(20) == 1,
+        Code = r.FieldCount > 21 && !r.IsDBNull(21) ? r.GetString(21) : string.Empty
     };
 }

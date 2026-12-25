@@ -59,7 +59,7 @@ public sealed class PackagingBreakdownTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(32L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(34L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(itemsBefore, Scalar(after, "SELECT COUNT(*) FROM PurchaseItems;"));
         Assert.Equal(purchasesBefore, Scalar(after, "SELECT COUNT(*) FROM Purchases;"));
         Assert.Equal(batchesBefore, Scalar(after, "SELECT COALESCE(SUM(QuantityRemaining), 0) FROM MedicineBatches;"));

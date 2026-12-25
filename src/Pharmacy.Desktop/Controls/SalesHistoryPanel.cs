@@ -15,7 +15,7 @@ namespace Pharmacy.Desktop.Controls;
 /// </summary>
 public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
 {
-    public const int PageSize = 20;
+    public const int PageSize = GridPaging.PageSize;
     private const float FontSize = 10.5f;
 
     private readonly AppServices _services;
@@ -84,7 +84,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         _to = CreateDate(today);
 
         AppTheme.StyleTextBox(_search, FontSize);
-        _search.CueHint.CueHintText = "رقم الفاتورة أو اسم العميل";
+        _search.CueHint.CueHintText = "رقم الفاتورة، المرتجع، أو العميل/رمزه";
         _search.RightToLeft = RightToLeft.Yes;
         _search.StateCommon.Content.Padding = new Padding(6, 8, 6, 8);
         _search.CueHint.Padding = new Padding(2, 0, 2, 0);
@@ -305,6 +305,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         Controls.Add(_guide);
         Controls.Add(footer);
         Controls.Add(_filters);
+        GridPageScrollHost.Wrap(this, [footer], _grid);
 
         UpdatePager();
         UpdateButtons();
@@ -360,11 +361,17 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         _grid.Rows.Clear();
         foreach (var sale in _rows)
         {
+            var customerCell = string.IsNullOrWhiteSpace(sale.CustomerName)
+                ? "عميل نقدي"
+                : HumanIdRules.FormatNameWithCode(sale.CustomerName, sale.CustomerCode);
+            var cashierCell = string.IsNullOrWhiteSpace(sale.CashierFullName)
+                ? "—"
+                : HumanIdRules.FormatNameWithCode(sale.CashierFullName, sale.CashierCode);
             var index = _grid.Rows.Add(
                 sale.InvoiceNumber,
                 UtcClock.FormatLocalDateTime(sale.SaleDateUtc),
-                string.IsNullOrWhiteSpace(sale.CustomerName) ? "عميل نقدي" : sale.CustomerName,
-                sale.CashierFullName ?? "—",
+                customerCell,
+                cashierCell,
                 Money.Format(sale.NetTotalMinor, cur),
                 SalePaymentRules.DescribePaymentStatus(sale.PaymentStatus),
                 SaleStatuses.Describe(sale.Status));

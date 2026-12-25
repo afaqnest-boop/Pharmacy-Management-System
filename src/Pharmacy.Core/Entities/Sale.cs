@@ -31,6 +31,7 @@ public sealed class Sale
     public string InvoiceNumber { get; set; } = string.Empty;
     public string SaleDateUtc { get; set; } = string.Empty;
     public string? CustomerId { get; set; }
+    public string? CustomerCode { get; set; }
     public string? CustomerName { get; set; }
     public long SubtotalMinor { get; set; }
     public long DiscountMinor { get; set; }
@@ -49,9 +50,15 @@ public sealed class Sale
     public long CollectibleRemainingMinor => Math.Max(0, RemainingMinor - ReturnDebtCancelledMinor);
     public string PaymentStatus { get; set; } = SalePaymentStatuses.Paid;
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
+    /// <summary>Checkout/collection account. Null when unpaid or when every payment is historical.</summary>
+    public string? FinancialAccountId { get; set; }
+    public string? FinancialAccountCode { get; set; }
+    public string? FinancialAccountNameAr { get; set; }
+    public bool FinancialAccountIsActive { get; set; } = true;
     public string? ClientRequestId { get; set; }
     public string Status { get; set; } = SaleStatuses.Completed;
     public string CashierUserId { get; set; } = string.Empty;
+    public string? CashierCode { get; set; }
     public string? CashierFullName { get; set; }
     public string CreatedAtUtc { get; set; } = string.Empty;
     public string? VoidedAtUtc { get; set; }
@@ -66,6 +73,7 @@ public sealed class SaleItem
     public string Id { get; set; } = Guid.NewGuid().ToString("D");
     public string SaleId { get; set; } = string.Empty;
     public string MedicineId { get; set; } = string.Empty;
+    public string? MedicineCode { get; set; }
     public string MedicineArabicName { get; set; } = string.Empty;
     public string? BatchId { get; set; }
     /// <summary>Quantity in base units (حبة) — source of truth for stock.</summary>
@@ -89,6 +97,7 @@ public sealed class SaleCheckoutRequest
     /// <summary>Cash tendered / amount received at checkout. May exceed net for change.</summary>
     public long PaidAmountMinor { get; set; }
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
+    public string? FinancialAccountId { get; set; }
     public string CashierUserId { get; set; } = string.Empty;
     public string? ClientRequestId { get; set; }
     public DateTime? SaleDateUtcOverride { get; set; }

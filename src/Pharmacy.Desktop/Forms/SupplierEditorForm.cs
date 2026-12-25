@@ -30,6 +30,7 @@ public sealed class SupplierEditorForm : KryptonForm
     public bool OpeningBalanceVisible => _lblOpeningBalance.Visible && _numOpeningBalance.Visible;
     public bool OpeningBalanceEditable => _numOpeningBalance.Enabled;
     public long OpeningBalanceMinor => Money.FromDecimal(_numOpeningBalance.Value);
+    public string SubtitleForTests => _lblSubtitle.Text.Trim('\u200F');
 
     public void FillForTests(string name, decimal openingBalance)
     {
@@ -62,7 +63,12 @@ public sealed class SupplierEditorForm : KryptonForm
         _body.RightToLeft = RightToLeft.No;
         _body.AutoScroll = true;
 
-        StyleFieldLabel(_lblSubtitle, existing is null ? "\u200Fأدخل بيانات المورد" : $"\u200Fتعديل: {existing.Name}", muted: true);
+        StyleFieldLabel(
+            _lblSubtitle,
+            existing is null
+                ? "\u200Fأدخل بيانات المورد · الرمز: يُولَّد تلقائياً عند الحفظ"
+                : $"\u200Fتعديل: {existing.Name} · الرمز: {existing.Code}",
+            muted: true);
         StyleFieldLabel(_lblName, "\u200Fاسم المورد *");
         StyleFieldLabel(_lblPhone, "\u200Fرقم الهاتف (اختياري)");
         StyleFieldLabel(_lblAddress, "\u200Fالعنوان (اختياري)");

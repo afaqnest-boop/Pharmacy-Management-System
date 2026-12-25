@@ -1,9 +1,11 @@
 using System.ComponentModel;
 using System.Globalization;
 using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Purchases;
+using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
@@ -21,6 +23,8 @@ public sealed class PurchaseDetailForm : KryptonForm
     private readonly KryptonButton _btnPrint = new() { Text = "طباعة السند" };
     private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
     private PurchaseReturnWorkspace? _workspace;
+    private CapturedGridPager _linesPager = null!;
+    private CapturedGridPager _returnsPager = null!;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool CanReturn => IsActiveAdmin && _workspace is not null;
@@ -44,7 +48,7 @@ public sealed class PurchaseDetailForm : KryptonForm
         _lblHeader = new Label
         {
             Dock = DockStyle.Top,
-            Height = 92,
+            Height = 114,
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextPrimary,
             BackColor = Color.White,
@@ -68,12 +72,15 @@ public sealed class PurchaseDetailForm : KryptonForm
         _gridReturns.Columns.Add("Value", "قيمة البضاعة");
         _gridReturns.Columns.Add("Debt", "إلغاء الدين");
         _gridReturns.Columns.Add("Refund", "المبلغ المرتجع");
+        _gridReturns.Columns.Add("Account", "الحساب المالي");
         _gridReturns.Columns.Add("User", "سجّله");
 
         var linesHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8) };
         linesHost.Controls.Add(_gridLines);
+        _linesPager = CapturedGridPager.Attach(linesHost, _gridLines);
         var returnsHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8) };
         returnsHost.Controls.Add(_gridReturns);
+        _returnsPager = CapturedGridPager.Attach(returnsHost, _gridReturns);
         var tabs = new PharmacyTabHost { Dock = DockStyle.Fill };
         tabs.AddPage("بنود الفاتورة", linesHost);
         tabs.AddPage("المرتجعات", returnsHost);
@@ -94,6 +101,8 @@ public sealed class PurchaseDetailForm : KryptonForm
         host.Controls.Add(tabs);
         host.Controls.Add(footer);
         host.Controls.Add(_lblHeader);
+        var bodyScroll = GridPageScrollHost.Wrap(host, [footer], _gridLines, _gridReturns);
+        Shown += (_, _) => bodyScroll.GrowFormToFit(this);
         Reload();
     }
 
@@ -110,7 +119,11 @@ public sealed class PurchaseDetailForm : KryptonForm
     {
         var record = SelectedReturn();
         if (record is null || _workspace is null) return;
-        var document = PurchaseReturnReceiptDocument.From(record, _workspace.Purchase.InvoiceNumber, _workspace.Purchase.SupplierName);
+        var document = PurchaseReturnReceiptDocument.From(
+            record,
+            _workspace.Purchase.InvoiceNumber,
+            _workspace.Purchase.SupplierName,
+            _workspace.Purchase.SupplierCode);
         ReceiptPrinter.PrintOrPreviewPurchaseReturn(document, _services.CurrentSettings, owner: this);
     }
 
@@ -129,15 +142,21 @@ public sealed class PurchaseDetailForm : KryptonForm
         {
             _lblHeader.Text = "فاتورة المشتريات غير موجودة.";
             _btnReturn.Enabled = false;
+            _linesPager.Capture(resetPage: true);
+            _returnsPager.Capture(resetPage: true);
             return;
         }
 
         var purchase = _workspace.Purchase;
+        var supplierLabel = string.IsNullOrWhiteSpace(purchase.SupplierName)
+            ? "—"
+            : HumanIdRules.FormatNameWithCode(purchase.SupplierName, purchase.SupplierCode);
         _lblHeader.Text =
-            $"\u200Fفاتورة {purchase.InvoiceNumber}  ·  {purchase.SupplierName}  ·  {UtcClock.FormatLocalDateTime(purchase.PurchaseDateUtc)}\n" +
+            $"\u200Fفاتورة {purchase.InvoiceNumber}  ·  {supplierLabel}  ·  {UtcClock.FormatLocalDateTime(purchase.PurchaseDateUtc)}\n" +
             $"الصافي: {Money.Format(purchase.TotalCostMinor, cur)}  ·  المدفوع: {Money.Format(purchase.PaidAmountMinor, cur)}  ·  " +
             $"{PurchaseReceivingRules.DescribePaymentStatus(purchase.PaymentStatus)}\n" +
-            $"المتبقي القابل للتحصيل: {Money.Format(purchase.CollectibleRemainingMinor, cur)}";
+            $"المتبقي القابل للتحصيل: {Money.Format(purchase.CollectibleRemainingMinor, cur)}" +
+            PaymentDetailsSuffix(purchase);
 
         _gridLines.Rows.Clear();
         foreach (var line in _workspace.Lines)
@@ -161,11 +180,25 @@ public sealed class PurchaseDetailForm : KryptonForm
                 Money.Format(item.MerchandiseValueMinor, cur),
                 Money.Format(item.DebtCancelledMinor, cur),
                 Money.Format(item.RefundMinor, cur),
-                string.IsNullOrWhiteSpace(item.RecordedByFullName) ? "—" : item.RecordedByFullName);
+                item.RefundMinor > 0
+                    ? FinancialAccountDisplay.AccountColumn(item.FinancialAccountId, item.FinancialAccountNameAr, item.FinancialAccountIsActive)
+                    : "—",
+                string.IsNullOrWhiteSpace(item.RecordedByFullName)
+                    ? "—"
+                    : HumanIdRules.FormatNameWithCode(item.RecordedByFullName, item.RecordedByCode));
         }
 
+        _linesPager.Capture(resetPage: true);
+        _returnsPager.Capture(resetPage: true);
         _btnReturn.Enabled = CanReturn;
         _btnReturn.Visible = CanReturn;
+    }
+
+    private static string PaymentDetailsSuffix(Purchase purchase)
+    {
+        var line = FinancialAccountDisplay.PaymentDetailsLine(
+            purchase.PaymentMethod, purchase.FinancialAccountId, purchase.FinancialAccountNameAr, purchase.FinancialAccountIsActive, purchase.PaidAmountMinor);
+        return string.IsNullOrWhiteSpace(line) ? "" : "\n" + line;
     }
 
     private static void LayoutFooter(Panel footer)

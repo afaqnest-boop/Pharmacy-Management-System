@@ -227,7 +227,11 @@ public sealed class CashCountForm : KryptonForm
             });
             _reconciliationId = record.Id;
             LastCount = record;
-            _expected.Text = "\u200Fالمتوقع: " + Money.Format(record.ExpectedMinor, _services.CurrentSettings.CurrencySymbol)
+            var rcPrefix = string.IsNullOrWhiteSpace(record.ReconciliationNumber)
+                ? ""
+                : $"سند المطابقة: {record.ReconciliationNumber} · ";
+            _expected.Text = "\u200F" + rcPrefix
+                + "المتوقع: " + Money.Format(record.ExpectedMinor, _services.CurrentSettings.CurrencySymbol)
                 + " · الفرق: " + Money.Format(record.DifferenceMinor, _services.CurrentSettings.CurrencySymbol);
             _approve.Enabled = _services.CurrentUser?.Role == UserRoles.Admin;
         }

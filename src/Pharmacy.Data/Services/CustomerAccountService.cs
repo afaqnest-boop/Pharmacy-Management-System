@@ -46,13 +46,15 @@ public sealed class CustomerAccountService
         string paymentMethod,
         string recordedByUserId,
         string? notes = null,
-        string? clientRequestId = null)
+        string? clientRequestId = null,
+        string? financialAccountId = null)
     {
         return CollectPayment(new CustomerPaymentRequest
         {
             CustomerId = customerId,
             AmountMinor = amountMinor,
             PaymentMethod = paymentMethod,
+            FinancialAccountId = financialAccountId,
             RecordedByUserId = recordedByUserId,
             Notes = notes,
             ClientRequestId = clientRequestId,
@@ -69,8 +71,9 @@ public sealed class CustomerAccountService
         string paymentMethod,
         string recordedByUserId,
         string? notes = null,
-        string? clientRequestId = null) =>
-        _sales.CollectOutstandingDebt(customerId, amountMinor, paymentMethod, recordedByUserId, notes, clientRequestId);
+        string? clientRequestId = null,
+        string? financialAccountId = null) =>
+        _sales.CollectOutstandingDebt(customerId, amountMinor, paymentMethod, recordedByUserId, notes, clientRequestId, financialAccountId);
 
     public SalePayment CollectPaymentForOpeningDebt(
         string customerId,
@@ -79,13 +82,15 @@ public sealed class CustomerAccountService
         string paymentMethod,
         string recordedByUserId,
         string? notes = null,
-        string? clientRequestId = null)
+        string? clientRequestId = null,
+        string? financialAccountId = null)
     {
         return CollectPayment(new CustomerPaymentRequest
         {
             CustomerId = customerId,
             AmountMinor = amountMinor,
             PaymentMethod = paymentMethod,
+            FinancialAccountId = financialAccountId,
             RecordedByUserId = recordedByUserId,
             Notes = notes,
             ClientRequestId = clientRequestId,

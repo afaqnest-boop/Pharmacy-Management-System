@@ -31,18 +31,23 @@ public sealed partial class SalesRepository
         var lines = LoadAllocatableLines(conn, tx, medicineId: null, query);
         tx.Commit();
 
+        var norm = HumanIdRules.NormalizeSearchQuery(query);
         return lines
             .GroupBy(line => line.Line.MedicineId, StringComparer.Ordinal)
             .Select(group => new QuickSaleReturnMedicineOption
             {
                 MedicineId = group.Key,
+                Code = group.First().MedicineCode ?? string.Empty,
                 ArabicName = group.First().Line.MedicineArabicName,
                 Barcode = group.First().Barcode,
                 RemainingQuantity = group.Where(line => line.Line.SaleFullyPaid).Sum(line => line.Line.RemainingQuantity)
             })
             .Where(option => string.IsNullOrWhiteSpace(query)
                 || option.ArabicName.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)
-                || (!string.IsNullOrWhiteSpace(option.Barcode) && option.Barcode.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)))
+                || (!string.IsNullOrWhiteSpace(option.Barcode) && (
+                    option.Barcode.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)
+                    || option.Barcode.Contains(norm, StringComparison.OrdinalIgnoreCase)))
+                || HumanIdRules.MatchesCode(option.Code, query, HumanIdRules.MedicinePrefix))
             .OrderBy(option => option.ArabicName, StringComparer.CurrentCulture)
             .ToList();
     }
@@ -51,8 +56,23 @@ public sealed partial class SalesRepository
     {
         if (string.IsNullOrWhiteSpace(barcode))
             return null;
-        return SearchQuickReturnMedicines(barcode.Trim())
-            .FirstOrDefault(option => string.Equals(option.Barcode, barcode.Trim(), StringComparison.OrdinalIgnoreCase));
+        var raw = barcode.Trim();
+        var norm = HumanIdRules.NormalizeSearchQuery(raw);
+        var options = SearchQuickReturnMedicines(raw);
+        var byBarcode = options.FirstOrDefault(option =>
+            string.Equals(option.Barcode, raw, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(option.Barcode, norm, StringComparison.OrdinalIgnoreCase));
+        if (byBarcode is not null)
+            return byBarcode;
+
+        if (HumanIdRules.TryCanonicalize(raw, out var canonical, HumanIdRules.MedicinePrefix))
+        {
+            return options.FirstOrDefault(option =>
+                string.Equals(option.Code, canonical, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return options.FirstOrDefault(option =>
+            string.Equals(option.Code, norm, StringComparison.OrdinalIgnoreCase));
     }
 
     public QuickSaleReturnCalculation PreviewQuickSaleReturn(QuickSaleReturnRequest request)
@@ -115,6 +135,8 @@ public sealed partial class SalesRepository
             var returnId = Guid.NewGuid().ToString("D");
             var itemIds = calculation.Items.ToDictionary(item => item.Key, _ => Guid.NewGuid().ToString("D"), StringComparer.Ordinal);
 
+            var resolved = FinancialAccountPaymentResolver.ResolveRefund(
+                conn, tx, calculation.RefundMethod, request.FinancialAccountId, calculation.RefundMinor, outgoing: true);
             var record = new QuickSaleReturnRecord
             {
                 Id = returnId,
@@ -128,6 +150,8 @@ public sealed partial class SalesRepository
                 DebtCancelledMinor = calculation.DebtReliefMinor,
                 RefundMinor = calculation.RefundMinor,
                 RefundMethod = calculation.RefundMethod,
+                FinancialAccountId = resolved?.FinancialAccountId,
+                LedgerAccountCode = resolved?.AccountCode,
                 ApplyDebtCancellation = calculation.ApplyDebtCancellation,
                 CustomerId = calculation.CustomerId,
                 Sales = MergeQuickReturnSales(calculation),
@@ -188,6 +212,15 @@ public sealed partial class SalesRepository
 
             AccountingPoster.PostQuickSaleReturn(conn, tx, record);
             ThrowIfQuickReturnFault("journal");
+            FinancialAccountLabelLookup.Apply(conn, tx, record);
+            if (!string.IsNullOrWhiteSpace(record.CustomerId))
+            {
+                using var custCmd = conn.CreateCommand();
+                custCmd.Transaction = tx;
+                custCmd.CommandText = "SELECT Code FROM Customers WHERE Id = @Id LIMIT 1;";
+                custCmd.Parameters.AddWithValue("@Id", record.CustomerId);
+                record.CustomerCode = custCmd.ExecuteScalar()?.ToString();
+            }
             return record;
         });
     }
@@ -322,6 +355,10 @@ public sealed partial class SalesRepository
         using (var sales = conn.CreateCommand())
         {
             sales.Transaction = tx;
+            var trimmed = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
+            var norm = trimmed is null ? null : HumanIdRules.NormalizeSearchQuery(trimmed);
+            string? canonicalMed = null;
+            var hasCanonical = trimmed is not null && HumanIdRules.TryCanonicalize(trimmed, out canonicalMed, HumanIdRules.MedicinePrefix);
             sales.CommandText = """
                 SELECT DISTINCT s.Id
                 FROM Sales s
@@ -333,13 +370,17 @@ public sealed partial class SalesRepository
                     @Query IS NULL
                     OR m.ArabicName LIKE @Like
                     OR IFNULL(m.Barcode, '') LIKE @Like
+                    OR IFNULL(m.Barcode, '') LIKE @NormLike
+                    OR m.Code LIKE @NormLike
+                    OR (@ExactCode IS NOT NULL AND m.Code = @ExactCode)
                   )
                 ORDER BY s.SaleDateUtc, s.rowid;
                 """;
             sales.Parameters.AddWithValue("@MedicineId", (object?)medicineId ?? DBNull.Value);
-            var trimmed = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
             sales.Parameters.AddWithValue("@Query", (object?)trimmed ?? DBNull.Value);
             sales.Parameters.AddWithValue("@Like", trimmed is null ? DBNull.Value : "%" + trimmed + "%");
+            sales.Parameters.AddWithValue("@NormLike", norm is null ? DBNull.Value : "%" + norm + "%");
+            sales.Parameters.AddWithValue("@ExactCode", hasCanonical ? canonicalMed : DBNull.Value);
             using var reader = sales.ExecuteReader();
             while (reader.Read())
                 saleIds.Add(reader.GetString(0));
@@ -368,6 +409,7 @@ public sealed partial class SalesRepository
                     continue;
                 rows.Add(new AllocatableRow
                 {
+                    MedicineCode = line.MedicineCode,
                     Barcode = line.Barcode,
                     Line = new QuickSaleReturnAllocatableLine
                     {
@@ -427,7 +469,7 @@ public sealed partial class SalesRepository
             cmd.Transaction = tx;
             cmd.CommandText = """
                 SELECT si.Id, si.MedicineId, m.ArabicName, m.Barcode, si.BatchId, b.BatchNumber, b.ExpiryDate,
-                       si.Quantity, si.LineTotalMinor, si.UnitCostMinor, b.Id
+                       si.Quantity, si.LineTotalMinor, si.UnitCostMinor, b.Id, m.Code
                 FROM SaleItems si
                 INNER JOIN Medicines m ON m.Id = si.MedicineId
                 LEFT JOIN MedicineBatches b ON b.Id = si.BatchId
@@ -454,7 +496,8 @@ public sealed partial class SalesRepository
                     LineTotalMinor = reader.GetInt64(8),
                     UnitCostMinor = reader.GetInt64(9),
                     BatchMissing = batchId is not null && !batchFound,
-                    BatchExpired = batchFound && expiry is not null && string.CompareOrdinal(expiry, today) < 0
+                    BatchExpired = batchFound && expiry is not null && string.CompareOrdinal(expiry, today) < 0,
+                    MedicineCode = reader.FieldCount > 11 && !reader.IsDBNull(11) ? reader.GetString(11) : null
                 });
             }
         }
@@ -502,10 +545,10 @@ public sealed partial class SalesRepository
                 INSERT INTO QuickSaleReturns (
                     Id, ReturnNumber, ClientRequestId, ReturnDateUtc, CreatedAtUtc,
                     RecordedByUserId, ReturnReason, MerchandiseValueMinor, DebtCancelledMinor,
-                    RefundMinor, RefundMethod, ApplyDebtCancellation, CustomerId)
+                    RefundMinor, RefundMethod, ApplyDebtCancellation, CustomerId, FinancialAccountId)
                 VALUES (
                     @Id, @ReturnNumber, @ClientRequestId, @ReturnDateUtc, @CreatedAtUtc,
-                    @UserId, @Reason, @Merchandise, @Debt, @Refund, @Method, @ApplyDebt, @CustomerId);
+                    @UserId, @Reason, @Merchandise, @Debt, @Refund, @Method, @ApplyDebt, @CustomerId, @FinancialAccountId);
                 """;
             header.Parameters.AddWithValue("@Id", record.Id);
             header.Parameters.AddWithValue("@ReturnNumber", record.ReturnNumber);
@@ -520,6 +563,7 @@ public sealed partial class SalesRepository
             header.Parameters.AddWithValue("@Method", (object?)record.RefundMethod ?? DBNull.Value);
             header.Parameters.AddWithValue("@ApplyDebt", record.ApplyDebtCancellation ? 1 : 0);
             header.Parameters.AddWithValue("@CustomerId", (object?)record.CustomerId ?? DBNull.Value);
+            header.Parameters.AddWithValue("@FinancialAccountId", (object?)record.FinancialAccountId ?? DBNull.Value);
             header.ExecuteNonQuery();
         }
 
@@ -657,10 +701,14 @@ public sealed partial class SalesRepository
         {
             cmd.Transaction = tx;
             cmd.CommandText = """
-                SELECT Id, ReturnNumber, ClientRequestId, ReturnDateUtc, CreatedAtUtc,
-                       RecordedByUserId, ReturnReason, MerchandiseValueMinor, DebtCancelledMinor,
-                       RefundMinor, RefundMethod, ApplyDebtCancellation, CustomerId
-                FROM QuickSaleReturns WHERE Id = @Id;
+                SELECT r.Id, r.ReturnNumber, r.ClientRequestId, r.ReturnDateUtc, r.CreatedAtUtc,
+                       r.RecordedByUserId, r.ReturnReason, r.MerchandiseValueMinor, r.DebtCancelledMinor,
+                       r.RefundMinor, r.RefundMethod, r.ApplyDebtCancellation, r.CustomerId, r.FinancialAccountId,
+                       fa.NameAr, fa.IsActive, fa.Code, c.Code
+                FROM QuickSaleReturns r
+                LEFT JOIN FinancialAccounts fa ON fa.Id = r.FinancialAccountId
+                LEFT JOIN Customers c ON c.Id = r.CustomerId
+                WHERE r.Id = @Id;
                 """;
             cmd.Parameters.AddWithValue("@Id", returnId);
             using var reader = cmd.ExecuteReader();
@@ -680,7 +728,12 @@ public sealed partial class SalesRepository
                 RefundMinor = reader.GetInt64(9),
                 RefundMethod = reader.IsDBNull(10) ? null : reader.GetString(10),
                 ApplyDebtCancellation = reader.GetInt64(11) != 0,
-                CustomerId = reader.IsDBNull(12) ? null : reader.GetString(12)
+                CustomerId = reader.IsDBNull(12) ? null : reader.GetString(12),
+                FinancialAccountId = reader.IsDBNull(13) ? null : reader.GetString(13),
+                FinancialAccountNameAr = FinancialAccountLabelLookup.ReadName(reader, 14),
+                FinancialAccountIsActive = FinancialAccountLabelLookup.ReadIsActive(reader, 15),
+                FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(reader, 16),
+                CustomerCode = reader.FieldCount > 17 && !reader.IsDBNull(17) ? reader.GetString(17) : null
             };
         }
 
@@ -780,6 +833,7 @@ public sealed partial class SalesRepository
 
     private sealed class AllocatableRow
     {
+        public string? MedicineCode { get; init; }
         public string? Barcode { get; init; }
         public QuickSaleReturnAllocatableLine Line { get; init; } = new();
     }
@@ -796,6 +850,7 @@ public sealed partial class SalesRepository
     {
         public string SaleItemId { get; init; } = string.Empty;
         public string MedicineId { get; init; } = string.Empty;
+        public string? MedicineCode { get; init; }
         public string MedicineArabicName { get; init; } = string.Empty;
         public string? Barcode { get; init; }
         public string? BatchId { get; init; }

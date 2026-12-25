@@ -266,7 +266,8 @@ public sealed partial class PurchaseRepository
                     notes: $"دفعة أولية عند الاستلام — فاتورة {invoiceNumber}",
                     clientRequestId: PurchasePaymentRules.InitialPaymentClientRequestId(purchase.Id),
                     allocations: [(purchase.Id, totals.PaidAmountMinor)],
-                    now);
+                    now,
+                    request.FinancialAccountId);
             }
 
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Purchase, purchase.Id, SyncOperations.Append, new
@@ -288,22 +289,79 @@ public sealed partial class PurchaseRepository
             AccountingPoster.PostPurchase(conn, tx, purchase, subtotal, costRounding);
             if (initialPayment is not null)
                 AccountingPoster.PostPurchasePayment(conn, tx, initialPayment);
+            if (purchase.SupplierId is not null)
+            {
+                using var supCmd = conn.CreateCommand();
+                supCmd.Transaction = tx;
+                supCmd.CommandText = "SELECT Name, Code FROM Suppliers WHERE Id = @Id LIMIT 1;";
+                supCmd.Parameters.AddWithValue("@Id", purchase.SupplierId);
+                using var sr = supCmd.ExecuteReader();
+                if (sr.Read())
+                {
+                    purchase.SupplierName = sr.IsDBNull(0) ? null : sr.GetString(0);
+                    purchase.SupplierCode = sr.IsDBNull(1) ? null : sr.GetString(1);
+                }
+            }
+            using (var usrCmd = conn.CreateCommand())
+            {
+                usrCmd.Transaction = tx;
+                usrCmd.CommandText = "SELECT FullName, Code FROM Users WHERE Id = @Id LIMIT 1;";
+                usrCmd.Parameters.AddWithValue("@Id", purchase.RecordedByUserId);
+                using var ur = usrCmd.ExecuteReader();
+                if (ur.Read())
+                {
+                    purchase.RecordedByFullName = ur.IsDBNull(0) ? null : ur.GetString(0);
+                    purchase.RecordedByCode = ur.IsDBNull(1) ? null : ur.GetString(1);
+                }
+            }
+            FinancialAccountLabelLookup.AttachToPurchase(conn, tx, purchase);
             return purchase;
         });
     }
 
-    public List<Purchase> GetRecent(int limit = 50)
+    public List<Purchase> GetRecent(int limit = 50, string? search = null)
     {
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
+        var filter = "";
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var raw = search.Trim();
+            var norm = HumanIdRules.NormalizeSearchQuery(raw);
+            var hasSupCanonical = HumanIdRules.TryCanonicalize(raw, out var supCanonical, HumanIdRules.SupplierPrefix);
+            var hasEmpCanonical = HumanIdRules.TryCanonicalize(raw, out var empCanonical, HumanIdRules.EmployeePrefix);
+            filter = """
+                WHERE (
+                    p.InvoiceNumber LIKE @RawQ
+                    OR p.InvoiceNumber LIKE @NormQ
+                    OR COALESCE(s.Name, '') LIKE @RawQ
+                    OR IFNULL(p.SupplierInvoiceRef, '') LIKE @RawQ
+                    OR IFNULL(s.Code, '') LIKE @NormQ
+                    OR (@ExactSupCode IS NOT NULL AND s.Code = @ExactSupCode)
+                    OR u.Code LIKE @NormQ
+                    OR (@ExactEmpCode IS NOT NULL AND u.Code = @ExactEmpCode)
+                    OR EXISTS (
+                        SELECT 1 FROM PurchaseReturns pr
+                        WHERE pr.PurchaseId = p.Id AND pr.ReturnNumber LIKE @NormQ
+                    )
+                )
+                """;
+            cmd.Parameters.AddWithValue("@RawQ", $"%{raw}%");
+            cmd.Parameters.AddWithValue("@NormQ", $"%{norm}%");
+            cmd.Parameters.AddWithValue("@ExactSupCode", hasSupCanonical ? supCanonical : DBNull.Value);
+            cmd.Parameters.AddWithValue("@ExactEmpCode", hasEmpCanonical ? empCanonical : DBNull.Value);
+        }
+
+        cmd.CommandText = $"""
             SELECT p.Id, p.PharmacyId, p.DeviceId, p.InvoiceNumber, p.SupplierId,
                    COALESCE(s.Name, 'مورد غير محدد'), p.SupplierInvoiceRef,
                    p.PurchaseDateUtc, p.TotalCostMinor, p.DiscountMinor, p.PaidAmountMinor,
-                   p.PaymentStatus, p.Notes, p.RecordedByUserId, u.FullName, p.CreatedAtUtc
+                   p.PaymentStatus, p.Notes, p.RecordedByUserId, u.FullName, p.CreatedAtUtc,
+                   s.Code, u.Code
             FROM Purchases p
             LEFT JOIN Suppliers s ON s.Id = p.SupplierId
             INNER JOIN Users u ON u.Id = p.RecordedByUserId
+            {filter}
             ORDER BY p.PurchaseDateUtc DESC
             LIMIT @Limit;
             """;
@@ -330,7 +388,9 @@ public sealed partial class PurchaseRepository
                 Notes = r.IsDBNull(12) ? null : r.GetString(12),
                 RecordedByUserId = r.GetString(13),
                 RecordedByFullName = r.GetString(14),
-                CreatedAtUtc = r.GetString(15)
+                CreatedAtUtc = r.GetString(15),
+                SupplierCode = r.FieldCount > 16 && !r.IsDBNull(16) ? r.GetString(16) : null,
+                RecordedByCode = r.FieldCount > 17 && !r.IsDBNull(17) ? r.GetString(17) : null
             });
         }
 
@@ -359,7 +419,8 @@ public sealed partial class PurchaseRepository
             SELECT p.Id, p.PharmacyId, p.DeviceId, p.InvoiceNumber, p.SupplierId,
                    COALESCE(s.Name, 'مورد غير محدد'), p.SupplierInvoiceRef,
                    p.PurchaseDateUtc, p.TotalCostMinor, p.DiscountMinor, p.PaidAmountMinor,
-                   p.PaymentStatus, p.Notes, p.RecordedByUserId, u.FullName, p.CreatedAtUtc
+                   p.PaymentStatus, p.Notes, p.RecordedByUserId, u.FullName, p.CreatedAtUtc,
+                   s.Code, u.Code
             FROM Purchases p
             LEFT JOIN Suppliers s ON s.Id = p.SupplierId
             INNER JOIN Users u ON u.Id = p.RecordedByUserId
@@ -389,7 +450,9 @@ public sealed partial class PurchaseRepository
                 Notes = r.IsDBNull(12) ? null : r.GetString(12),
                 RecordedByUserId = r.GetString(13),
                 RecordedByFullName = r.GetString(14),
-                CreatedAtUtc = r.GetString(15)
+                CreatedAtUtc = r.GetString(15),
+                SupplierCode = r.FieldCount > 16 && !r.IsDBNull(16) ? r.GetString(16) : null,
+                RecordedByCode = r.FieldCount > 17 && !r.IsDBNull(17) ? r.GetString(17) : null
             });
         }
 
@@ -404,10 +467,12 @@ public sealed partial class PurchaseRepository
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT p.Id, p.SupplierId, s.Name, p.AmountMinor, p.PaymentMethod, p.PaidAtUtc,
-                   p.RecordedByUserId, u.FullName, p.Notes, p.ClientRequestId, p.CreatedAtUtc
+                   p.RecordedByUserId, u.FullName, p.Notes, p.ClientRequestId, p.CreatedAtUtc, p.FinancialAccountId,
+                   fa.NameAr, fa.IsActive, p.PaymentNumber, s.Code, fa.Code
             FROM PurchasePayments p
             LEFT JOIN Suppliers s ON s.Id = p.SupplierId
             INNER JOIN Users u ON u.Id = p.RecordedByUserId
+            LEFT JOIN FinancialAccounts fa ON fa.Id = p.FinancialAccountId
             WHERE p.SupplierId = @SupplierId
             ORDER BY p.PaidAtUtc DESC;
             """;
@@ -428,7 +493,13 @@ public sealed partial class PurchaseRepository
                 RecordedByFullName = r.GetString(7),
                 Notes = r.IsDBNull(8) ? null : r.GetString(8),
                 ClientRequestId = r.IsDBNull(9) ? null : r.GetString(9),
-                CreatedAtUtc = r.GetString(10)
+                CreatedAtUtc = r.GetString(10),
+                FinancialAccountId = r.IsDBNull(11) ? null : r.GetString(11),
+                FinancialAccountNameAr = FinancialAccountLabelLookup.ReadName(r, 12),
+                FinancialAccountIsActive = FinancialAccountLabelLookup.ReadIsActive(r, 13),
+                PaymentNumber = r.FieldCount > 14 && !r.IsDBNull(14) ? r.GetString(14) : string.Empty,
+                SupplierCode = r.FieldCount > 15 && !r.IsDBNull(15) ? r.GetString(15) : null,
+                FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(r, 16)
             });
         }
 
@@ -443,7 +514,7 @@ public sealed partial class PurchaseRepository
         using var conn = _factory.OpenConnection();
         using var custCmd = conn.CreateCommand();
         custCmd.CommandText = """
-            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc
+            SELECT Id, Name, Phone, Address, Notes, BalanceMinor, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc, Code
             FROM Suppliers WHERE Id = @Id LIMIT 1;
             """;
         custCmd.Parameters.AddWithValue("@Id", supplierId);
@@ -462,7 +533,8 @@ public sealed partial class PurchaseRepository
             RowVersion = cr.GetInt64(6),
             CreatedAtUtc = cr.GetString(7),
             UpdatedAtUtc = cr.GetString(8),
-            DeletedAtUtc = cr.IsDBNull(9) ? null : cr.GetString(9)
+            DeletedAtUtc = cr.IsDBNull(9) ? null : cr.GetString(9),
+            Code = cr.FieldCount > 10 && !cr.IsDBNull(10) ? cr.GetString(10) : string.Empty
         };
         cr.Close();
 
@@ -566,7 +638,8 @@ public sealed partial class PurchaseRepository
                 request.Notes,
                 clientRequestId,
                 request.Allocations.Where(a => !a.IsOpeningBalance).Select(a => (a.PurchaseId, a.AmountMinor)).ToList(),
-                now);
+                now,
+                request.FinancialAccountId);
 
             foreach (var alloc in request.Allocations.Where(a => a.IsOpeningBalance))
             {
@@ -636,7 +709,7 @@ public sealed partial class PurchaseRepository
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.PurchasePayment, payment.Id,
                 SyncOperations.Append, payment);
             UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.SupplierPaymentRecorded,
-                payment.Id);
+                string.IsNullOrWhiteSpace(payment.PaymentNumber) ? payment.Id : payment.PaymentNumber);
             AccountingPoster.PostPurchasePayment(conn, tx, payment);
             return payment;
         });
@@ -657,10 +730,12 @@ public sealed partial class PurchaseRepository
         cmd.Transaction = tx;
         cmd.CommandText = """
             SELECT p.Id, p.SupplierId, s.Name, p.AmountMinor, p.PaymentMethod, p.PaidAtUtc,
-                   p.RecordedByUserId, u.FullName, p.Notes, p.ClientRequestId, p.CreatedAtUtc
+                   p.RecordedByUserId, u.FullName, p.Notes, p.ClientRequestId, p.CreatedAtUtc, p.FinancialAccountId,
+                   fa.NameAr, fa.IsActive, p.PaymentNumber, s.Code, fa.Code
             FROM PurchasePayments p
             LEFT JOIN Suppliers s ON s.Id = p.SupplierId
             INNER JOIN Users u ON u.Id = p.RecordedByUserId
+            LEFT JOIN FinancialAccounts fa ON fa.Id = p.FinancialAccountId
             WHERE p.Id = @Id;
             """;
         cmd.Parameters.AddWithValue("@Id", paymentId);
@@ -678,7 +753,13 @@ public sealed partial class PurchaseRepository
             RecordedByFullName = r.GetString(7),
             Notes = r.IsDBNull(8) ? null : r.GetString(8),
             ClientRequestId = r.IsDBNull(9) ? null : r.GetString(9),
-            CreatedAtUtc = r.GetString(10)
+            CreatedAtUtc = r.GetString(10),
+            FinancialAccountId = r.IsDBNull(11) ? null : r.GetString(11),
+            FinancialAccountNameAr = FinancialAccountLabelLookup.ReadName(r, 12),
+            FinancialAccountIsActive = FinancialAccountLabelLookup.ReadIsActive(r, 13),
+            PaymentNumber = r.FieldCount > 14 && !r.IsDBNull(14) ? r.GetString(14) : string.Empty,
+            SupplierCode = r.FieldCount > 15 && !r.IsDBNull(15) ? r.GetString(15) : null,
+            FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(r, 16)
         };
         r.Close();
         payment.Allocations = LoadPaymentAllocations(conn, payment.Id, tx);
@@ -730,22 +811,27 @@ public sealed partial class PurchaseRepository
         string? notes,
         string? clientRequestId,
         IReadOnlyList<(string PurchaseId, long AmountMinor)> allocations,
-        string now)
+        string now,
+        string? financialAccountId = null)
     {
+        var resolved = FinancialAccountPaymentResolver.Resolve(
+            conn, tx, paymentMethod, financialAccountId, amountMinor, outgoing: true);
         var paymentId = Guid.NewGuid().ToString("D");
+        var paymentNumber = EntityCodeAllocator.NextSupplierPayment(conn, tx);
         using (var ins = conn.CreateCommand())
         {
             ins.Transaction = tx;
             ins.CommandText = """
                 INSERT INTO PurchasePayments (
-                    Id, SupplierId, AmountMinor, PaymentMethod, PaidAtUtc,
-                    RecordedByUserId, Notes, ClientRequestId, CreatedAtUtc
+                    Id, PaymentNumber, SupplierId, AmountMinor, PaymentMethod, PaidAtUtc,
+                    RecordedByUserId, Notes, ClientRequestId, CreatedAtUtc, FinancialAccountId
                 ) VALUES (
-                    @Id, @SupplierId, @Amount, @Method, @PaidAt,
-                    @UserId, @Notes, @ClientRequestId, @Now
+                    @Id, @PaymentNumber, @SupplierId, @Amount, @Method, @PaidAt,
+                    @UserId, @Notes, @ClientRequestId, @Now, @FinancialAccountId
                 );
                 """;
             ins.Parameters.AddWithValue("@Id", paymentId);
+            ins.Parameters.AddWithValue("@PaymentNumber", paymentNumber);
             ins.Parameters.AddWithValue("@SupplierId", (object?)supplierId ?? DBNull.Value);
             ins.Parameters.AddWithValue("@Amount", amountMinor);
             ins.Parameters.AddWithValue("@Method", paymentMethod);
@@ -754,6 +840,7 @@ public sealed partial class PurchaseRepository
             ins.Parameters.AddWithValue("@Notes", (object?)notes?.Trim() ?? DBNull.Value);
             ins.Parameters.AddWithValue("@ClientRequestId", (object?)clientRequestId ?? DBNull.Value);
             ins.Parameters.AddWithValue("@Now", now);
+            ins.Parameters.AddWithValue("@FinancialAccountId", (object?)resolved.FinancialAccountId ?? DBNull.Value);
             ins.ExecuteNonQuery();
         }
 
@@ -790,12 +877,33 @@ public sealed partial class PurchaseRepository
             userName = uCmd.ExecuteScalar()?.ToString();
         }
 
-        return new PurchasePayment
+        string? supplierCode = null;
+        string? supplierName = null;
+        if (!string.IsNullOrWhiteSpace(supplierId))
+        {
+            using var sCmd = conn.CreateCommand();
+            sCmd.Transaction = tx;
+            sCmd.CommandText = "SELECT Code, Name FROM Suppliers WHERE Id = @Id LIMIT 1;";
+            sCmd.Parameters.AddWithValue("@Id", supplierId);
+            using var sr = sCmd.ExecuteReader();
+            if (sr.Read())
+            {
+                supplierCode = sr.IsDBNull(0) ? null : sr.GetString(0);
+                supplierName = sr.IsDBNull(1) ? null : sr.GetString(1);
+            }
+        }
+
+        var payment = new PurchasePayment
         {
             Id = paymentId,
+            PaymentNumber = paymentNumber,
             SupplierId = supplierId,
+            SupplierCode = supplierCode,
+            SupplierName = supplierName,
             AmountMinor = amountMinor,
             PaymentMethod = paymentMethod,
+            FinancialAccountId = resolved.FinancialAccountId,
+            LedgerAccountCode = resolved.AccountCode,
             PaidAtUtc = paidAtUtc,
             RecordedByUserId = recordedByUserId,
             RecordedByFullName = userName,
@@ -804,6 +912,8 @@ public sealed partial class PurchaseRepository
             CreatedAtUtc = now,
             Allocations = allocEntities
         };
+        FinancialAccountLabelLookup.Apply(conn, tx, payment);
+        return payment;
     }
 
     private static void AdjustSupplierBalance(
@@ -853,34 +963,45 @@ public sealed partial class PurchaseRepository
             SELECT p.Id, p.PharmacyId, p.DeviceId, p.InvoiceNumber, p.SupplierId,
                    COALESCE(s.Name, 'مورد غير محدد'), p.SupplierInvoiceRef,
                    p.PurchaseDateUtc, p.TotalCostMinor, p.DiscountMinor, p.PaidAmountMinor,
-                   p.PaymentStatus, p.ClientRequestId, p.Notes, p.RecordedByUserId, p.CreatedAtUtc
+                   p.PaymentStatus, p.ClientRequestId, p.Notes, p.RecordedByUserId, p.CreatedAtUtc,
+                   s.Code, u.FullName, u.Code
             FROM Purchases p
             LEFT JOIN Suppliers s ON s.Id = p.SupplierId
+            LEFT JOIN Users u ON u.Id = p.RecordedByUserId
             WHERE p.Id = @Id
             LIMIT 1;
             """;
         cmd.Parameters.AddWithValue("@Id", purchaseId);
-        using var r = cmd.ExecuteReader();
-        if (!r.Read()) return null;
-        return new Purchase
+        Purchase purchase;
+        using (var r = cmd.ExecuteReader())
         {
-            Id = r.GetString(0),
-            PharmacyId = r.GetString(1),
-            DeviceId = r.GetString(2),
-            InvoiceNumber = r.GetString(3),
-            SupplierId = r.IsDBNull(4) ? null : r.GetString(4),
-            SupplierName = r.GetString(5),
-            SupplierInvoiceRef = r.IsDBNull(6) ? null : r.GetString(6),
-            PurchaseDateUtc = r.GetString(7),
-            TotalCostMinor = r.GetInt64(8),
-            DiscountMinor = r.GetInt64(9),
-            PaidAmountMinor = r.GetInt64(10),
-            PaymentStatus = r.GetString(11),
-            ClientRequestId = r.IsDBNull(12) ? null : r.GetString(12),
-            Notes = r.IsDBNull(13) ? null : r.GetString(13),
-            RecordedByUserId = r.GetString(14),
-            CreatedAtUtc = r.GetString(15)
-        };
+            if (!r.Read()) return null;
+            purchase = new Purchase
+            {
+                Id = r.GetString(0),
+                PharmacyId = r.GetString(1),
+                DeviceId = r.GetString(2),
+                InvoiceNumber = r.GetString(3),
+                SupplierId = r.IsDBNull(4) ? null : r.GetString(4),
+                SupplierName = r.GetString(5),
+                SupplierInvoiceRef = r.IsDBNull(6) ? null : r.GetString(6),
+                PurchaseDateUtc = r.GetString(7),
+                TotalCostMinor = r.GetInt64(8),
+                DiscountMinor = r.GetInt64(9),
+                PaidAmountMinor = r.GetInt64(10),
+                PaymentStatus = r.GetString(11),
+                ClientRequestId = r.IsDBNull(12) ? null : r.GetString(12),
+                Notes = r.IsDBNull(13) ? null : r.GetString(13),
+                RecordedByUserId = r.GetString(14),
+                CreatedAtUtc = r.GetString(15),
+                SupplierCode = r.FieldCount > 16 && !r.IsDBNull(16) ? r.GetString(16) : null,
+                RecordedByFullName = r.FieldCount > 17 && !r.IsDBNull(17) ? r.GetString(17) : null,
+                RecordedByCode = r.FieldCount > 18 && !r.IsDBNull(18) ? r.GetString(18) : null
+            };
+        }
+
+        FinancialAccountLabelLookup.AttachToPurchase(conn, tx, purchase);
+        return purchase;
     }
 
     private static List<PurchaseItem> LoadItems(SqliteConnection conn, SqliteTransaction tx, string purchaseId)

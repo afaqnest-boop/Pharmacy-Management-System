@@ -14,6 +14,9 @@ public sealed class CashVoucherForm : KryptonForm
     private readonly KryptonNumericUpDown _amount = new();
     private readonly KryptonComboBox _category = new();
     private readonly KryptonComboBox _method = new();
+    private readonly KryptonComboBox _account = new();
+    private readonly Label _accountIssue = PaymentAccountUi.CreateIssueLabel();
+    private readonly List<PaymentAccountOption> _accounts = [];
     private readonly KryptonTextBox _party = new();
     private readonly KryptonTextBox _description = new();
     private readonly KryptonComboBox _direction = new();
@@ -27,6 +30,12 @@ public sealed class CashVoucherForm : KryptonForm
 
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public CashVoucher? PostedVoucher { get; private set; }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool AccountSelectorVisible => _type is CashVoucherTypes.Receipt or CashVoucherTypes.Payment;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public string? FinancialAccountId => PaymentAccountUi.SelectedId(_account, _accounts);
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> AccountNamesForTests => _accounts.Select(a => a.NameAr).ToList();
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public string? StatusMessage { get; private set; }
     [System.ComponentModel.Browsable(false)]
@@ -60,6 +69,7 @@ public sealed class CashVoucherForm : KryptonForm
         AppTheme.StyleNumeric(_amount, 11f);
         AppTheme.StyleCombo(_category);
         AppTheme.StyleCombo(_method);
+        AppTheme.StyleCombo(_account);
         AppTheme.StyleCombo(_direction);
         AppTheme.StyleTextBox(_party, 11f);
         AppTheme.StyleTextBox(_description, 11f);
@@ -67,6 +77,8 @@ public sealed class CashVoucherForm : KryptonForm
         _description.RightToLeft = RightToLeft.Yes;
         _category.DropDownStyle = ComboBoxStyle.DropDownList;
         _method.DropDownStyle = ComboBoxStyle.DropDownList;
+        _account.DropDownStyle = ComboBoxStyle.DropDownList;
+        _method.SelectedIndexChanged += (_, _) => RefreshAccounts();
         _direction.DropDownStyle = ComboBoxStyle.DropDownList;
         _direction.Items.AddRange(["من الصندوق إلى البنك", "من البنك إلى الصندوق"]);
         _direction.SelectedIndex = 0;
@@ -90,6 +102,11 @@ public sealed class CashVoucherForm : KryptonForm
         {
             AddField("التصنيف", _category);
             AddField("طريقة الدفع", _method);
+            if (AccountSelectorVisible)
+            {
+                AddField("الحساب المالي", _account);
+                _body.Controls.Add(_accountIssue);
+            }
         }
         else
         {
@@ -121,6 +138,7 @@ public sealed class CashVoucherForm : KryptonForm
         host.Controls.Add(_footer);
         AcceptButton = _save;
 
+        RefreshAccounts();
         var needed = 16 + (_fields.Count * (_capH + 6 + _inputH + 14)) + 12 + _footer.Height + 56;
         ClientSize = new Size(540, Math.Max(480, needed));
 
@@ -132,6 +150,7 @@ public sealed class CashVoucherForm : KryptonForm
             SizeButton(_save, btnH, 140);
             LayoutBody();
             LayoutFooter(btnH);
+            RefreshAccounts();
             _amount.Focus();
         };
     }
@@ -139,6 +158,28 @@ public sealed class CashVoucherForm : KryptonForm
     public void SetAmountForTests(decimal amount) => _amount.Value = amount;
     public void SetDescriptionForTests(string text) => _description.Text = text;
     public void SaveForTests() => Save();
+    public void SetMethodForTests(string method)
+    {
+        _method.SelectedIndex = method switch
+        {
+            PaymentMethods.Card => 1,
+            PaymentMethods.BankTransfer => 2,
+            PaymentMethods.Other => 3,
+            _ => 0
+        };
+    }
+    public void SetAccountForTests(string financialAccountId)
+    {
+        var index = _accounts.FindIndex(a => a.Id == financialAccountId);
+        if (index >= 0)
+            _account.SelectedIndex = index;
+    }
+    public void SetCategoryForTests(string nameAr)
+    {
+        var index = _categories.FindIndex(c => c.NameAr == nameAr);
+        if (index >= 0)
+            _category.SelectedIndex = index;
+    }
 
     private void AddField(string title, Control input)
     {
@@ -162,6 +203,29 @@ public sealed class CashVoucherForm : KryptonForm
             input.SetBounds(x, y, w, _inputH);
             y += _inputH + 14;
         }
+        if (_accountIssue.Visible)
+        {
+            _accountIssue.SetBounds(x, y, w, 28);
+            y += 32;
+        }
+    }
+
+    private void RefreshAccounts()
+    {
+        if (!AccountSelectorVisible)
+            return;
+        var method = _method.SelectedIndex switch
+        {
+            1 => PaymentMethods.Card,
+            2 => PaymentMethods.BankTransfer,
+            3 => PaymentMethods.Other,
+            _ => PaymentMethods.Cash
+        };
+        _accounts.Clear();
+        _accounts.AddRange(PaymentAccountUi.Load(_services, method));
+        PaymentAccountUi.Fill(_account, _accounts, _accountIssue, enabled: true);
+        _save.Enabled = _accounts.Count > 0;
+        LayoutBody();
     }
 
     private void LayoutFooter(int btnH)
@@ -206,11 +270,20 @@ public sealed class CashVoucherForm : KryptonForm
             var categoryId = _type == CashVoucherTypes.Transfer
                 ? "cat-xfer"
                 : _categories[Math.Max(0, _category.SelectedIndex)].Id;
+            string? accountId = null;
+            if (AccountSelectorVisible)
+            {
+                accountId = FinancialAccountId;
+                if (string.IsNullOrWhiteSpace(accountId))
+                    throw new InvalidOperationException(FinancialAccountPaymentRules.NoEligibleAccountMessage);
+            }
+
             PostedVoucher = _services.Cashbox.PostVoucher(new CashVoucherRequest
             {
                 VoucherType = _type,
                 AmountMinor = Money.FromDecimal(_amount.Value),
                 PaymentMethod = method,
+                FinancialAccountId = accountId,
                 CategoryId = categoryId,
                 PartyName = _party.Text,
                 Description = string.IsNullOrWhiteSpace(_description.Text) ? Text : _description.Text,

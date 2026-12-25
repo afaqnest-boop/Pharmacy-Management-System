@@ -112,7 +112,6 @@ public sealed class FinancialTransferForm : KryptonForm
         _numAmount.Dock = DockStyle.Fill;
 
         AppTheme.StyleDate(_dtDate, 10.5f);
-        _dtDate.Format = DateTimePickerFormat.Short;
         _dtDate.MaxDate = bounds.MaxDate.Date;
         _dtDate.MinDate = bounds.MinDate.Date <= bounds.MaxDate.Date ? bounds.MinDate.Date : bounds.MaxDate.Date;
         _dtDate.Value = bounds.MaxDate.Date;

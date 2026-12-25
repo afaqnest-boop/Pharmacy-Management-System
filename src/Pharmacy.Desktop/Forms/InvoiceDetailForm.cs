@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.ComponentModel;
 using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
@@ -28,6 +29,8 @@ public sealed class InvoiceDetailForm : KryptonForm
     private readonly FlowLayoutPanel _actions;
     private readonly Bitmap _returnIcon;
     private readonly Label _returnsCaption;
+    private CapturedGridPager _linesPager = null!;
+    private CapturedGridPager _returnsPager = null!;
     private readonly Control _host;
     private readonly Panel _gridHost;
     private readonly Label _copyNote;
@@ -175,6 +178,7 @@ public sealed class InvoiceDetailForm : KryptonForm
         _returnsGrid.Columns.Add("Merchandise", "قيمة البضاعة");
         _returnsGrid.Columns.Add("Debt", "إلغاء الدين");
         _returnsGrid.Columns.Add("Refund", "المرتجع");
+        _returnsGrid.Columns.Add("Account", "الحساب المالي");
         // Compact rows keep the section short; the number and date columns get measured widths so nothing is ellipsized.
         _returnsGrid.ColumnHeadersHeight = ReturnsHeaderHeight;
         _returnsGrid.RowTemplate.Height = ReturnsRowHeight;
@@ -208,12 +212,14 @@ public sealed class InvoiceDetailForm : KryptonForm
             Padding = new Padding(12, 0, 12, 8)
         };
         _returnsHost.Controls.Add(_returnsGrid);
+        _returnsPager = CapturedGridPager.Attach(_returnsHost, _returnsGrid);
         _returnsHost.Controls.Add(returnsCaption);
 
         var host = AppTheme.ClientHost(this);
         _host = host;
         _gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 8), BackColor = Color.White };
         _gridHost.Controls.Add(_grid);
+        _linesPager = CapturedGridPager.Attach(_gridHost, _grid);
         host.Controls.Add(_gridHost);
         host.Controls.Add(_returnsHost);
         host.Controls.Add(_footer);
@@ -254,6 +260,7 @@ public sealed class InvoiceDetailForm : KryptonForm
         _numberRow.Layout += (_, _) => LayoutNumberRow();
         _lblNumber.TextChanged += (_, _) => LayoutNumberRow();
         host.Controls.Add(_numberRow);
+        GridPageScrollHost.Wrap(host, [_footer], _grid, _returnsGrid);
         host.Resize += (_, _) => FitWrappedLabels();
 
         Shown += (_, _) =>
@@ -287,6 +294,7 @@ public sealed class InvoiceDetailForm : KryptonForm
             _btnCopy.Visible = false;
             _returnAvailable = false;
             _btnReturn.Visible = false;
+            _linesPager.Capture(resetPage: true);
             ShowReturns([]);
             return;
         }
@@ -297,10 +305,17 @@ public sealed class InvoiceDetailForm : KryptonForm
         var voidBlock = _sale.Status == SaleStatuses.Voided
             ? $"\nملغاة بواسطة {(_sale.VoidedByFullName ?? "—")} في {FormatWhen(_sale.VoidedAtUtc)}\nالسبب: {_sale.VoidReason ?? "—"}"
             : "";
+        var customerLabel = string.IsNullOrWhiteSpace(_sale.CustomerName)
+            ? "عميل نقدي"
+            : HumanIdRules.FormatNameWithCode(_sale.CustomerName, _sale.CustomerCode);
+        var cashierLabel = string.IsNullOrWhiteSpace(_sale.CashierFullName)
+            ? "—"
+            : HumanIdRules.FormatNameWithCode(_sale.CashierFullName, _sale.CashierCode);
         _lblHeader.Text =
             "\u200F" + $"فاتورة {_sale.InvoiceNumber} · {SaleStatuses.Describe(_sale.Status)}\n" +
-            $"{UtcClock.FormatLocalDateTime(_sale.SaleDateUtc)} · {(_sale.CustomerName ?? "عميل نقدي")} · الصيدلي: {_sale.CashierFullName ?? "—"}\n" +
+            $"{UtcClock.FormatLocalDateTime(_sale.SaleDateUtc)} · {customerLabel} · الصيدلي: {cashierLabel}\n" +
             $"الصافي: {Money.Format(_sale.NetTotalMinor, cur)} · المدفوع: {Money.Format(_sale.PaidAmountMinor, cur)} · المتبقي: {Money.Format(_sale.CollectibleRemainingMinor, cur)} · {SalePaymentRules.DescribePaymentStatus(_sale.PaymentStatus)}" +
+            PaymentDetailsSuffix(_sale) +
             voidBlock;
 
         _lblNotice.Text = "\u200F" + DescribeStatusNotice(_sale, _services.SalesCheckout.HasPostedReturn(_sale.Id));
@@ -316,6 +331,7 @@ public sealed class InvoiceDetailForm : KryptonForm
                 Money.Format(item.LineTotalMinor, cur));
         }
         _grid.ClearSelection();
+        _linesPager.Capture(resetPage: true);
 
         _btnPrint.Enabled = true;
         _returnAvailable = SaleVoidPrompt.IsAdmin(_services)
@@ -340,24 +356,28 @@ public sealed class InvoiceDetailForm : KryptonForm
                 "\u202A" + UtcClock.FormatLocalDateTime(item.ReturnDateUtc) + "\u202C",
                 Money.Format(item.MerchandiseValueMinor, cur),
                 Money.Format(item.DebtCancelledMinor, cur),
-                Money.Format(item.RefundMinor, cur));
+                Money.Format(item.RefundMinor, cur),
+                item.RefundMinor > 0
+                    ? FinancialAccountDisplay.AccountColumn(item.FinancialAccountId, item.FinancialAccountNameAr, item.FinancialAccountIsActive)
+                    : "—");
             _returnsGrid.Rows[index].Tag = item.Id;
         }
 
         var show = _returns.Count > 0;
         if (show)
             FitReturnColumns();
+        _returnsPager.Capture(resetPage: true);
         _returnsHost.Visible = show;
-        // Caption + header + up to two rows; more returns scroll inside the grid instead of eating the items grid.
+        // Caption + header + every return on the current page (up to ten); the dialog body scrolls when that is too tall.
         _returnsHost.Height = show
-            ? ReturnsCaptionHeight + ReturnsHeaderHeight + Math.Min(_returns.Count, 2) * ReturnsRowHeight + 14
+            ? ReturnsCaptionHeight + _returnsHost.Padding.Vertical + 4
+              + AppTheme.GridHeightForRows(_returnsGrid, _returnsGrid.Rows.GetRowCount(DataGridViewElementStates.Visible), _returnsPager.Bar.Height)
             : 0;
     }
 
     private const int ReturnsCaptionHeight = 36;
     private const int ReturnsHeaderHeight = 48;
     private const int ReturnsRowHeight = 46;
-    private const int MinItemRows = 3;
 
     private void FitReturnColumns()
     {
@@ -377,14 +397,16 @@ public sealed class InvoiceDetailForm : KryptonForm
         }
     }
 
-    /// <summary>Grows the dialog until the items grid keeps its header and at least three full rows, even with the warning and returns visible.</summary>
+    /// <summary>
+    /// Grows the dialog, up to the screen's working area, until the items grid shows every row of its page
+    /// with the warning and returns visible. Anything taller scrolls in the dialog body.
+    /// </summary>
     private void EnsureRoom(bool recenter)
     {
         for (var pass = 0; pass < 3; pass++)
         {
             FitWrappedLabels();
-            var itemsMin = _grid.ColumnHeadersHeight + MinItemRows * _grid.RowTemplate.Height + 4 + _gridHost.Padding.Vertical;
-            _grid.MinimumSize = new Size(0, itemsMin - _gridHost.Padding.Vertical);
+            var itemsMin = AppTheme.GridHeightForContent(_grid) + _linesPager.Bar.Height + _gridHost.Padding.Vertical;
             var required = _lblHeader.Height + _numberRow.Height
                 + (_lblNotice.Visible ? _lblNotice.Height : 0)
                 + itemsMin
@@ -422,7 +444,9 @@ public sealed class InvoiceDetailForm : KryptonForm
             record,
             _sale?.InvoiceNumber ?? "—",
             _sale?.CustomerName,
-            recorder?.FullName);
+            recorder?.FullName,
+            _sale?.CustomerCode,
+            recorder?.Code);
         using var dialog = new SaleReturnDetailForm(
             record,
             _services.CurrentSettings.CurrencySymbol,
@@ -452,6 +476,13 @@ public sealed class InvoiceDetailForm : KryptonForm
         if (_sale is null) return;
         var fresh = _services.SalesCheckout.GetById(_sale.Id) ?? _sale;
         ReceiptPrinter.PrintOrPreview(fresh, _services.CurrentSettings, previewOnly: false, owner: this);
+    }
+
+    private static string PaymentDetailsSuffix(Sale sale)
+    {
+        var line = FinancialAccountDisplay.PaymentDetailsLine(
+            sale.PaymentMethod, sale.FinancialAccountId, sale.FinancialAccountNameAr, sale.FinancialAccountIsActive, sale.PaidAmountMinor);
+        return string.IsNullOrWhiteSpace(line) ? "" : "\n" + line;
     }
 
     private static string QtyLabel(SaleItem item)

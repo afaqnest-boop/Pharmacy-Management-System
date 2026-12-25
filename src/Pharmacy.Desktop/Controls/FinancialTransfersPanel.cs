@@ -23,6 +23,7 @@ public sealed class FinancialTransfersPanel : UserControl
     private readonly KryptonDateTimePicker _dtTo = new();
     private readonly ToolTip _tips = new();
     private List<FinancialTransfer> _transfers = [];
+    private CapturedGridPager _pager = null!;
 
     /// <summary>Raised after a transfer or reversal is posted so sibling views can refresh balances.</summary>
     public event EventHandler? TransfersChanged;
@@ -48,8 +49,6 @@ public sealed class FinancialTransfersPanel : UserControl
         foreach (var picker in new[] { _dtFrom, _dtTo })
         {
             AppTheme.StyleDate(picker, 10f);
-            picker.Format = DateTimePickerFormat.Short;
-            picker.Width = 130;
             picker.Margin = new Padding(4, 6, 4, 0);
         }
         _dtTo.Value = DateTime.Today;
@@ -62,7 +61,7 @@ public sealed class FinancialTransfersPanel : UserControl
         var toolbar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = _btnNew.Height + 10,
+            Height = Math.Max(_btnNew.Height, _dtFrom.Height) + 12,
             FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false,
             BackColor = Color.White,
@@ -79,9 +78,11 @@ public sealed class FinancialTransfersPanel : UserControl
         _summary.Font = AppTheme.FontBold(10.5f);
         _summary.ForeColor = AppTheme.TextPrimary;
         card.Controls.Add(_grid);
+        _pager = CapturedGridPager.Attach(card, _grid);
         card.Controls.Add(toolbar);
         card.Controls.Add(_summary);
         Controls.Add(card);
+        GridPageScrollHost.Wrap(this, null, _grid);
     }
 
     public void RefreshData()
@@ -101,16 +102,22 @@ public sealed class FinancialTransfersPanel : UserControl
             التاريخ = t.BusinessDate,
             الرقم = t.TransferNumber,
             المرجع = t.Reference ?? "—",
-            من = t.FromAccountName,
-            إلى = t.ToAccountName,
+            من = HumanIdRules.FormatNameWithCode(t.FromAccountName, t.FromAccountCode),
+            إلى = HumanIdRules.FormatNameWithCode(t.ToAccountName, t.ToAccountCode),
             المبلغ = Money.Format(t.AmountMinor, cur),
             الموظف = t.ResponsibleFullName,
             الحالة = Status(t)
         }).ToList();
 
+        _pager.Capture();
         var index = selectedId is null ? -1 : _transfers.FindIndex(t => t.Id == selectedId);
-        if (index >= 0 && index < _grid.Rows.Count)
-            _grid.CurrentCell = _grid.Rows[index].Cells[0];
+        if (index >= 0)
+        {
+            _pager.GoToIndex(index);
+            var visible = index - _pager.Offset;
+            if (visible >= 0 && visible < _grid.Rows.Count)
+                _grid.CurrentCell = _grid.Rows[visible].Cells[0];
+        }
 
         _summary.Text = $"\u200Fالتحويلات بين الحسابات المالية · {_transfers.Count} حركة · من {from:yyyy-MM-dd} إلى {to:yyyy-MM-dd}";
         UpdateButtons();
@@ -184,9 +191,10 @@ public sealed class FinancialTransfersPanel : UserControl
 
     private void FormatRow(object? sender, DataGridViewCellFormattingEventArgs e)
     {
-        if (e.RowIndex < 0 || e.RowIndex >= _transfers.Count || e.CellStyle is null)
+        var absolute = _pager.AbsoluteIndex(e.RowIndex);
+        if (e.RowIndex < 0 || absolute >= _transfers.Count || e.CellStyle is null)
             return;
-        var t = _transfers[e.RowIndex];
+        var t = _transfers[absolute];
         if (t.IsReversal || t.IsReversed)
             e.CellStyle.ForeColor = MutedText;
     }
@@ -194,7 +202,8 @@ public sealed class FinancialTransfersPanel : UserControl
     private FinancialTransfer? Selected()
     {
         var row = _grid.CurrentRow?.Index ?? -1;
-        return row >= 0 && row < _transfers.Count ? _transfers[row] : null;
+        var absolute = row < 0 ? -1 : _pager.AbsoluteIndex(row);
+        return absolute >= 0 && absolute < _transfers.Count ? _transfers[absolute] : null;
     }
 
     private static Label Caption(string text) => new()

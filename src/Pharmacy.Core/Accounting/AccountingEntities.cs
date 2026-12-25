@@ -37,6 +37,8 @@ public static class FinancialAccountKinds
 public sealed class FinancialAccount
 {
     public string Id { get; set; } = string.Empty;
+    /// <summary>Short employee-facing ID (e.g. A-00001). Distinct from GL <see cref="AccountCode"/>.</summary>
+    public string Code { get; set; } = string.Empty;
     public string AccountId { get; set; } = string.Empty;
     public string AccountCode { get; set; } = string.Empty;
     public string NameAr { get; set; } = string.Empty;
@@ -59,6 +61,17 @@ public sealed class FinancialAccount
     public string? DeactivatedByUserId { get; set; }
     /// <summary>True when the main cashbox (or any cashbox) is bound to this ledger account.</summary>
     public bool IsLinkedToCashbox { get; set; }
+}
+
+/// <summary>Payment-screen choice. No balance, account number, notes, or history.</summary>
+public sealed class PaymentAccountOption
+{
+    public string Id { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
+    public string NameAr { get; set; } = string.Empty;
+    public string Kind { get; set; } = string.Empty;
+    public string AccountCode { get; set; } = string.Empty;
+    public bool IsDefault { get; set; }
 }
 
 public sealed class FinancialAccountCreateRequest
@@ -100,6 +113,8 @@ public sealed class FinancialTransfer
     public string ToAccountId { get; set; } = string.Empty;
     public string FromAccountName { get; set; } = string.Empty;
     public string ToAccountName { get; set; } = string.Empty;
+    public string FromFinancialAccountCode { get; set; } = string.Empty;
+    public string ToFinancialAccountCode { get; set; } = string.Empty;
     public string FromAccountCode { get; set; } = string.Empty;
     public string ToAccountCode { get; set; } = string.Empty;
     public long AmountMinor { get; set; }
@@ -221,6 +236,7 @@ public sealed class CashStatementRow
     public string ResponsibleName { get; set; } = string.Empty;
     public string SourceType { get; set; } = string.Empty;
     public string SourceId { get; set; } = string.Empty;
+    public string ReferenceNumber { get; set; } = string.Empty;
     public long RunningBalanceMinor { get; set; }
 }
 
@@ -250,11 +266,17 @@ public sealed class CashVoucher
     public string BusinessDate { get; set; } = string.Empty;
     public long AmountMinor { get; set; }
     public string PaymentMethod { get; set; } = string.Empty;
+    public string? FinancialAccountId { get; set; }
+    public string? FinancialAccountCode { get; set; }
+    public string? FinancialAccountNameAr { get; set; }
+    public bool FinancialAccountIsActive { get; set; } = true;
+    public string? LedgerAccountCode { get; set; }
     public string CategoryId { get; set; } = string.Empty;
     public string? CategoryNameAr { get; set; }
     public string? PartyName { get; set; }
     public string Description { get; set; } = string.Empty;
     public string ResponsibleUserId { get; set; } = string.Empty;
+    public string? ResponsibleCode { get; set; }
     public string? ResponsibleFullName { get; set; }
     public string? ClientRequestId { get; set; }
     public string? ReversesVoucherId { get; set; }
@@ -267,6 +289,7 @@ public sealed class CashVoucherRequest
     public string VoucherType { get; set; } = CashVoucherTypes.Receipt;
     public long AmountMinor { get; set; }
     public string PaymentMethod { get; set; } = "Cash";
+    public string? FinancialAccountId { get; set; }
     public string CategoryId { get; set; } = string.Empty;
     public string? PartyName { get; set; }
     public string Description { get; set; } = string.Empty;
@@ -326,6 +349,7 @@ public sealed class CashCountRequest
 public sealed class CashReconciliationRecord
 {
     public string Id { get; set; } = string.Empty;
+    public string ReconciliationNumber { get; set; } = string.Empty;
     public string BusinessDate { get; set; } = string.Empty;
     public string CountedAtUtc { get; set; } = string.Empty;
     public string CountedByUserId { get; set; } = string.Empty;
@@ -410,6 +434,7 @@ public sealed class DailyCashSummary
 
 public sealed class ChannelTotalRow
 {
+    public string FinancialAccountCode { get; set; } = string.Empty;
     public string AccountCode { get; set; } = string.Empty;
     public string AccountNameAr { get; set; } = string.Empty;
     public long InMinor { get; set; }
@@ -420,6 +445,7 @@ public sealed class ChannelTotalRow
 public sealed class EmployeeCashRow
 {
     public string UserId { get; set; } = string.Empty;
+    public string EmployeeCode { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public long CashInMinor { get; set; }
     public long CashOutMinor { get; set; }

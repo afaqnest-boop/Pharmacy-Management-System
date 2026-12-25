@@ -3,10 +3,20 @@ namespace Pharmacy.Core.Entities;
 public sealed class PurchasePayment
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("D");
+    public string PaymentNumber { get; set; } = string.Empty;
     public string? SupplierId { get; set; }
+    public string? SupplierCode { get; set; }
     public string? SupplierName { get; set; }
     public long AmountMinor { get; set; }
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
+    /// <summary>Selected financial account. Historical rows stay null and keep using the method fallback.</summary>
+    public string? FinancialAccountId { get; set; }
+    public string? FinancialAccountCode { get; set; }
+    /// <summary>Arabic name of the stored account. Null for historical rows.</summary>
+    public string? FinancialAccountNameAr { get; set; }
+    public bool FinancialAccountIsActive { get; set; } = true;
+    /// <summary>Resolved ledger code for posting. Not stored on the payment row.</summary>
+    public string? LedgerAccountCode { get; set; }
     public string PaidAtUtc { get; set; } = string.Empty;
     public string RecordedByUserId { get; set; } = string.Empty;
     public string? RecordedByFullName { get; set; }
@@ -31,6 +41,7 @@ public sealed class SupplierPaymentRequest
     public string SupplierId { get; set; } = string.Empty;
     public long AmountMinor { get; set; }
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
+    public string? FinancialAccountId { get; set; }
     public string RecordedByUserId { get; set; } = string.Empty;
     public string? Notes { get; set; }
     public string? ClientRequestId { get; set; }

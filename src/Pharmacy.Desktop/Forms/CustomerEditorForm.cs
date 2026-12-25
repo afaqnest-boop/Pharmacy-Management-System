@@ -34,6 +34,7 @@ public sealed class CustomerEditorForm : KryptonForm
     public long OpeningDebtMinor => Money.FromDecimal(_numOpeningDebt.Value);
     public bool CreditLimitVisible => _lblCreditLimit.Visible && _numCreditLimit.Visible;
     public long CreditLimitMinor => Money.FromDecimal(_numCreditLimit.Value);
+    public string SubtitleForTests => _lblSubtitle.Text.Trim('\u200F');
 
     public void FillForTests(string name, decimal openingDebt)
     {
@@ -68,7 +69,12 @@ public sealed class CustomerEditorForm : KryptonForm
         _body.RightToLeft = RightToLeft.No;
         _body.AutoScroll = true;
 
-        StyleFieldLabel(_lblSubtitle, existing is null ? "\u200Fأدخل بيانات العميل" : $"\u200Fتعديل: {existing.Name}", muted: true);
+        StyleFieldLabel(
+            _lblSubtitle,
+            existing is null
+                ? "\u200Fأدخل بيانات العميل · الرمز: يُولَّد تلقائياً عند الحفظ"
+                : $"\u200Fتعديل: {existing.Name} · الرمز: {existing.Code}",
+            muted: true);
         StyleFieldLabel(_lblName, "\u200Fاسم العميل\u200E *");
         StyleFieldLabel(_lblPhone, "\u200Fرقم الهاتف — اختياري");
         StyleFieldLabel(_lblAddress, "\u200Fالعنوان — اختياري");

@@ -21,9 +21,25 @@ public sealed class UserRepository
 
     private const string UserSelect = """
         SELECT Id, Username, PasswordHash, FullName, Role, IsActive, RowVersion, UpdatedAtUtc, DeletedAtUtc,
-               JobDescription, AllowedTabs
+               JobDescription, AllowedTabs, Code
         FROM Users
         """;
+
+    public User? GetById(string userId)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+            return null;
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            {UserSelect}
+            WHERE Id = @Id AND DeletedAtUtc IS NULL
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("@Id", userId.Trim());
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? Map(reader) : null;
+    }
 
     public User? Authenticate(string username, string password)
     {
@@ -75,15 +91,17 @@ public sealed class UserRepository
         var normalizedRole = role == UserRoles.Admin ? UserRoles.Admin : UserRoles.Cashier;
         var tabs = NormalizeAllowedTabs(normalizedRole, allowedTabs);
 
-        return _uow.Execute((conn, tx) =>
+        return _uow.ExecuteImmediate((conn, tx) =>
         {
             var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.UserAdmin);
             EnsureUsernameAvailable(conn, tx, username.Trim());
 
             var now = UtcClock.NowIso();
+            var employeeCode = EntityCodeAllocator.NextEmployee(conn, tx);
             var user = new User
             {
                 Id = Guid.NewGuid().ToString("D"),
+                Code = employeeCode,
                 Username = username.Trim(),
                 PasswordHash = PasswordHasher.HashPassword(password),
                 FullName = fullName.Trim(),
@@ -98,10 +116,11 @@ public sealed class UserRepository
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
-                INSERT INTO Users (Id, Username, PasswordHash, FullName, Role, JobDescription, AllowedTabs, IsActive, RowVersion, UpdatedAtUtc)
-                VALUES (@Id, @Username, @Hash, @FullName, @Role, @Job, @Tabs, 1, 1, @Now);
+                INSERT INTO Users (Id, Code, Username, PasswordHash, FullName, Role, JobDescription, AllowedTabs, IsActive, RowVersion, UpdatedAtUtc)
+                VALUES (@Id, @Code, @Username, @Hash, @FullName, @Role, @Job, @Tabs, 1, 1, @Now);
                 """;
             cmd.Parameters.AddWithValue("@Id", user.Id);
+            cmd.Parameters.AddWithValue("@Code", user.Code);
             cmd.Parameters.AddWithValue("@Username", user.Username);
             cmd.Parameters.AddWithValue("@Hash", user.PasswordHash);
             cmd.Parameters.AddWithValue("@FullName", user.FullName);
@@ -114,6 +133,7 @@ public sealed class UserRepository
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.User, user.Id, SyncOperations.Upsert, new
             {
                 user.Id,
+                user.Code,
                 user.Username,
                 user.FullName,
                 user.Role,
@@ -124,7 +144,8 @@ public sealed class UserRepository
                 user.UpdatedAtUtc
             });
 
-            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.UserCreated, user.Username);
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.UserCreated,
+                HumanIdRules.FormatNameWithCode(user.Username, user.Code));
             return user;
         });
     }
@@ -148,11 +169,26 @@ public sealed class UserRepository
         var normalizedRole = role == UserRoles.Admin ? UserRoles.Admin : UserRoles.Cashier;
         var tabs = NormalizeAllowedTabs(normalizedRole, allowedTabs);
 
-        _uow.Execute((conn, tx) =>
+        _uow.ExecuteImmediate((conn, tx) =>
         {
             var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.UserAdmin);
             if (!isActive)
                 EnsureNotLastActiveAdmin(conn, tx, id);
+
+            string? existingCode = null;
+            string? existingUsername = null;
+            using (var info = conn.CreateCommand())
+            {
+                info.Transaction = tx;
+                info.CommandText = "SELECT Code, Username FROM Users WHERE Id = @Id LIMIT 1;";
+                info.Parameters.AddWithValue("@Id", id);
+                using var ir = info.ExecuteReader();
+                if (ir.Read())
+                {
+                    existingCode = ir.IsDBNull(0) ? null : ir.GetString(0);
+                    existingUsername = ir.IsDBNull(1) ? null : ir.GetString(1);
+                }
+            }
 
             var now = UtcClock.NowIso();
             using var cmd = conn.CreateCommand();
@@ -193,6 +229,7 @@ public sealed class UserRepository
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.User, id, SyncOperations.Upsert, new
             {
                 Id = id,
+                Code = existingCode,
                 FullName = fullName.Trim(),
                 Role = normalizedRole,
                 JobDescription = NormalizeJob(jobDescription),
@@ -203,7 +240,8 @@ public sealed class UserRepository
             var action = string.IsNullOrWhiteSpace(activityAction)
                 ? (!string.IsNullOrWhiteSpace(newPassword) ? UserActivityActions.PasswordChanged : UserActivityActions.UserUpdated)
                 : activityAction;
-            UserActivityRepository.Insert(conn, tx, actor.Id, action, id);
+            UserActivityRepository.Insert(conn, tx, actor.Id, action,
+                HumanIdRules.FormatNameWithCode(existingUsername ?? fullName.Trim(), existingCode, existingCode ?? fullName.Trim()));
         });
     }
 
@@ -343,6 +381,7 @@ public sealed class UserRepository
         UpdatedAtUtc = r.GetString(7),
         DeletedAtUtc = r.IsDBNull(8) ? null : r.GetString(8),
         JobDescription = r.FieldCount > 9 && !r.IsDBNull(9) ? r.GetString(9) : null,
-        AllowedTabs = r.FieldCount > 10 && !r.IsDBNull(10) ? r.GetString(10) : null
+        AllowedTabs = r.FieldCount > 10 && !r.IsDBNull(10) ? r.GetString(10) : null,
+        Code = r.FieldCount > 11 && !r.IsDBNull(11) ? r.GetString(11) : string.Empty
     };
 }

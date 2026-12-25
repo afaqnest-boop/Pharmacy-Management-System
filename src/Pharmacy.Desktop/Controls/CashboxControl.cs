@@ -22,6 +22,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnCount = new() { Text = "مطابقة النقد" };
     private readonly KryptonButton _btnClose = new() { Text = "إقفال اليوم" };
     private readonly KryptonButton _btnReverse = new() { Text = "عكس سند" };
+    private CapturedGridPager _pager = null!;
 
     public CashboxControl(AppServices services)
     {
@@ -76,10 +77,12 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         var gridCard = AppTheme.CreateCardPanel(new Padding(8));
         gridCard.Dock = DockStyle.Fill;
         gridCard.Controls.Add(_grid);
+        _pager = CapturedGridPager.Attach(gridCard, _grid);
 
         Controls.Add(gridCard);
         Controls.Add(actions);
         Controls.Add(header);
+        GridPageScrollHost.Wrap(this, null, _grid);
 
         _btnOpen.Click += (_, _) => OpenWizard();
         _btnReceipt.Click += (_, _) => OpenVoucher(CashVoucherTypes.Receipt);
@@ -106,6 +109,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         _grid.DataSource = statement.Rows.Select(r => new
         {
             التاريخ = UtcClock.FormatLocalDateTime(r.EntryDateUtc),
+            المرجع = string.IsNullOrWhiteSpace(r.ReferenceNumber) ? "—" : r.ReferenceNumber,
             الاتجاه = r.Direction,
             المبلغ = Money.Format(r.AmountMinor, cur),
             السبب = r.Reason,
@@ -113,6 +117,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
             الموظف = r.ResponsibleName,
             الرصيد = Money.Format(r.RunningBalanceMinor, cur)
         }).ToList();
+        _pager.Capture();
     }
 
     private void OpenWizard()

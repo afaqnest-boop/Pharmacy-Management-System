@@ -1,4 +1,5 @@
 using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Desktop.Printing;
@@ -35,6 +36,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
     private readonly TableLayoutPanel _kpiRow;
     private readonly Panel _tableCard;
     private string _currentSummaryLine = "";
+    private CapturedGridPager _pager = null!;
 
     public ReportsControl(AppServices services)
     {
@@ -53,7 +55,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         // Fill squeezes many columns → ellipsis; fixed widths + horizontal scroll instead.
         _gridMain.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
         _gridMain.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
-        _gridMain.ScrollBars = ScrollBars.Both;
+        AppTheme.UseHorizontalGridScroll(_gridMain);
         _gridMain.ShowCellToolTips = true;
         _gridMain.DefaultCellStyle.WrapMode = DataGridViewTriState.False;
         _gridMain.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
@@ -167,10 +169,10 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         var monthStart = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
         var dayEndTime = new DateTime(DateTime.Today.Year, DateTime.Today.Month, DateTime.Today.Day, 23, 59, 0);
 
-        // Wider so yyyy/MM/dd and HH:mm clear the drop/spin chrome without clipping.
-        const int dateW = 188;
-        const int timeW = 124;
-        const int labelW = 78;
+        // Wider so the date text, including a culture long date, clears the drop button.
+        var dateW = 188;
+        var timeW = 124;
+        var labelW = 78;
         const int periodGap = 8;
         var pickerH = AppTheme.InputHeight();
         EnsureWesternDigitCulture();
@@ -179,6 +181,10 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         _tmFromTime = CreateReportTimePicker(monthStart, timeW, pickerH);
         _dtToDate = CreateReportDatePicker(DateTime.Today, dateW, pickerH);
         _tmToTime = CreateReportTimePicker(dayEndTime, timeW, pickerH);
+        dateW = Math.Max(dateW, Math.Max(_dtFromDate.Width, _dtToDate.Width));
+        timeW = Math.Max(timeW, Math.Max(_tmFromTime.Width, _tmToTime.Width));
+        labelW = Math.Max(labelW, TextRenderer.MeasureText("إلى تاريخ", AppTheme.FontBold(10f)).Width + 16);
+        var periodPickerH = Math.Max(pickerH, Math.Max(_dtFromDate.Height, _dtToDate.Height));
 
         // RightToLeft=Yes → column 0 is physical right. Same geometry for both rows.
         var periodTable = new TableLayoutPanel
@@ -197,8 +203,8 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         periodTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, dateW + periodGap));
         periodTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, labelW));
         periodTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, timeW + periodGap));
-        periodTable.RowStyles.Add(new RowStyle(SizeType.Absolute, pickerH + 10));
-        periodTable.RowStyles.Add(new RowStyle(SizeType.Absolute, pickerH + 10));
+        periodTable.RowStyles.Add(new RowStyle(SizeType.Absolute, periodPickerH + 10));
+        periodTable.RowStyles.Add(new RowStyle(SizeType.Absolute, periodPickerH + 10));
 
         void AddPeriodCell(Control control, int col, int row, int cellW)
         {
@@ -227,7 +233,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         var periodRow = new Panel
         {
             Dock = DockStyle.Top,
-            Height = (pickerH + 10) * 2 + 8,
+            Height = (periodPickerH + 10) * 2 + 8,
             BackColor = Color.White,
             RightToLeft = RightToLeft.Yes,
             Padding = Padding.Empty
@@ -246,7 +252,12 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         var btnExport = new KryptonButton { Text = "تصدير جدول", Margin = new Padding(actionGap, 0, 0, 0) };
         AppTheme.StyleSecondaryButton(btnExport, 10f);
         FitActionButton(btnExport, actionBtnH);
-        btnExport.Click += (_, _) => ReportExportHelper.ExportGridToCsv(_gridMain, "pharmacy_report", FindForm());
+        btnExport.Click += (_, _) =>
+        {
+            _pager.ShowAll();
+            try { ReportExportHelper.ExportGridToCsv(_gridMain, "pharmacy_report", FindForm()); }
+            finally { _pager.ShowPage(); }
+        };
 
         var btnPrint = new KryptonButton { Text = "طباعة التقرير", Margin = new Padding(actionGap, 0, 0, 0) };
         AppTheme.StyleSecondaryButton(btnPrint, 10f);
@@ -256,7 +267,9 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
             var title = _cmbReportType.SelectedItem?.ToString() ?? "تقرير الصيدلية";
             var (fromPrint, toPrint) = GetSelectedRange();
             var sub = $"الفترة من {FormatRange(fromPrint)} إلى {FormatRange(toPrint)} - {_services.CurrentSettings.PharmacyName}";
-            ReportExportHelper.PrintGridPreview(_gridMain, title, sub, _currentSummaryLine, FindForm());
+            _pager.ShowAll();
+            try { ReportExportHelper.PrintGridPreview(_gridMain, title, sub, _currentSummaryLine, FindForm()); }
+            finally { _pager.ShowPage(); }
         };
 
         var btnRun = new KryptonButton { Text = "عرض التقرير", Margin = new Padding(actionGap, 0, 0, 0) };
@@ -403,6 +416,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         _lblTableTitle.Padding = new Padding(4, 0, 4, 8);
 
         tableCard.Controls.Add(_gridMain);
+        _pager = CapturedGridPager.Attach(tableCard, _gridMain);
         tableCard.Controls.Add(_lblTableTitle);
 
         _scrollBody = new Panel
@@ -419,7 +433,45 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
 
         Resize += (_, _) => LayoutScrollBody();
         HandleCreated += (_, _) => LayoutScrollBody();
+        _gridMain.RowsAdded += (_, _) => RequestScrollBodyLayout();
+        _gridMain.RowsRemoved += (_, _) => RequestScrollBodyLayout();
+        _gridMain.ColumnWidthChanged += (_, _) => RequestScrollBodyLayout();
+        _gridMain.MouseWheel += (_, e) =>
+        {
+            if (e is HandledMouseEventArgs handled)
+                handled.Handled = true;
+            if (!VerticalScroll.Visible)
+                return;
+            var max = Math.Max(0, DisplayRectangle.Height - ClientSize.Height);
+            AutoScrollPosition = new Point(-AutoScrollPosition.X, Math.Clamp(-AutoScrollPosition.Y - e.Delta, 0, max));
+        };
         LayoutScrollBody();
+    }
+
+    private bool _scrollBodyLayoutQueued;
+
+    private void RequestScrollBodyLayout()
+    {
+        if (_scrollBodyLayoutQueued || !IsHandleCreated)
+            return;
+        _scrollBodyLayoutQueued = true;
+        BeginInvoke(() =>
+        {
+            _scrollBodyLayoutQueued = false;
+            LayoutScrollBody();
+        });
+    }
+
+    protected override Point ScrollToControl(Control activeControl) =>
+        activeControl == _gridMain ? DisplayRectangle.Location : base.ScrollToControl(activeControl);
+
+    /// <summary>Table card height that shows one full page (up to ten rows) without a grid scrollbar.</summary>
+    private int TableCardHeightForPage()
+    {
+        if (_tableCard is null)
+            return 0;
+        var rows = Math.Min(_gridMain.Rows.GetRowCount(DataGridViewElementStates.Visible), GridPaging.PageSize);
+        return _tableCard.Padding.Vertical + _lblTableTitle.Height + AppTheme.GridHeightForRows(_gridMain, rows, _pager.Bar.Height);
     }
 
     private static void AlignFlowRight(Panel host, FlowLayoutPanel flow)
@@ -455,7 +507,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         var chromeH = _filterCard.Height + _kpiRow.Height;
         var viewH = Math.Max(0, ClientSize.Height - pad.Vertical);
         // Fill remaining viewport when tall; keep a usable min height so the page can scroll when short.
-        var tableH = Math.Max(280, viewH - chromeH);
+        var tableH = Math.Max(Math.Max(280, viewH - chromeH), TableCardHeightForPage());
         _tableCard.Height = tableH;
 
         _scrollBody.Width = viewW;
@@ -651,7 +703,8 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                      .OrderBy(u => u.FullName, StringComparer.OrdinalIgnoreCase))
         {
             var status = user.IsActive ? "" : " (موقوف)";
-            _cmbEmployee.Items.Add(new EmployeeComboItem(user.Id, user.FullName + status));
+            var label = HumanIdRules.FormatNameWithCode(user.FullName, user.Code) + status;
+            _cmbEmployee.Items.Add(new EmployeeComboItem(user.Id, label));
         }
 
         _cmbEmployee.SelectedIndex = 0;
@@ -763,9 +816,14 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         picker.StateCommon.Content.Padding = showUpDown
             ? new Padding(10, 6, 30, 6)
             : new Padding(10, 6, 34, 6);
-        picker.MinimumSize = new Size(width, height);
+        var minW = showUpDown
+            ? TextRenderer.MeasureText("23:59", picker.StateCommon.Content.Font ?? AppTheme.FontRegular(10.5f)).Width + 64
+            : picker.MinimumSize.Width;
+        var fittedW = Math.Max(width, minW);
+        var fittedH = Math.Max(height, picker.MinimumSize.Height);
+        picker.MinimumSize = new Size(fittedW, fittedH);
         picker.MaximumSize = new Size(0, 0);
-        picker.Size = new Size(width, height);
+        picker.Size = new Size(fittedW, fittedH);
     }
 
     /// <summary>
@@ -924,20 +982,24 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                 _gridMain.Columns.Add("Reason", "سبب الخصم");
                 _gridMain.Columns.Add("Net", "الصافي");
                 _gridMain.Columns.Add("Profit", "الربح التقديري");
+                _gridMain.Columns.Add("Account", "الحساب المالي");
                 _gridMain.Columns.Add("Status", "الحالة");
                 foreach (var r in salesRep.Rows)
                 {
                     _gridMain.Rows.Add(
                         r.InvoiceNumber,
                         UtcClock.FormatLocalDateTime(r.SaleDateUtc),
-                        r.CustomerName,
-                        r.CashierName,
+                        HumanIdRules.FormatNameWithCode(r.CustomerName, r.CustomerCode),
+                        HumanIdRules.FormatNameWithCode(r.CashierName, r.CashierCode),
                         r.TotalUnits,
                         Money.Format(r.SubtotalMinor, cur),
                         Money.Format(r.DiscountMinor, cur),
                         string.IsNullOrWhiteSpace(r.DiscountReason) ? "-" : r.DiscountReason,
                         Money.Format(r.NetTotalMinor, cur),
                         Money.Format(r.EstimatedProfitMinor, cur),
+                        r.PaidAmountMinor > 0
+                            ? FinancialAccountDisplay.AccountColumn(r.FinancialAccountId, r.FinancialAccountNameAr, r.FinancialAccountIsActive)
+                            : "—",
                         r.Status == "Completed" ? "مكتملة" : "ملغاة");
                 }
                 break;
@@ -960,8 +1022,8 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                     _gridMain.Rows.Add(
                         r.InvoiceNumber,
                         UtcClock.FormatLocalDateTime(r.SaleDateUtc),
-                        r.CustomerName,
-                        r.CashierName,
+                        HumanIdRules.FormatNameWithCode(r.CustomerName, r.CustomerCode),
+                        HumanIdRules.FormatNameWithCode(r.CashierName, r.CashierCode),
                         Money.Format(r.SubtotalMinor, cur),
                         Money.Format(r.DiscountMinor, cur),
                         string.IsNullOrWhiteSpace(r.DiscountReason) ? "-" : r.DiscountReason,
@@ -994,13 +1056,14 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                     _gridMain.Columns.Add("Collected", "المقبوض");
                     _gridMain.Columns.Add("Remaining", "المتبقي");
                     _gridMain.Columns.Add("Method", "طريقة الدفع");
+                    _gridMain.Columns.Add("Account", "الحساب المالي");
                     _gridMain.Columns.Add("Status", "الحالة");
                     foreach (var r in empSales.Rows)
                     {
                         _gridMain.Rows.Add(
                             r.InvoiceNumber,
                             UtcClock.FormatLocalDateTime(r.SaleDateUtc),
-                            r.CustomerName,
+                            HumanIdRules.FormatNameWithCode(r.CustomerName, r.CustomerCode),
                             r.TotalUnits,
                             Money.Format(r.SubtotalMinor, cur),
                             Money.Format(r.DiscountMinor, cur),
@@ -1009,6 +1072,9 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                             Money.Format(r.PaidAmountMinor, cur),
                             Money.Format(r.RemainingMinor, cur),
                             DescribePaymentMethod(r.PaymentMethod),
+                            r.PaidAmountMinor > 0
+                                ? FinancialAccountDisplay.AccountColumn(r.FinancialAccountId, r.FinancialAccountNameAr, r.FinancialAccountIsActive)
+                                : "—",
                             r.Status == "Completed" ? "مكتملة" : "ملغاة");
                     }
                 }
@@ -1017,6 +1083,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                     var empRep = _services.Reports.GetEmployeeSalesReport(from, to);
                     _lblTableTitle.Text =
                         $"\u200Fتقرير الموظفين ({empRep.EmployeeCount} موظف | مبيعات: {Money.Format(empRep.TotalNetSalesMinor, cur)} | خصومات: {Money.Format(empRep.TotalDiscountsMinor, cur)} | مقبوضات: {Money.Format(empRep.TotalCollectedMinor, cur)})";
+                    _gridMain.Columns.Add("Code", "الرمز");
                     _gridMain.Columns.Add("Emp", "الموظف");
                     _gridMain.Columns.Add("Invoices", "عدد الفواتير");
                     _gridMain.Columns.Add("DiscCount", "فواتير بخصم");
@@ -1034,6 +1101,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                     foreach (var r in empRep.Rows)
                     {
                         _gridMain.Rows.Add(
+                            string.IsNullOrWhiteSpace(r.CashierCode) ? "—" : r.CashierCode,
                             r.CashierName,
                             r.InvoiceCount,
                             r.DiscountedInvoiceCount,
@@ -1072,9 +1140,9 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                     _gridMain.Rows.Add(
                         r.InvoiceNumber,
                         UtcClock.FormatLocalDateTime(r.PurchaseDateUtc),
-                        r.SupplierName,
+                        HumanIdRules.FormatNameWithCode(r.SupplierName, r.SupplierCode),
                         r.SupplierInvoiceRef,
-                        r.RecordedByName,
+                        HumanIdRules.FormatNameWithCode(r.RecordedByName, r.RecordedByCode),
                         r.TotalUnits,
                         Money.Format(r.SubtotalMinor, cur),
                         Money.Format(r.DiscountMinor, cur),
@@ -1084,6 +1152,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
 
             case 5:
                 _lblTableTitle.Text = $"\u200Fأكثر الأدوية مبيعاً ({FormatRange(from)} - {FormatRange(to)})";
+                _gridMain.Columns.Add("Code", "الرمز");
                 _gridMain.Columns.Add("Med", "اسم الدواء");
                 _gridMain.Columns.Add("Qty", "الكمية المباعة");
                 _gridMain.Columns.Add("Rev", "إجمالي المبيعات");
@@ -1091,6 +1160,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                 foreach (var m in financial.TopMedicines)
                 {
                     _gridMain.Rows.Add(
+                        string.IsNullOrWhiteSpace(m.Code) ? "—" : m.Code,
                         m.ArabicName,
                         m.TotalQuantitySold,
                         Money.Format(m.TotalRevenueMinor, cur),
@@ -1104,6 +1174,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                 _lblTableTitle.Text =
                     $"\u200Fتنبيهات المخزون ({lowStock.Count} نواقص | {expiry.Count} تشغيلة قريبة/منتهية الصلاحية)";
                 _gridMain.Columns.Add("AlertType", "نوع التنبيه");
+                _gridMain.Columns.Add("Code", "الرمز");
                 _gridMain.Columns.Add("Medicine", "اسم الدواء");
                 _gridMain.Columns.Add("Detail", "التفاصيل / التشغيلة");
                 _gridMain.Columns.Add("Qty", "الكمية الحالية");
@@ -1111,26 +1182,27 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
 
                 foreach (var ls in lowStock)
                 {
-                    var idx = _gridMain.Rows.Add("نقص مخزون", ls.ArabicName, ls.Category ?? "-", ls.CurrentQuantity, $"حد الطلب: {ls.ReorderLevel}");
+                    var idx = _gridMain.Rows.Add("نقص مخزون", string.IsNullOrWhiteSpace(ls.Code) ? "—" : ls.Code, ls.ArabicName, ls.Category ?? "-", ls.CurrentQuantity, $"حد الطلب: {ls.ReorderLevel}");
                     _gridMain.Rows[idx].DefaultCellStyle.ForeColor = AppTheme.Warning;
                 }
                 foreach (var ex in expiry)
                 {
                     var label = ex.IsExpired ? "منتهي الصلاحية" : "قريب الانتهاء";
                     var note = ex.IsExpired ? $"منتهي منذ {-ex.DaysUntilExpiry} يوم" : $"متبقي {ex.DaysUntilExpiry} يوم";
-                    var idx = _gridMain.Rows.Add(label, ex.ArabicName, $"تشغيلة {ex.BatchNumber} ({ex.ExpiryDate})", ex.QuantityRemaining, note);
+                    var idx = _gridMain.Rows.Add(label, string.IsNullOrWhiteSpace(ex.MedicineCode) ? "—" : ex.MedicineCode, ex.ArabicName, $"تشغيلة {ex.BatchNumber} ({ex.ExpiryDate})", ex.QuantityRemaining, note);
                     _gridMain.Rows[idx].DefaultCellStyle.ForeColor = ex.IsExpired ? AppTheme.Danger : AppTheme.Warning;
                 }
                 break;
         }
 
         FinalizeReportGrid();
+        _pager.Capture(resetPage: true);
     }
 
     private void FinalizeReportGrid()
     {
         _gridMain.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
-        _gridMain.ScrollBars = ScrollBars.Both;
+        _gridMain.ScrollBars = AppTheme.GridScrollBars(_gridMain);
         _gridMain.ShowCellToolTips = true;
 
         foreach (DataGridViewColumn col in _gridMain.Columns)

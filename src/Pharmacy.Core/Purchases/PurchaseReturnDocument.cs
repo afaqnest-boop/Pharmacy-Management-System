@@ -9,6 +9,7 @@ public sealed class PurchaseReturnRequest
     public string ClientRequestId { get; set; } = string.Empty;
     public string Reason { get; set; } = string.Empty;
     public string? RefundMethod { get; set; }
+    public string? FinancialAccountId { get; set; }
     public List<PurchaseReturnQuantityRequest> Lines { get; set; } = [];
 }
 
@@ -21,12 +22,18 @@ public sealed class PurchaseReturnRecord
     public string ReturnDateUtc { get; set; } = string.Empty;
     public string CreatedAtUtc { get; set; } = string.Empty;
     public string RecordedByUserId { get; set; } = string.Empty;
+    public string? RecordedByCode { get; set; }
     public string RecordedByFullName { get; set; } = string.Empty;
     public string ReturnReason { get; set; } = string.Empty;
     public long MerchandiseValueMinor { get; set; }
     public long DebtCancelledMinor { get; set; }
     public long RefundMinor { get; set; }
     public string? RefundMethod { get; set; }
+    public string? FinancialAccountId { get; set; }
+    public string? FinancialAccountCode { get; set; }
+    public string? FinancialAccountNameAr { get; set; }
+    public bool FinancialAccountIsActive { get; set; } = true;
+    public string? LedgerAccountCode { get; set; }
     public List<PurchaseReturnRecordItem> Items { get; set; } = [];
 }
 

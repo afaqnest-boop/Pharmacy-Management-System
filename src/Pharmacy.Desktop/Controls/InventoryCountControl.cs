@@ -28,6 +28,11 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     private readonly KryptonComboBox _cmbCountUnit = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
     private string _displayUnitName = PackagingUnitNames.Base;
     private InventoryCountSession? _active;
+    private CapturedGridPager _sessionsPager = null!;
+    private GridPagerBar _linesPager = null!;
+    private List<InventoryCountSession> _sessions = [];
+    private List<InventoryCountLine> _visibleLines = [];
+    private string _lastLineFilter = "";
     private List<InventoryCountLine> _lines = [];
     private readonly Dictionary<string, List<MedicineUnit>> _unitsByMedicine = new();
     private bool _recountRequired;
@@ -121,6 +126,8 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _gridSessions.Columns.Add("Status", "الحالة");
         _gridSessions.SelectionChanged += (_, _) => LoadSelectedSession();
         sessionsCard.Controls.Add(_gridSessions);
+        _sessionsPager = CapturedGridPager.Attach(sessionsCard, _gridSessions);
+        _sessionsPager.PageChanged += (_, _) => LoadSelectedSession();
         _gridSessions.BringToFront();
 
         var detailCard = AppTheme.CreateCardPanel(new Padding(12));
@@ -140,7 +147,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         };
         var searchCap = new Label
         {
-            Text = "\u200Fبحث بالاسم أو الباركود أو التشغيلة",
+            Text = "\u200Fبحث بالاسم أو الرمز أو الباركود أو التشغيلة",
             Font = AppTheme.FontBold(10f),
             ForeColor = AppTheme.TextMuted,
             Dock = DockStyle.Top,
@@ -183,6 +190,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _gridLines.ReadOnly = false;
         _gridLines.Columns.Add("Id", "Id");
         _gridLines.Columns["Id"]!.Visible = false;
+        _gridLines.Columns.Add("Code", "الرمز");
         _gridLines.Columns.Add("Medicine", "الدواء");
         _gridLines.Columns.Add("Batch", "التشغيلة");
         _gridLines.Columns.Add("Expiry", "الصلاحية");
@@ -212,6 +220,13 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
                 EditComposite(_gridLines.Rows[e.RowIndex]);
         };
         detailCard.Controls.Add(_gridLines);
+        _linesPager = new GridPagerBar();
+        _linesPager.PageChanged += (_, _) =>
+        {
+            CopyNotesFromGrid();
+            RenderLines();
+        };
+        detailCard.Controls.Add(_linesPager);
 
         _emptyHint = new Label
         {
@@ -233,25 +248,33 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
 
         Controls.Add(split);
         Controls.Add(top);
+        GridPageScrollHost.Wrap(this, null, _gridSessions, _gridLines);
     }
 
     public void RefreshData()
     {
         var keepId = _active?.Id;
+        _sessions = _services.InventoryCounts.ListSessions().ToList();
         _gridSessions.Rows.Clear();
-        foreach (var s in _services.InventoryCounts.ListSessions())
+        foreach (var s in _sessions)
         {
+            var sessionTitle = string.IsNullOrWhiteSpace(s.SessionNumber)
+                ? s.Name
+                : $"{s.SessionNumber} · {s.Name}";
             _gridSessions.Rows.Add(
                 s.Id,
-                s.Name,
+                sessionTitle,
                 UtcClock.FormatLocalDateTime(s.CountDateUtc),
                 InventoryCountRules.DescribeStatus(s.Status));
         }
 
         AppTheme.FitArabicGridColumns(_gridSessions, maxColWidth: 180);
-
+        _sessionsPager.Capture();
         if (keepId is not null)
         {
+            var index = _sessions.FindIndex(s => s.Id == keepId);
+            if (index >= 0)
+                _sessionsPager.GoToIndex(index);
             foreach (DataGridViewRow row in _gridSessions.Rows)
             {
                 if (row.Cells["Id"].Value?.ToString() == keepId)
@@ -296,8 +319,11 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         else
         {
             var varHint = _active.VarianceLineCount > 0 ? $" — فروق: {_active.VarianceLineCount}" : "";
+            var sessionTitle = string.IsNullOrWhiteSpace(_active.SessionNumber)
+                ? _active.Name
+                : $"{_active.SessionNumber} · {_active.Name}";
             _lblDetailTitle.Text =
-                $"\u200F{_active.Name} — {InventoryCountRules.DescribeStatus(_active.Status)}{varHint}";
+                $"\u200F{sessionTitle} — {InventoryCountRules.DescribeStatus(_active.Status)}{varHint}";
             ShowEmpty(false);
             RenderLines();
         }
@@ -325,9 +351,11 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         IEnumerable<InventoryCountLine> filtered = _lines;
         if (!string.IsNullOrWhiteSpace(q))
         {
+            var normalizedQuery = HumanIdRules.NormalizeSearchQuery(q);
             filtered = filtered.Where(l =>
+                HumanIdRules.MatchesCode(l.MedicineCode, q, HumanIdRules.MedicinePrefix) ||
                 l.MedicineArabicName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                (!string.IsNullOrWhiteSpace(l.MedicineBarcode) && l.MedicineBarcode.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(l.MedicineBarcode) && (l.MedicineBarcode.Contains(q, StringComparison.OrdinalIgnoreCase) || l.MedicineBarcode.Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase))) ||
                 l.BatchNumber.Contains(q, StringComparison.OrdinalIgnoreCase));
         }
 
@@ -336,8 +364,12 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _gridLines.Columns["Notes"]!.ReadOnly = !editable;
 
         SyncDisplayUnitFromCombo();
+        var resetPage = !string.Equals(q, _lastLineFilter, StringComparison.Ordinal);
+        _lastLineFilter = q;
+        _visibleLines = filtered.ToList();
+        _linesPager.Bind(_visibleLines.Count, resetPage);
         _gridLines.Rows.Clear();
-        foreach (var l in filtered)
+        foreach (var l in _linesPager.CurrentSlice(_visibleLines))
         {
             var factor = FactorFor(l);
             var bookBase = l.DisplayBookQty;
@@ -349,6 +381,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
                     : PackagingUnitRules.FloorPacksFromBase(l.CountedQty.Value, factor);
             var index = _gridLines.Rows.Add(
                 l.Id,
+                string.IsNullOrWhiteSpace(l.MedicineCode) ? "-" : l.MedicineCode,
                 l.MedicineArabicName,
                 l.BatchNumber,
                 l.ExpiryDate,
@@ -778,10 +811,11 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             return;
 
         var sb = new StringBuilder();
-        sb.AppendLine("Medicine,Barcode,Batch,Expiry,BookQty,CountedQty,Variance,Notes");
+        sb.AppendLine("Code,Medicine,Barcode,Batch,Expiry,BookQty,CountedQty,Variance,Notes");
         foreach (var l in rows)
         {
             sb.AppendLine(string.Join(",",
+                Csv(l.MedicineCode ?? ""),
                 Csv(l.MedicineArabicName),
                 Csv(l.MedicineBarcode ?? ""),
                 Csv(l.BatchNumber),
@@ -874,8 +908,16 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public IReadOnlyList<InventoryCountLine> LinesForTests => _lines;
 
-    private DataGridViewRow RowForTests(string lineId) =>
-        _gridLines.Rows.Cast<DataGridViewRow>().Single(r => r.Cells["Id"].Value?.ToString() == lineId);
+    private DataGridViewRow RowForTests(string lineId)
+    {
+        var index = _visibleLines.FindIndex(l => l.Id == lineId);
+        if (index >= 0)
+        {
+            _linesPager.JumpToIndex(index);
+            RenderLines();
+        }
+        return _gridLines.Rows.Cast<DataGridViewRow>().Single(r => r.Cells["Id"].Value?.ToString() == lineId);
+    }
 
     private static Label MakeTitle(string text) => new()
     {

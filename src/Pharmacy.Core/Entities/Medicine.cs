@@ -3,6 +3,7 @@ namespace Pharmacy.Core.Entities;
 public sealed class Medicine
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("D");
+    public string Code { get; set; } = string.Empty;
     public string? Barcode { get; set; }
     public string ArabicName { get; set; } = string.Empty;
     public string? ScientificName { get; set; }
@@ -41,6 +42,7 @@ public sealed class MedicineBatch
     public string UpdatedAtUtc { get; set; } = string.Empty;
 
     // Joined display fields
+    public string? MedicineCode { get; set; }
     public string? MedicineArabicName { get; set; }
     public string? MedicineBarcode { get; set; }
 }

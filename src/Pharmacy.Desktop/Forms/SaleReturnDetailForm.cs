@@ -1,8 +1,10 @@
 using System.ComponentModel;
 using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
+using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Theme;
 
@@ -43,6 +45,7 @@ public sealed class SaleReturnDetailForm : KryptonForm
 
         var method = record.RefundMinor > 0 && !string.IsNullOrWhiteSpace(record.RefundMethod)
             ? " · " + SalePaymentRules.DescribePaymentMethod(record.RefundMethod)
+              + " · " + FinancialAccountDisplay.AccountColumn(record.FinancialAccountId, record.FinancialAccountNameAr, record.FinancialAccountIsActive)
             : "";
         _lblHeader = new Label
         {
@@ -126,10 +129,17 @@ public sealed class SaleReturnDetailForm : KryptonForm
         var host = AppTheme.ClientHost(this);
         var gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 8), BackColor = Color.White };
         gridHost.Controls.Add(_grid);
+        var pager = CapturedGridPager.Attach(gridHost, _grid);
+        pager.Capture(resetPage: true);
         host.Controls.Add(gridHost);
         host.Controls.Add(footer);
         host.Controls.Add(_lblHeader);
-        Shown += (_, _) => AppTheme.ApplyFormHeader(this, lightChrome: true);
+        var bodyScroll = GridPageScrollHost.Wrap(host, [footer], _grid);
+        Shown += (_, _) =>
+        {
+            AppTheme.ApplyFormHeader(this, lightChrome: true);
+            bodyScroll.GrowFormToFit(this);
+        };
     }
 
     private static string ReasonLabel(string? reason) => reason switch

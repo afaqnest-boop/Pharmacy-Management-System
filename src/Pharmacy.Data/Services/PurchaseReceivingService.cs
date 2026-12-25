@@ -37,7 +37,7 @@ public sealed class PurchaseReceivingService
         return _purchases.CreatePurchase(request);
     }
 
-    public IReadOnlyList<Purchase> GetRecent(int limit = 50) => _purchases.GetRecent(limit);
+    public IReadOnlyList<Purchase> GetRecent(int limit = 50, string? search = null) => _purchases.GetRecent(limit, search);
 
     public Purchase? GetById(string purchaseId) => _purchases.GetById(purchaseId);
 }

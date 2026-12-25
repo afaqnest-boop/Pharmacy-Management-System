@@ -10,6 +10,7 @@ public static class InventoryCountStatuses
 public sealed class InventoryCountSession
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("D");
+    public string SessionNumber { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string? Notes { get; set; }
     public string Status { get; set; } = InventoryCountStatuses.Open;
@@ -31,6 +32,7 @@ public sealed class InventoryCountLine
     public string Id { get; set; } = Guid.NewGuid().ToString("D");
     public string SessionId { get; set; } = string.Empty;
     public string MedicineId { get; set; } = string.Empty;
+    public string? MedicineCode { get; set; }
     public string MedicineArabicName { get; set; } = string.Empty;
     public string? MedicineBarcode { get; set; }
     public string? BatchId { get; set; }

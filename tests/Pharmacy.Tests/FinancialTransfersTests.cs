@@ -22,7 +22,7 @@ public sealed class FinancialTransfersTests
         fx.Initializer.Initialize();
 
         using var conn = fx.Factory.OpenConnection();
-        Assert.Equal(32L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(34L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 29 AND Name = 'FinancialTransfers';"));
         Assert.Equal(7L, Scalar(conn, """
             SELECT COUNT(*) FROM sqlite_master WHERE name IN (
@@ -63,7 +63,7 @@ public sealed class FinancialTransfersTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(32L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(34L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(ledger, LedgerChecksum(after));
         Assert.Equal(4L, Scalar(after, "SELECT COUNT(*) FROM FinancialAccounts WHERE IsSystem = 1;"));
     }
@@ -452,11 +452,11 @@ public sealed class FinancialTransfersTests
         string Row(DateTime from, DateTime to) =>
             string.Join(";", reports.GetNonCashSummary(from, to).Select(r => $"{r.AccountCode}:{r.InMinor}:{r.OutMinor}:{r.NetMinor}"));
 
-        Assert.Equal("1120:0:100:-100;1130:0:0:0;1140:0:0:0", Row(DateTime.Today.AddDays(-3), DateTime.Today.AddDays(-3)));
-        Assert.Equal("1120:0:200:-200;1130:200:0:200;1140:0:0:0", Row(DateTime.Today.AddDays(-1), DateTime.Today.AddDays(-1)));
-        Assert.Equal("1120:0:0:0;1130:2000:0:2000;1140:0:0:0", Row(DateTime.Today, DateTime.Today));
-        Assert.Equal("1120:0:300:-300;1130:2200:0:2200;1140:0:0:0", Row(DateTime.Today.AddDays(-10), DateTime.Today));
-        Assert.Equal("1120:0:0:0;1130:0:0:0;1140:0:0:0", Row(DateTime.Today.AddDays(-9), DateTime.Today.AddDays(-5)));
+        Assert.Equal($"1120:0:100:-100;1130:0:0:0;1140:0:0:0;{target.AccountCode}:100:0:100", Row(DateTime.Today.AddDays(-3), DateTime.Today.AddDays(-3)));
+        Assert.Equal($"1120:0:200:-200;1130:200:0:200;1140:0:0:0;{target.AccountCode}:0:0:0", Row(DateTime.Today.AddDays(-1), DateTime.Today.AddDays(-1)));
+        Assert.Equal($"1120:0:0:0;1130:2000:0:2000;1140:0:0:0;{target.AccountCode}:0:0:0", Row(DateTime.Today, DateTime.Today));
+        Assert.Equal($"1120:0:300:-300;1130:2200:0:2200;1140:0:0:0;{target.AccountCode}:100:0:100", Row(DateTime.Today.AddDays(-10), DateTime.Today));
+        Assert.Equal($"1120:0:0:0;1130:0:0:0;1140:0:0:0;{target.AccountCode}:0:0:0", Row(DateTime.Today.AddDays(-9), DateTime.Today.AddDays(-5)));
     }
 
     [Fact]

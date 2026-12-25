@@ -26,6 +26,8 @@ public sealed class StockMovement
     public long UnitCostMinor { get; set; }
     public string ReferenceType { get; set; } = string.Empty;
     public string? ReferenceId { get; set; }
+    /// <summary>Permanent human-readable reference (e.g. ADJ-00001) assigned only to manual stock adjustments.</summary>
+    public string? AdjustmentNumber { get; set; }
     public string? Notes { get; set; }
     public string OccurredAtUtc { get; set; } = string.Empty;
     /// <summary>Commit order of this movement. Assigned in the same transaction as the quantity change.</summary>
@@ -126,6 +128,7 @@ public static class AppNavKeys
 public sealed class User
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("D");
+    public string Code { get; set; } = string.Empty;
     public string Username { get; set; } = string.Empty;
     public string PasswordHash { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;

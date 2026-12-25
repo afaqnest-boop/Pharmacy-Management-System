@@ -376,7 +376,8 @@ public sealed class FinancialTransferRepository
         SELECT t.Id, t.TransferNumber, t.FromFinancialAccountId, t.ToFinancialAccountId, t.FromAccountId, t.ToAccountId,
                ff.NameAr, ft.NameAr, af.Code, at.Code, t.AmountMinor, t.TransferDateUtc, t.BusinessDate,
                t.Reference, t.Notes, t.ResponsibleUserId, COALESCE(u.FullName, ''), t.ClientRequestId, t.JournalEntryId,
-               t.ReversesTransferId, o.TransferNumber, t.ReversalReason, r.Id, r.TransferNumber, t.CreatedAtUtc
+               t.ReversesTransferId, o.TransferNumber, t.ReversalReason, r.Id, r.TransferNumber, t.CreatedAtUtc,
+               ff.Code, ft.Code
         FROM FinancialTransfers t
         INNER JOIN FinancialAccounts ff ON ff.Id = t.FromFinancialAccountId
         INNER JOIN FinancialAccounts ft ON ft.Id = t.ToFinancialAccountId
@@ -414,6 +415,8 @@ public sealed class FinancialTransferRepository
         ReversalReason = r.IsDBNull(21) ? null : r.GetString(21),
         ReversedByTransferId = r.IsDBNull(22) ? null : r.GetString(22),
         ReversedByTransferNumber = r.IsDBNull(23) ? null : r.GetString(23),
-        CreatedAtUtc = r.GetString(24)
+        CreatedAtUtc = r.GetString(24),
+        FromFinancialAccountCode = r.FieldCount > 25 && !r.IsDBNull(25) ? r.GetString(25) : string.Empty,
+        ToFinancialAccountCode = r.FieldCount > 26 && !r.IsDBNull(26) ? r.GetString(26) : string.Empty
     };
 }

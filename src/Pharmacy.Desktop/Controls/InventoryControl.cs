@@ -22,6 +22,10 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnBatch;
     private readonly KryptonButton _btnDelete;
     private List<Medicine> _allMedicines = [];
+    private List<Medicine> _filteredMedicines = [];
+    private CapturedGridPager _medicinePager = null!;
+    private CapturedGridPager _batchPager = null!;
+    private string _lastFilterKey = "";
 
     public InventoryControl(AppServices services)
     {
@@ -136,6 +140,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         _gridMedicines.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         _gridMedicines.Columns.Add("Id", "Id");
         _gridMedicines.Columns["Id"]!.Visible = false;
+        _gridMedicines.Columns.Add("Code", "الرمز");
         _gridMedicines.Columns.Add("Barcode", "الباركود");
         _gridMedicines.Columns.Add("ArabicName", "الاسم التجاري");
         _gridMedicines.Columns.Add("ScientificName", "الاسم العلمي");
@@ -170,6 +175,12 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             };
         }
         medCard.Controls.Add(_gridMedicines);
+        _medicinePager = CapturedGridPager.Attach(medCard, _gridMedicines);
+        _medicinePager.PageChanged += (_, _) =>
+        {
+            ReselectMedicine();
+            LoadBatchesForSelected();
+        };
 
         var batchCard = AppTheme.CreateCardPanel(new Padding(12));
         batchCard.Dock = DockStyle.Fill;
@@ -216,6 +227,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             };
 
         batchCard.Controls.Add(_gridBatches);
+        _batchPager = CapturedGridPager.Attach(batchCard, _gridBatches);
         batchCard.Controls.Add(_lblBatchesTitle);
 
         split.Controls.Add(medCard, 0, 0);
@@ -224,6 +236,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         Controls.Add(split);
         Controls.Add(spacer);
         Controls.Add(topCard);
+        GridPageScrollHost.Wrap(this, null, _gridMedicines, _gridBatches);
     }
 
     public void RefreshData()
@@ -244,10 +257,12 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         IEnumerable<Medicine> filtered = _allMedicines;
         if (!string.IsNullOrWhiteSpace(q))
         {
+            var normalizedQuery = HumanIdRules.NormalizeSearchQuery(q);
             filtered = filtered.Where(m =>
+                HumanIdRules.MatchesCode(m.Code, q, HumanIdRules.MedicinePrefix) ||
                 m.ArabicName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                 (!string.IsNullOrWhiteSpace(m.ScientificName) && m.ScientificName.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
-                (!string.IsNullOrWhiteSpace(m.Barcode) && m.Barcode.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(m.Barcode) && (m.Barcode.Contains(q, StringComparison.OrdinalIgnoreCase) || m.Barcode.Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase))) ||
                 (!string.IsNullOrWhiteSpace(m.Category) && m.Category.Contains(q, StringComparison.OrdinalIgnoreCase)));
         }
 
@@ -259,8 +274,13 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             _ => filtered
         };
 
+        var filterKey = q + "|" + _cmbFilter.SelectedIndex;
+        var resetPage = !string.Equals(filterKey, _lastFilterKey, StringComparison.Ordinal);
+        _lastFilterKey = filterKey;
+        _filteredMedicines = filtered.ToList();
+
         _gridMedicines.Rows.Clear();
-        foreach (var m in filtered)
+        foreach (var m in _filteredMedicines)
         {
             var status = m.TotalQuantity <= 0
                 ? "نفد المخزون"
@@ -275,6 +295,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             var packHint = PackHint(m.Id, m.TotalQuantity);
             var idx = _gridMedicines.Rows.Add(
                 m.Id,
+                string.IsNullOrWhiteSpace(m.Code) ? "-" : m.Code,
                 m.Barcode ?? "-",
                 m.ArabicName,
                 m.ScientificName ?? "-",
@@ -295,14 +316,37 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             else
                 _gridMedicines.Rows[idx].Cells["Status"].Style.ForeColor = AppTheme.Success;
 
-            if (selectedId is not null && m.Id == selectedId)
-                _gridMedicines.Rows[idx].Selected = true;
+            _ = idx;
         }
 
         AppTheme.FitArabicGridColumns(_gridMedicines, maxColWidth: 300);
+        _medicinePager.Capture(resetPage);
+        if (selectedId is not null)
+        {
+            var index = _filteredMedicines.FindIndex(m => m.Id == selectedId);
+            if (index >= 0)
+                _medicinePager.GoToIndex(index);
+        }
+        ReselectMedicine(selectedId);
 
         UpdateActionButtons();
         LoadBatchesForSelected();
+    }
+
+    private void ReselectMedicine(string? selectedId = null)
+    {
+        selectedId ??= GetSelectedMedicine()?.Id;
+        if (selectedId is null)
+            return;
+        foreach (DataGridViewRow row in _gridMedicines.Rows)
+        {
+            if (row.Cells["Id"].Value?.ToString() == selectedId)
+            {
+                row.Selected = true;
+                _gridMedicines.CurrentCell = row.Cells["ArabicName"];
+                break;
+            }
+        }
     }
 
     private void UpdateActionButtons()
@@ -340,13 +384,15 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         if (med is null)
         {
             _lblBatchesTitle.Text = "\u200Fالتشغيلات وتواريخ الصلاحية للدواء المحدد";
+            _batchPager.Capture(resetPage: true);
             return;
         }
 
         var packHint = PackHint(med.Id, med.TotalQuantity);
+        var medTitle = HumanIdRules.FormatNameWithCode(med.ArabicName, med.Code);
         _lblBatchesTitle.Text = string.IsNullOrEmpty(packHint)
-            ? $"\u200Fتشغيلات: {med.ArabicName} — المتاح {med.TotalQuantity} حبة"
-            : $"\u200Fتشغيلات: {med.ArabicName} — المتاح {med.TotalQuantity} حبة ({packHint})";
+            ? $"\u200Fتشغيلات: {medTitle} — المتاح {med.TotalQuantity} حبة"
+            : $"\u200Fتشغيلات: {medTitle} — المتاح {med.TotalQuantity} حبة ({packHint})";
         var cur = _services.CurrentSettings.CurrencySymbol;
         var batches = _services.Medicines.GetBatchesForMedicine(med.Id, includeEmpty: true);
 
@@ -376,6 +422,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         }
 
         AppTheme.FitArabicGridColumns(_gridBatches, maxColWidth: 320);
+        _batchPager.Capture(resetPage: true);
     }
 
     private void EditSelectedMedicine()
@@ -611,7 +658,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             _body.RightToLeft = RightToLeft.No;
             _body.AutoScroll = true;
 
-            StyleFieldLabel(_lblSubtitle, $"\u200Fالدواء: {medicine.ArabicName}", muted: true);
+            StyleFieldLabel(_lblSubtitle, $"\u200Fالدواء: {HumanIdRules.FormatNameWithCode(medicine.ArabicName, medicine.Code)}", muted: true);
             StyleFieldLabel(_lblBatch, "\u200Fرقم التشغيلة");
             StyleFieldLabel(_lblExpiry, "\u200Fتاريخ الانتهاء");
             StyleFieldLabel(_lblDelta, "\u200Fالكمية — موجب للإضافة أو سالب للخصم");

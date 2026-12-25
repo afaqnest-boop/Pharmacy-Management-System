@@ -19,9 +19,11 @@ public sealed class SupplierReturnControl : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnOpen = new() { Text = "فتح فاتورة المشتريات" };
     private readonly Label _lblHint = new();
     private List<Purchase> _purchases = [];
+    private CapturedGridPager _pager = null!;
+    private int _matchCount;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public int PurchaseCount => _grid.Rows.Count;
+    public int PurchaseCount => _matchCount;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string? SelectedPurchaseId =>
@@ -49,7 +51,7 @@ public sealed class SupplierReturnControl : UserControl, IRefreshableScreen
         _txtSearch.Dock = DockStyle.Top;
         AppTheme.StyleTextBox(_txtSearch);
         _txtSearch.RightToLeft = RightToLeft.Yes;
-        _txtSearch.CueHint.CueHintText = "ابحث برقم الفاتورة أو المورد";
+        _txtSearch.CueHint.CueHintText = "ابحث برقم الفاتورة أو المرتجع أو اسم/رمز المورد";
         AppTheme.ProtectInputBorders(_txtSearch);
         _txtSearch.TextChanged += (_, _) => BindRows();
 
@@ -72,10 +74,12 @@ public sealed class SupplierReturnControl : UserControl, IRefreshableScreen
         _grid.CellDoubleClick += (_, _) => OpenSelectedPurchase();
 
         card.Controls.Add(_grid);
+        _pager = CapturedGridPager.Attach(card, _grid);
         card.Controls.Add(_btnOpen);
         card.Controls.Add(_txtSearch);
         card.Controls.Add(_lblHint);
         Controls.Add(card);
+        GridPageScrollHost.Wrap(this, null, _grid);
     }
 
     public void RefreshData()
@@ -98,25 +102,29 @@ public sealed class SupplierReturnControl : UserControl, IRefreshableScreen
     {
         var query = _txtSearch.Text.Trim();
         var cur = _services.CurrentSettings.CurrencySymbol;
+        var source = string.IsNullOrWhiteSpace(query)
+            ? _purchases
+            : _services.PurchaseReceiving.GetRecent(80, query);
         _grid.Rows.Clear();
-        foreach (var purchase in _purchases)
+        _matchCount = 0;
+        foreach (var purchase in source)
         {
-            if (!string.IsNullOrWhiteSpace(query)
-                && !(purchase.InvoiceNumber?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
-                && !(purchase.SupplierName?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false))
-                continue;
-
+            var supplierCell = string.IsNullOrWhiteSpace(purchase.SupplierName)
+                ? "—"
+                : HumanIdRules.FormatNameWithCode(purchase.SupplierName!, purchase.SupplierCode);
             _grid.Rows.Add(
                 purchase.InvoiceNumber ?? "",
                 UtcClock.FormatLocalDateTime(purchase.PurchaseDateUtc) ?? "",
-                string.IsNullOrWhiteSpace(purchase.SupplierName) ? "—" : purchase.SupplierName!,
+                supplierCell,
                 Money.Format(purchase.TotalCostMinor, cur) ?? "",
                 Money.Format(purchase.CollectibleRemainingMinor, cur) ?? "");
             _grid.Rows[^1].Tag = purchase.Id;
+            _matchCount++;
         }
 
         AppTheme.FitArabicGridColumns(_grid, maxColWidth: 280);
-        _btnOpen.Enabled = _grid.Rows.Count > 0;
+        _pager.Capture(resetPage: true);
+        _btnOpen.Enabled = _matchCount > 0;
     }
 
     private void OpenSelectedPurchase()

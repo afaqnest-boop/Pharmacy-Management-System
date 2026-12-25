@@ -61,7 +61,7 @@ public sealed class SyncRepository
         return r.Read() ? (r.GetInt32(0), r.GetInt32(1), r.GetInt32(2)) : (0, 0, 0);
     }
 
-    public List<SyncOutboxItem> GetRecentOutboxItems(int limit = 100)
+    public List<SyncOutboxItem> GetRecentOutboxItems(int limit = 100, int offset = 0)
     {
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
@@ -70,9 +70,10 @@ public sealed class SyncRepository
                    PayloadJson, CreatedAtUtc, Status, RetryCount, NextAttemptAtUtc, LastError, SyncedAtUtc
             FROM SyncOutbox
             ORDER BY CreatedAtUtc DESC, SeqNo DESC
-            LIMIT @Limit;
+            LIMIT @Limit OFFSET @Offset;
             """;
         cmd.Parameters.AddWithValue("@Limit", limit);
+        cmd.Parameters.AddWithValue("@Offset", Math.Max(0, offset));
 
         var list = new List<SyncOutboxItem>();
         using var r = cmd.ExecuteReader();
@@ -225,33 +226,52 @@ public sealed class SyncRepository
     /// </summary>
     public void ApplyPulledEvents(IReadOnlyCollection<SyncPullEvent> events, string? nextCursor)
     {
-        _uow.Execute((conn, tx) =>
+        _uow.ExecuteImmediate((conn, tx) =>
         {
             foreach (var ev in events)
             {
                 if (ev.AggregateType == SyncAggregateTypes.Medicine)
                 {
                     var med = JsonSerializer.Deserialize<Medicine>(ev.PayloadJson, JsonOptions);
-                    if (med is null) continue;
+                    if (med is null || string.IsNullOrWhiteSpace(med.Id)) continue;
 
-                    using var check = conn.CreateCommand();
-                    check.Transaction = tx;
-                    check.CommandText = "SELECT UpdatedAtUtc FROM Medicines WHERE Id = @Id;";
-                    check.Parameters.AddWithValue("@Id", med.Id);
-                    var localUpdated = check.ExecuteScalar()?.ToString();
+                    string? localUpdated = null;
+                    string? localCode = null;
+                    using (var check = conn.CreateCommand())
+                    {
+                        check.Transaction = tx;
+                        check.CommandText = "SELECT UpdatedAtUtc, Code FROM Medicines WHERE Id = @Id;";
+                        check.Parameters.AddWithValue("@Id", med.Id);
+                        using var cr = check.ExecuteReader();
+                        if (cr.Read())
+                        {
+                            localUpdated = cr.IsDBNull(0) ? null : cr.GetString(0);
+                            localCode = cr.IsDBNull(1) ? null : cr.GetString(1);
+                        }
+                    }
 
                     if (localUpdated is not null && string.CompareOrdinal(localUpdated, ev.UpdatedAtUtc) >= 0)
                         continue; // Local version is newer or equal
+
+                    var assignedCode = ResolvePulledCode(
+                        conn, tx,
+                        table: "Medicines",
+                        entityId: med.Id,
+                        existingLocalCode: localCode,
+                        incomingCode: med.Code,
+                        expectedPrefix: HumanIdRules.MedicinePrefix,
+                        sequenceName: HumanIdRules.MedicineSequence,
+                        allocateFallback: () => EntityCodeAllocator.NextMedicine(conn, tx));
 
                     using var upsert = conn.CreateCommand();
                     upsert.Transaction = tx;
                     upsert.CommandText = """
                         INSERT INTO Medicines (
-                            Id, Barcode, ArabicName, ScientificName, Category, Unit,
+                            Id, Code, Barcode, ArabicName, ScientificName, Category, Strength, Unit,
                             DefaultPurchasePriceMinor, SalePriceMinor, ReorderLevel,
                             IsActive, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc
                         ) VALUES (
-                            @Id, @Barcode, @ArabicName, @ScientificName, @Category, @Unit,
+                            @Id, @Code, @Barcode, @ArabicName, @ScientificName, @Category, @Strength, @Unit,
                             @PurchasePrice, @SalePrice, @ReorderLevel,
                             @IsActive, @RowVersion, @CreatedAt, @UpdatedAt, @DeletedAt
                         )
@@ -260,6 +280,7 @@ public sealed class SyncRepository
                             ArabicName = @ArabicName,
                             ScientificName = @ScientificName,
                             Category = @Category,
+                            Strength = COALESCE(@Strength, Medicines.Strength),
                             Unit = @Unit,
                             DefaultPurchasePriceMinor = @PurchasePrice,
                             SalePriceMinor = @SalePrice,
@@ -270,10 +291,12 @@ public sealed class SyncRepository
                             DeletedAtUtc = @DeletedAt;
                         """;
                     upsert.Parameters.AddWithValue("@Id", med.Id);
+                    upsert.Parameters.AddWithValue("@Code", assignedCode);
                     upsert.Parameters.AddWithValue("@Barcode", (object?)med.Barcode ?? DBNull.Value);
                     upsert.Parameters.AddWithValue("@ArabicName", med.ArabicName);
                     upsert.Parameters.AddWithValue("@ScientificName", (object?)med.ScientificName ?? DBNull.Value);
                     upsert.Parameters.AddWithValue("@Category", (object?)med.Category ?? DBNull.Value);
+                    upsert.Parameters.AddWithValue("@Strength", (object?)med.Strength ?? DBNull.Value);
                     upsert.Parameters.AddWithValue("@Unit", med.Unit);
                     upsert.Parameters.AddWithValue("@PurchasePrice", med.DefaultPurchasePriceMinor);
                     upsert.Parameters.AddWithValue("@SalePrice", med.SalePriceMinor);
@@ -288,26 +311,47 @@ public sealed class SyncRepository
                 else if (ev.AggregateType == SyncAggregateTypes.Supplier)
                 {
                     var sup = JsonSerializer.Deserialize<Supplier>(ev.PayloadJson, JsonOptions);
-                    if (sup is null) continue;
+                    if (sup is null || string.IsNullOrWhiteSpace(sup.Id)) continue;
 
-                    using var check = conn.CreateCommand();
-                    check.Transaction = tx;
-                    check.CommandText = "SELECT UpdatedAtUtc FROM Suppliers WHERE Id = @Id;";
-                    check.Parameters.AddWithValue("@Id", sup.Id);
-                    var localUpdated = check.ExecuteScalar()?.ToString();
+                    string? localUpdated = null;
+                    string? localCode = null;
+                    using (var check = conn.CreateCommand())
+                    {
+                        check.Transaction = tx;
+                        check.CommandText = "SELECT UpdatedAtUtc, Code FROM Suppliers WHERE Id = @Id;";
+                        check.Parameters.AddWithValue("@Id", sup.Id);
+                        using var cr = check.ExecuteReader();
+                        if (cr.Read())
+                        {
+                            localUpdated = cr.IsDBNull(0) ? null : cr.GetString(0);
+                            localCode = cr.IsDBNull(1) ? null : cr.GetString(1);
+                        }
+                    }
+
                     if (localUpdated is not null && string.CompareOrdinal(localUpdated, ev.UpdatedAtUtc) >= 0)
                         continue;
+
+                    var assignedCode = ResolvePulledCode(
+                        conn, tx,
+                        table: "Suppliers",
+                        entityId: sup.Id,
+                        existingLocalCode: localCode,
+                        incomingCode: sup.Code,
+                        expectedPrefix: HumanIdRules.SupplierPrefix,
+                        sequenceName: HumanIdRules.SupplierSequence,
+                        allocateFallback: () => EntityCodeAllocator.NextSupplier(conn, tx));
 
                     using var upsert = conn.CreateCommand();
                     upsert.Transaction = tx;
                     upsert.CommandText = """
-                        INSERT INTO Suppliers (Id, Name, Phone, Address, Notes, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc)
-                        VALUES (@Id, @Name, @Phone, @Address, @Notes, @RowVersion, @CreatedAt, @UpdatedAt, @DeletedAt)
+                        INSERT INTO Suppliers (Id, Code, Name, Phone, Address, Notes, RowVersion, CreatedAtUtc, UpdatedAtUtc, DeletedAtUtc)
+                        VALUES (@Id, @Code, @Name, @Phone, @Address, @Notes, @RowVersion, @CreatedAt, @UpdatedAt, @DeletedAt)
                         ON CONFLICT(Id) DO UPDATE SET
                             Name = @Name, Phone = @Phone, Address = @Address, Notes = @Notes,
                             RowVersion = @RowVersion, UpdatedAtUtc = @UpdatedAt, DeletedAtUtc = @DeletedAt;
                         """;
                     upsert.Parameters.AddWithValue("@Id", sup.Id);
+                    upsert.Parameters.AddWithValue("@Code", assignedCode);
                     upsert.Parameters.AddWithValue("@Name", sup.Name);
                     upsert.Parameters.AddWithValue("@Phone", (object?)sup.Phone ?? DBNull.Value);
                     upsert.Parameters.AddWithValue("@Address", (object?)sup.Address ?? DBNull.Value);
@@ -338,6 +382,69 @@ public sealed class SyncRepository
                 curCmd.ExecuteNonQuery();
             }
         });
+    }
+
+    private static string ResolvePulledCode(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string table,
+        string entityId,
+        string? existingLocalCode,
+        string? incomingCode,
+        string expectedPrefix,
+        string sequenceName,
+        Func<string> allocateFallback)
+    {
+        if (!string.IsNullOrWhiteSpace(existingLocalCode))
+            return existingLocalCode;
+
+        if (!string.IsNullOrWhiteSpace(incomingCode)
+            && HumanIdRules.TryCanonicalize(incomingCode, out var canonical, expectedPrefix))
+        {
+            using var clash = conn.CreateCommand();
+            clash.Transaction = tx;
+            clash.CommandText = $"SELECT 1 FROM {table} WHERE Code = @Code AND Id <> @Id LIMIT 1;";
+            clash.Parameters.AddWithValue("@Code", canonical);
+            clash.Parameters.AddWithValue("@Id", entityId);
+            if (clash.ExecuteScalar() is null)
+            {
+                AdvanceLocalSequenceIfSameDevice(conn, tx, canonical, expectedPrefix, sequenceName);
+                return canonical;
+            }
+        }
+
+        return allocateFallback();
+    }
+
+    private static void AdvanceLocalSequenceIfSameDevice(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string canonicalCode,
+        string expectedPrefix,
+        string sequenceName)
+    {
+        var (_, _, deviceCode) = SqliteUnitOfWork.GetSyncIdentity(conn, tx);
+        var secondary = HumanIdRules.NormalizeSecondaryDevice(deviceCode);
+        var expectedHead = secondary is null
+            ? expectedPrefix + "-"
+            : $"{expectedPrefix}-{secondary}-";
+        if (!canonicalCode.StartsWith(expectedHead, StringComparison.Ordinal))
+            return;
+
+        var tail = canonicalCode[expectedHead.Length..];
+        if (!long.TryParse(tail, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seq)
+            || seq <= 0)
+            return;
+
+        using var bump = conn.CreateCommand();
+        bump.Transaction = tx;
+        bump.CommandText = """
+            INSERT INTO LocalSequences (Name, LastValue) VALUES (@Name, @Val)
+            ON CONFLICT(Name) DO UPDATE SET LastValue = MAX(LocalSequences.LastValue, @Val);
+            """;
+        bump.Parameters.AddWithValue("@Name", sequenceName);
+        bump.Parameters.AddWithValue("@Val", seq);
+        bump.ExecuteNonQuery();
     }
 
     private static void ApplyPackaging(SqliteConnection conn, SqliteTransaction tx, SyncPullEvent ev)
