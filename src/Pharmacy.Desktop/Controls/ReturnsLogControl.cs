@@ -14,8 +14,8 @@ namespace Pharmacy.Desktop.Controls;
 public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
 {
     private readonly AppServices _services;
-    private readonly KryptonDateTimePicker _dtFrom;
-    private readonly KryptonDateTimePicker _dtTo;
+    private readonly WesternDateField _dtFrom;
+    private readonly WesternDateField _dtTo;
     private readonly KryptonComboBox _cmbKind;
     private readonly KryptonComboBox _cmbAccount;
     private readonly KryptonTextBox _txtSearch;
@@ -134,32 +134,42 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
         };
         _txtSearch = new KryptonTextBox { Dock = DockStyle.Fill };
         AppTheme.StyleTextBox(_txtSearch);
+        _txtSearch.CueHint.CueHintText = "المستند، الطرف، أو الموظف";
         _txtSearch.RightToLeft = RightToLeft.Yes;
         _txtSearch.Height = inputH;
         _txtSearch.TextChanged += (_, _) => Reload();
+
+        // One shared height so every filter box lines up on the same top and bottom edges.
+        inputH = _txtSearch.PreferredSize.Height; // the text box sizes itself; the others stretch to match
+        foreach (Control field in new Control[] { _cmbKind, _dtFrom, _dtTo, _cmbAccount, _txtSearch })
+        {
+            field.MinimumSize = new Size(field.MinimumSize.Width, 0);
+            field.Height = inputH;
+        }
 
         var filterHost = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             ColumnCount = 5,
             RowCount = 2,
-            Height = captionH + inputH + 10,
+            Height = captionH + inputH + 4,
             BackColor = Color.White,
             RightToLeft = RightToLeft.Yes,
             Padding = new Padding(0, 4, 0, 0)
         };
-        filterHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 18f));
-        filterHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 16f));
-        filterHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 16f));
-        filterHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 22f));
-        filterHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28f));
+        filterHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26f));
+        var dateColumnW = _dtFrom.RequiredWidth + 28;
+        filterHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, dateColumnW));
+        filterHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, dateColumnW));
+        filterHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));
+        filterHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
         filterHost.RowStyles.Add(new RowStyle(SizeType.Absolute, captionH));
         filterHost.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         filterHost.Controls.Add(Caption("النوع"), 0, 0);
         filterHost.Controls.Add(Caption("من"), 1, 0);
         filterHost.Controls.Add(Caption("إلى"), 2, 0);
         filterHost.Controls.Add(Caption("الحساب المالي"), 3, 0);
-        filterHost.Controls.Add(Caption("بحث برقم المستند أو الطرف أو الموظف"), 4, 0);
+        filterHost.Controls.Add(Caption("بحث"), 4, 0);
         filterHost.Controls.Add(_cmbKind, 0, 1);
         filterHost.Controls.Add(_dtFrom, 1, 1);
         filterHost.Controls.Add(_dtTo, 2, 1);
@@ -190,7 +200,6 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
 
         _grid = new KryptonDataGridView { Dock = DockStyle.Fill, ReadOnly = true };
         AppTheme.StyleDataGrid(_grid);
-        _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
         AppTheme.UseHorizontalGridScroll(_grid);
         _grid.RightToLeft = RightToLeft.Yes;
         _grid.MultiSelect = false;
@@ -213,9 +222,16 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
             col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
             col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
             col.SortMode = DataGridViewColumnSortMode.NotSortable;
-            if (col.Visible)
-                col.Width = col.Name is "Party" or "Account" or "Employee" ? 160 : 120;
         }
+        // Keep date then time in reading order inside the RTL grid; the stored value stays plain.
+        _grid.CellFormatting += (_, e) =>
+        {
+            if (e.RowIndex >= 0 && e.ColumnIndex == _grid.Columns["Date"]!.Index && e.Value is string stamp && stamp.Length > 0)
+            {
+                e.Value = "\u202A" + stamp + "\u202C";
+                e.FormattingApplied = true;
+            }
+        };
 
         _grid.SelectionChanged += (_, _) => _btnDetails.Enabled = SelectedRow() is not null;
         _grid.CellDoubleClick += (_, _) => OpenSelected();
@@ -329,9 +345,10 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
     {
         var cur = _services.CurrentSettings.CurrencySymbol;
         _lblSummary.Text =
-            $"\u200Fالعدد: {_report.ReturnCount}  ·  قيمة البضاعة: {Money.Format(_report.MerchandiseValueMinor, cur)}" +
+            // The embedding marks keep RTL order: AppTheme.PolishText resets every label to left-to-right.
+            $"\u202Bالعدد: {_report.ReturnCount}  ·  قيمة البضاعة: {Money.Format(_report.MerchandiseValueMinor, cur)}" +
             $"  ·  إلغاء الدين: {Money.Format(_report.DebtCancelledMinor, cur)}" +
-            $"  ·  المردود النقدي: {Money.Format(_report.RefundMinor, cur)}";
+            $"  ·  المردود النقدي: {Money.Format(_report.RefundMinor, cur)}\u202C";
         _grid.Rows.Clear();
         foreach (var row in _report.Rows)
         {
@@ -349,6 +366,7 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
                 HumanIdRules.FormatNameWithCode(row.EmployeeName, row.EmployeeCode));
         }
 
+        AppTheme.FitArabicGridColumns(_grid, maxColWidth: 320);
         _pager.Capture(resetPage: true);
         _btnDetails.Enabled = SelectedRow() is not null;
     }
@@ -553,13 +571,12 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
         return _report.Rows.FirstOrDefault(r => r.Id == id && r.Kind == kind);
     }
 
-    private static KryptonDateTimePicker CreateDatePicker(DateTime value) => new()
+    private static WesternDateField CreateDatePicker(DateTime value)
     {
-        Format = DateTimePickerFormat.Custom,
-        CustomFormat = "yyyy/MM/dd",
-        Value = value.Date,
-        Dock = DockStyle.Fill
-    };
+        var field = new WesternDateField { Value = value.Date, Dock = DockStyle.Fill };
+        field.MinimumSize = new Size(field.RequiredWidth, 0);
+        return field;
+    }
 
     private static KryptonComboBox CreateCombo(string[] items)
     {
@@ -571,7 +588,8 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
         combo.Items.AddRange(items);
         AppTheme.StyleCombo(combo);
         combo.RightToLeft = RightToLeft.Yes;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Near;
+        // Krypton does not mirror the closed box, so Far is what puts the text on the right edge.
+        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
         combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
         return combo;
     }
