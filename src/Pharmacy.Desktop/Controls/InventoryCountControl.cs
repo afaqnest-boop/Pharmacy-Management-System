@@ -21,6 +21,10 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     private readonly KryptonTextBox _txtSearch;
     private readonly Label _lblDetailTitle;
     private readonly Label _emptyHint;
+    private readonly TableLayoutPanel _searchHost;
+    private readonly TableLayoutPanel _detailLayout;
+    private readonly Font _lineTitleFont = AppTheme.FontBold(10.5f);
+    private readonly Font _lineSubFont = AppTheme.FontRegular(9.5f);
     private readonly KryptonButton _btnSave;
     private readonly KryptonButton _btnComplete;
     private readonly KryptonButton _btnCancel;
@@ -32,6 +36,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     private InventoryCountSession? _active;
     private CapturedGridPager _sessionsPager = null!;
     private GridPagerBar _linesPager = null!;
+    private readonly int _pagerHeight;
     private List<InventoryCountSession> _sessions = [];
     private List<InventoryCountLine> _visibleLines = [];
     private string _lastLineFilter = "";
@@ -52,7 +57,6 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         const int actionBtnH = 40;
         var top = AppTheme.CreateCardPanel(new Padding(14, 10, 14, 12));
         top.Dock = DockStyle.Top;
-        top.Height = actionBtnH * 2 + 28;
         top.RightToLeft = RightToLeft.No;
 
         // محايدة افتراضياً؛ اللون يظهر فقط عند التحويم/الضغط (StyleSecondary).
@@ -95,21 +99,28 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         {
             Dock = DockStyle.Fill,
             AutoSize = false,
-            FlowDirection = FlowDirection.LeftToRight,
+            FlowDirection = FlowDirection.RightToLeft,
             WrapContents = true,
             BackColor = Color.White,
             RightToLeft = RightToLeft.No
         };
-        actions.Controls.Add(_btnPrintReport);
-        actions.Controls.Add(_btnPrintSheet);
-        actions.Controls.Add(_btnExport);
-        actions.Controls.Add(_btnCancel);
-        actions.Controls.Add(_btnComplete);
-        actions.Controls.Add(_btnSave);
-        actions.Controls.Add(btnStart);
+        // First row (from the right): the count workflow in order. Second row: print and export.
+        actions.Controls.AddRange([btnStart, _btnSave, _btnComplete, _btnCancel, _btnPrintSheet, _btnPrintReport, _btnExport]);
+        foreach (Control btn in actions.Controls)
+            btn.Margin = new Padding(8, 4, 0, 4);
+        actions.SetFlowBreak(_btnCancel, true);
         top.Controls.Add(actions);
+        void FitTopHeight()
+        {
+            var width = top.ClientSize.Width - top.Padding.Horizontal;
+            if (width > 0)
+                top.Height = actions.GetPreferredSize(new Size(width, 0)).Height + top.Padding.Vertical;
+        }
+        top.Height = (actionBtnH + 8) * 2 + top.Padding.Vertical;
+        top.SizeChanged += (_, _) => FitTopHeight();
 
         // مساحة العمل للأسطر أهم من قائمة الجلسات.
+        var twoLineRowH = _lineTitleFont.Height + _lineSubFont.Height + 14;
         var split = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -119,8 +130,8 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             RightToLeft = RightToLeft.Yes,
             Padding = new Padding(0, 12, 0, 0)
         };
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30f));
-        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70f));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24f));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 76f));
 
         var sessionsCard = AppTheme.CreateCardPanel(new Padding(12));
         sessionsCard.Dock = DockStyle.Fill;
@@ -133,10 +144,25 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         ApplyRtl(_gridSessions);
         _gridSessions.Columns.Add("Id", "Id");
         _gridSessions.Columns["Id"]!.Visible = false;
-        // ثلاثة أعمدة فقط حتى لا يُقص النص ولا يظهر سكرول أفقي.
+        // عمود واحد من سطرين: الاسم، وتحته التاريخ والحالة.
         _gridSessions.Columns.Add("Name", "الاسم");
         _gridSessions.Columns.Add("Date", "التاريخ");
         _gridSessions.Columns.Add("Status", "الحالة");
+        _gridSessions.Columns["Date"]!.Visible = false;
+        _gridSessions.Columns["Status"]!.Visible = false;
+        _gridSessions.ColumnHeadersVisible = false;
+        _gridSessions.RowTemplate.Height = twoLineRowH;
+        _gridSessions.CellPainting += PaintSessionCell;
+        // The narrow list may trim the name; the tooltip has it in full.
+        _gridSessions.CellToolTipTextNeeded += (_, e) =>
+        {
+            if (e.RowIndex < 0 || e.RowIndex >= _gridSessions.Rows.Count)
+                return;
+            var row = _gridSessions.Rows[e.RowIndex];
+            var session = _sessions.Find(s => s.Id == row.Cells["Id"].Value?.ToString());
+            if (session is not null)
+                e.ToolTipText = $"\u200F{row.Cells["Name"].Value}\n{UtcClock.FormatLocalDateTime(session.CountDateUtc)}";
+        };
         _gridSessions.SelectionChanged += (_, _) => LoadSelectedSession();
         sessionsCard.Controls.Add(_gridSessions);
         _sessionsPager = CapturedGridPager.Attach(sessionsCard, _gridSessions);
@@ -149,33 +175,17 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         detailCard.RightToLeft = RightToLeft.No;
 
         _lblDetailTitle = MakeTitle("اختر جلسة أو ابدأ جرداً جديداً");
-        detailCard.Controls.Add(_lblDetailTitle);
 
-        var searchHost = new Panel
-        {
-            Dock = DockStyle.Top,
-            Height = AppTheme.CaptionHeight(10f) + AppTheme.InputHeight() + 8,
-            BackColor = Color.White,
-            RightToLeft = RightToLeft.No
-        };
-        var searchCap = new Label
-        {
-            Text = "\u200Fبحث بالاسم أو الرمز أو الباركود أو التشغيلة",
-            Font = AppTheme.FontBold(10f),
-            ForeColor = AppTheme.TextMuted,
-            Dock = DockStyle.Top,
-            Height = AppTheme.CaptionHeight(10f),
-            TextAlign = ContentAlignment.TopRight,
-            UseCompatibleTextRendering = true,
-            RightToLeft = RightToLeft.No
-        };
-        _txtSearch = new KryptonTextBox { Dock = DockStyle.Top };
+        var captionH = AppTheme.CaptionHeight(10f);
+        _txtSearch = new KryptonTextBox { Dock = DockStyle.Fill };
         AppTheme.StyleTextBox(_txtSearch);
         _txtSearch.RightToLeft = RightToLeft.Yes;
-        _txtSearch.Height = AppTheme.InputHeight();
         _txtSearch.TextChanged += (_, _) => RenderLines();
+        var inputH = _txtSearch.PreferredSize.Height;
         AppTheme.StyleCombo(_cmbCountUnit);
-        _cmbCountUnit.RightToLeft = RightToLeft.No;
+        _cmbCountUnit.RightToLeft = RightToLeft.Yes;
+        // Krypton does not mirror the closed box, so Far is what puts the text on the right edge.
+        _cmbCountUnit.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
         _cmbCountUnit.Items.AddRange([PackagingUnitNames.Base, PackagingUnitNames.Pack, PackagingUnitNames.Carton]);
         _cmbCountUnit.SelectedIndex = 0;
         _cmbCountUnit.SelectedIndexChanged += (_, _) =>
@@ -183,19 +193,30 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             SyncDisplayUnitFromCombo();
             RenderLines();
         };
-        var unitHost = new Panel
+        _cmbCountUnit.Dock = DockStyle.Fill;
+
+        // RightToLeft=Yes: column 0 is on the right.
+        _searchHost = new TableLayoutPanel
         {
-            Dock = DockStyle.Right,
-            Width = 150,
+            Dock = DockStyle.Top,
+            ColumnCount = 2,
+            RowCount = 2,
+            Height = captionH + inputH + 10,
             BackColor = Color.White,
-            Padding = new Padding(8, AppTheme.CaptionHeight(10f), 0, 0)
+            RightToLeft = RightToLeft.Yes,
+            Padding = new Padding(0, 0, 0, 10)
         };
-        _cmbCountUnit.Dock = DockStyle.Top;
-        unitHost.Controls.Add(_cmbCountUnit);
-        searchHost.Controls.Add(unitHost);
-        searchHost.Controls.Add(_txtSearch);
-        searchHost.Controls.Add(searchCap);
-        detailCard.Controls.Add(searchHost);
+        _searchHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _searchHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170));
+        _searchHost.RowStyles.Add(new RowStyle(SizeType.Absolute, captionH));
+        _searchHost.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        _searchHost.Controls.Add(FilterCaption("بحث بالاسم أو الرمز أو الباركود أو التشغيلة"), 0, 0);
+        _searchHost.Controls.Add(FilterCaption("وحدة العد"), 1, 0);
+        _searchHost.Controls.Add(_txtSearch, 0, 1);
+        _searchHost.Controls.Add(_cmbCountUnit, 1, 1);
+        foreach (Control child in _searchHost.Controls)
+            child.Margin = Padding.Empty;
+        _cmbCountUnit.Margin = new Padding(8, 0, 0, 0);
 
         _gridLines = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_gridLines);
@@ -218,6 +239,18 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         });
         _gridLines.Columns.Add("Variance", "فرق (حبة)");
         _gridLines.Columns.Add("Notes", "ملاحظة");
+        // الرمز والتشغيلة يظهران في سطر ثانٍ تحت اسم الدواء بدل عمودين منفصلين.
+        _gridLines.Columns["Code"]!.Visible = false;
+        _gridLines.Columns["Batch"]!.Visible = false;
+        _gridLines.RowTemplate.Height = twoLineRowH;
+        _gridLines.CellPainting += PaintLineCell;
+        _gridLines.CellFormatting += FormatVariance;
+        _gridLines.CellClick += (_, e) =>
+        {
+            // One click starts typing the count.
+            if (e.RowIndex >= 0 && _gridLines.Columns[e.ColumnIndex].Name == "Counted" && !_gridLines.IsCurrentCellInEditMode)
+                _gridLines.BeginEdit(true);
+        };
         foreach (DataGridViewColumn col in _gridLines.Columns)
         {
             col.ReadOnly = col.Name is not ("Counted" or "Notes");
@@ -232,29 +265,51 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             if (e.RowIndex >= 0 && _gridLines.Columns[e.ColumnIndex].Name == CompositeColumn)
                 EditComposite(_gridLines.Rows[e.RowIndex]);
         };
-        detailCard.Controls.Add(_gridLines);
         _linesPager = new GridPagerBar();
+        _pagerHeight = _linesPager.Height;
         _linesPager.PageChanged += (_, _) =>
         {
             CopyNotesFromGrid();
             RenderLines();
         };
-        detailCard.Controls.Add(_linesPager);
 
         _emptyHint = new Label
         {
-            Text = "\u200Fاختر جلسة من القائمة أو اضغط «بدء جرد جديد»",
+            Text = RtlLine("اختر جلسة من القائمة أو اضغط «بدء جرد جديد»"),
             Font = AppTheme.FontHeading(14f),
             ForeColor = AppTheme.TextMuted,
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleCenter,
-            UseCompatibleTextRendering = true,
             RightToLeft = RightToLeft.No,
             BackColor = Color.White,
             Visible = true
         };
-        detailCard.Controls.Add(_emptyHint);
-        _emptyHint.BringToFront();
+        var linesHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Color.White, RightToLeft = RightToLeft.No };
+        linesHost.Controls.Add(_gridLines);
+        linesHost.Controls.Add(_emptyHint);
+
+        // Fixed rows, so restyling or hiding a part can never change the order: title, search, lines, pager.
+        _detailLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 4,
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No
+        };
+        _detailLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _detailLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, _lblDetailTitle.Height));
+        _detailLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, _searchHost.Height));
+        _detailLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        _detailLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, _linesPager.Height));
+        foreach (var (part, row) in new (Control, int)[] { (_lblDetailTitle, 0), (_searchHost, 1), (linesHost, 2), (_linesPager, 3) })
+        {
+            part.Dock = DockStyle.Fill;
+            part.Margin = Padding.Empty;
+            _detailLayout.Controls.Add(part, 0, row);
+        }
+        detailCard.Controls.Add(_detailLayout);
+        ShowEmpty(true);
 
         split.Controls.Add(sessionsCard, 0, 0);
         split.Controls.Add(detailCard, 1, 0);
@@ -281,8 +336,9 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
                 InventoryCountRules.DescribeStatus(s.Status));
         }
 
-        AppTheme.FitArabicGridColumns(_gridSessions, maxColWidth: 180);
+        AppTheme.FitArabicGridColumns(_gridSessions, maxColWidth: 160);
         _sessionsPager.Capture();
+        _sessionsPager.Bar.Visible = _sessionsPager.TotalCount > _sessionsPager.Bar.PageSize;
         if (keepId is not null)
         {
             var index = _sessions.FindIndex(s => s.Id == keepId);
@@ -311,7 +367,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         {
             _active = null;
             _lines = [];
-            _lblDetailTitle.Text = "\u200Fاختر جلسة أو ابدأ جرداً جديداً";
+            _lblDetailTitle.Text = RtlLine("اختر جلسة أو ابدأ جرداً جديداً");
             ShowEmpty(true);
             UpdateActionState();
             return;
@@ -326,7 +382,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _unitsByMedicine.Clear();
         if (_active is null)
         {
-            _lblDetailTitle.Text = "\u200Fجلسة غير موجودة";
+            _lblDetailTitle.Text = RtlLine("جلسة غير موجودة");
             ShowEmpty(true);
         }
         else
@@ -336,7 +392,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
                 ? _active.Name
                 : $"{_active.SessionNumber} · {_active.Name}";
             _lblDetailTitle.Text =
-                $"\u200F{sessionTitle} — {InventoryCountRules.DescribeStatus(_active.Status)}{varHint}";
+                RtlLine($"{sessionTitle} — {InventoryCountRules.DescribeStatus(_active.Status)}{varHint}");
             ShowEmpty(false);
             RenderLines();
         }
@@ -347,6 +403,11 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     private void ShowEmpty(bool empty)
     {
         _emptyHint.Visible = empty;
+        _gridLines.Visible = !empty;
+        _searchHost.Visible = !empty;
+        _linesPager.Visible = !empty;
+        _detailLayout.RowStyles[1].Height = empty ? 0 : AppTheme.CaptionHeight(10f) + _txtSearch.PreferredSize.Height + 10;
+        _detailLayout.RowStyles[3].Height = empty ? 0 : _pagerHeight;
         if (empty)
         {
             _gridLines.Rows.Clear();
@@ -403,14 +464,24 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
                 "",
                 l.ObservationAccepted ? l.Variance : "",
                 l.LineNotes ?? "");
+            _gridLines.Rows[index].Cells["Medicine"].ToolTipText = RtlLine(l.MedicineArabicName) + "\n" + LineSubtitle(_gridLines.Rows[index]);
             ShowComposite(_gridLines.Rows[index], l, editable);
         }
 
-        // حد أقصى أقل لاسم الدواء حتى تبقى أعمدة دفتري/فعلي/فرق ظاهرة.
         AppTheme.FitArabicGridColumns(_gridLines, maxColWidth: 200);
         FitCompositeColumn();
         if (_gridLines.Columns["Medicine"] is { } med)
-            med.MinimumWidth = Math.Min(med.MinimumWidth, 160);
+        {
+            // Wide enough for the name and its code/batch line, within a cap that keeps the counts in view.
+            var needed = 220;
+            foreach (DataGridViewRow row in _gridLines.Rows)
+            {
+                needed = Math.Max(needed, TextRenderer.MeasureText(Convert.ToString(row.Cells["Medicine"].Value), _lineTitleFont).Width + 28);
+                needed = Math.Max(needed, TextRenderer.MeasureText(LineSubtitle(row), _lineSubFont).Width + 28);
+            }
+            med.MinimumWidth = Math.Min(needed, 340);
+            med.FillWeight = 340;
+        }
         foreach (var key in new[] { "Book", "Counted", "Variance" })
         {
             if (_gridLines.Columns[key] is { } col)
@@ -996,17 +1067,109 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
 
     private static Label MakeTitle(string text) => new()
     {
-        Text = text.StartsWith('\u200F') ? text : "\u200F" + text,
+        Text = RtlLine(text),
         Font = AppTheme.FontBold(11f),
         ForeColor = AppTheme.TextPrimary,
         Dock = DockStyle.Top,
         Height = Math.Max(36, AppTheme.CaptionHeight(11f) + 8),
         TextAlign = ContentAlignment.TopRight,
-        UseCompatibleTextRendering = true,
         AutoEllipsis = false,
         RightToLeft = RightToLeft.No,
         BackColor = Color.White,
         Padding = new Padding(0, 4, 0, 4)
+    };
+
+    /// <summary>RTL embedding: AppTheme.PolishText resets every label to left-to-right, which would reorder mixed text.</summary>
+    private static string RtlLine(string text) => "\u202B" + text + "\u202C";
+
+    private static string Ltr(object? text) => "\u202A" + text + "\u202C";
+
+    private static string LineSubtitle(DataGridViewRow row) =>
+        RtlLine($"{Ltr(row.Cells["Code"].Value)}  ·  تشغيلة {Ltr(row.Cells["Batch"].Value)}");
+
+    private void PaintSessionCell(object? sender, DataGridViewCellPaintingEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.ColumnIndex != _gridSessions.Columns["Name"]!.Index)
+            return;
+        var row = _gridSessions.Rows[e.RowIndex];
+        PaintTwoLines(e, Convert.ToString(e.Value) ?? "", RtlLine($"{Ltr(row.Cells["Date"].Value)}  ·  {row.Cells["Status"].Value}"));
+    }
+
+    private void PaintLineCell(object? sender, DataGridViewCellPaintingEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.ColumnIndex < 0)
+            return;
+        var name = _gridLines.Columns[e.ColumnIndex].Name;
+        if (name == "Medicine")
+        {
+            PaintTwoLines(e, Convert.ToString(e.Value) ?? "", LineSubtitle(_gridLines.Rows[e.RowIndex]));
+        }
+        else if (name == "Counted" && _active is not null && InventoryCountRules.CanEdit(_active))
+        {
+            // Looks like an input box, so it is clear where the count goes.
+            e.Paint(e.ClipBounds, e.PaintParts & ~DataGridViewPaintParts.ContentForeground);
+            var box = Rectangle.Inflate(e.CellBounds, -8, -9);
+            using (var back = new SolidBrush(Color.White))
+                e.Graphics!.FillRectangle(back, box);
+            using (var pen = new Pen(AppTheme.InputBorder))
+                e.Graphics!.DrawRectangle(pen, box);
+            var text = Convert.ToString(e.Value) ?? "";
+            TextRenderer.DrawText(e.Graphics!, text.Length == 0 ? "اكتب" : text, text.Length == 0 ? _lineSubFont : _lineTitleFont, box,
+                text.Length == 0 ? AppTheme.InputBorder : AppTheme.TextPrimary,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            e.Handled = true;
+        }
+    }
+
+    private void PaintTwoLines(DataGridViewCellPaintingEventArgs e, string title, string subtitle)
+    {
+        e.Paint(e.ClipBounds, e.PaintParts & ~DataGridViewPaintParts.ContentForeground);
+        const TextFormatFlags flags = TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+        var area = Rectangle.Inflate(e.CellBounds, -10, 0);
+        var top = area.Top + (area.Height - _lineTitleFont.Height - _lineSubFont.Height) / 2;
+        TextRenderer.DrawText(e.Graphics!, title, _lineTitleFont, new Rectangle(area.X, top, area.Width, _lineTitleFont.Height), AppTheme.TextPrimary, flags);
+        TextRenderer.DrawText(e.Graphics!, subtitle, _lineSubFont, new Rectangle(area.X, top + _lineTitleFont.Height, area.Width, _lineSubFont.Height), AppTheme.TextMuted, flags);
+        e.Handled = true;
+    }
+
+    /// <summary>Signs and colours the difference; the stored value stays a plain number.</summary>
+    private void FormatVariance(object? sender, DataGridViewCellFormattingEventArgs e)
+    {
+        if (e.RowIndex < 0 || _gridLines.Columns[e.ColumnIndex].Name != "Variance" || e.Value is not int variance)
+            return;
+        e.Value = variance == 0 ? "مطابق" : "\u200E" + variance.ToString("+0;-0", System.Globalization.CultureInfo.InvariantCulture);
+        var color = variance switch
+        {
+            > 0 => Color.FromArgb(21, 128, 61),
+            < 0 => Color.FromArgb(185, 28, 28),
+            _ => AppTheme.TextMuted
+        };
+        e.CellStyle!.ForeColor = color;
+        e.CellStyle.SelectionForeColor = color;
+        e.CellStyle.Font = _lineTitleFont;
+        e.FormattingApplied = true;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing)
+        {
+            _lineTitleFont.Dispose();
+            _lineSubFont.Dispose();
+        }
+    }
+
+    private static Label FilterCaption(string text) => new()
+    {
+        Text = "\u200F" + text,
+        Font = AppTheme.FontBold(10f),
+        ForeColor = AppTheme.TextMuted,
+        Dock = DockStyle.Fill,
+        TextAlign = ContentAlignment.MiddleRight,
+        RightToLeft = RightToLeft.No,
+        BackColor = Color.White
     };
 
     private static void ApplyRtl(KryptonDataGridView grid)

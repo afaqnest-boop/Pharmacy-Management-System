@@ -65,6 +65,21 @@ public sealed class GridPagerBar : Panel
             c.Margin = new Padding(4, 0, 4, 0);
         Controls.Add(flow);
 
+        // In a narrow card the buttons shrink (down to their text) instead of being cut off.
+        var minBtnW = TextRenderer.MeasureText("السابق", AppTheme.FontBold(10.5f)).Width + 24;
+        flow.Layout += (_, _) =>
+        {
+            var room = (flow.ClientSize.Width - _label.Width - 24) / 2;
+            var width = Math.Clamp(room, Math.Min(minBtnW, btnW), btnW);
+            if (_btnPrev.Width == width)
+                return;
+            foreach (var btn in new[] { _btnPrev, _btnNext })
+            {
+                btn.MinimumSize = new Size(width, btnH);
+                btn.Size = new Size(width, btnH);
+            }
+        };
+
         Paint += (_, e) =>
         {
             using var pen = new Pen(AppTheme.BorderColor);
