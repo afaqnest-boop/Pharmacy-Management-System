@@ -141,6 +141,7 @@ public sealed class CapturedGridPager
         public DataGridViewTextBoxColumn Create() => new()
         {
             Name = Name,
+            DataPropertyName = Name,
             HeaderText = HeaderText,
             Visible = Visible,
             Width = Math.Max(Width, 40),

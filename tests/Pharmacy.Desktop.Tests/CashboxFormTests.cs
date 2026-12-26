@@ -71,6 +71,48 @@ public sealed class CashboxFormTests
         });
     }
 
+    [Fact]
+    public void CashboxControl_ShowsOpeningBadgeAndEmptyStatement()
+    {
+        Run(services =>
+        {
+            using var host = new Form
+            {
+                StartPosition = FormStartPosition.Manual,
+                Location = new Point(-2400, -2400),
+                Size = new Size(1280, 800)
+            };
+            using var cashbox = new CashboxControl(services) { Dock = DockStyle.Fill };
+            host.Controls.Add(cashbox);
+            host.Show();
+            cashbox.RefreshData();
+            Application.DoEvents();
+
+            var controls = Flatten(cashbox).ToList();
+            Assert.Contains(controls, c => c.Text.Contains("غير مهيأ", StringComparison.Ordinal));
+            Assert.Contains(controls, c => c.Visible && c.Text == "تهيئة الصندوق");
+            Assert.Contains(controls, c => c.Visible && c.Text.Contains("لا توجد حركات في الفترة", StringComparison.Ordinal));
+
+            var pagerButtons = controls.Where(c => c.Text is "السابق" or "التالي").ToList();
+            Assert.Equal(2, pagerButtons.Count);
+            Assert.All(pagerButtons, b => Assert.False(b.Enabled));
+
+            var grid = Assert.Single(controls.OfType<DataGridView>());
+            Assert.Equal(0, grid.Rows.Count);
+            Assert.False(grid.AllowUserToAddRows);
+        });
+    }
+
+    private static IEnumerable<Control> Flatten(Control root)
+    {
+        yield return root;
+        foreach (Control child in root.Controls)
+        {
+            foreach (var nested in Flatten(child))
+                yield return nested;
+        }
+    }
+
     private static void Run(Action<AppServices> body)
     {
         var dbPath = Path.Combine(Path.GetTempPath(), $"pharmacy_cashbox_ui_{Guid.NewGuid():N}.db");

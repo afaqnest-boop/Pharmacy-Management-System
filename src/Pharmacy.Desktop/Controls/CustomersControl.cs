@@ -2,6 +2,7 @@ using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Desktop.Forms;
+using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -11,6 +12,7 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
 {
     private readonly AppServices _services;
     private readonly KryptonTextBox _txtSearch;
+    private readonly KryptonComboBox _cmbSort;
     private readonly KryptonDataGridView _grid;
     private readonly KryptonButton _btnEdit;
     private readonly KryptonButton _btnDetails;
@@ -20,6 +22,16 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
     private List<Customer> _customers = [];
     private CapturedGridPager _pager = null!;
     private string _lastQuery = "";
+    private string _lastSortKey = "Name";
+
+    private static readonly (string Key, string Label)[] SortOptions =
+    [
+        ("Name", "الاسم"),
+        ("DueFirst", "عليه مستحقات أولاً"),
+        ("SettledFirst", "مسدد أولاً"),
+        ("BalanceDesc", "المستحقات من الأعلى"),
+        ("BalanceAsc", "المستحقات من الأقل")
+    ];
 
     public CustomersControl(AppServices services)
     {
@@ -109,6 +121,16 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
             OpenDetails(c);
         };
 
+        var btnDebtReports = new KryptonButton { Text = "أعمار الديون والتحصيل", Margin = btnMargin };
+        AppTheme.StyleSecondaryButton(btnDebtReports, 10f);
+        FitActionButton(btnDebtReports, actionBtnH);
+        btnDebtReports.Click += (_, _) =>
+        {
+            using var dlg = new CustomerDebtReportsForm(_services);
+            AppTheme.PolishText(dlg);
+            dlg.ShowDialog(FindForm());
+        };
+
         var actionsFlow = new FlowLayoutPanel
         {
             Dock = DockStyle.Right,
@@ -123,8 +145,34 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
         };
         // LTR + Dock.Right: last added = rightmost (إضافة عميل)
         actionsFlow.Controls.Add(_btnDetails);
+        actionsFlow.Controls.Add(btnDebtReports);
         actionsFlow.Controls.Add(_btnEdit);
         actionsFlow.Controls.Add(btnAdd);
+
+        var btnExport = new KryptonButton { Text = "تصدير CSV", Margin = btnMargin };
+        AppTheme.StyleSecondaryButton(btnExport, 10f);
+        FitActionButton(btnExport, actionBtnH);
+        btnExport.Click += (_, _) => ExportCurrentList();
+
+        var btnPrint = new KryptonButton { Text = "طباعة", Margin = btnMargin };
+        AppTheme.StyleSecondaryButton(btnPrint, 10f);
+        FitActionButton(btnPrint, actionBtnH);
+        btnPrint.Click += (_, _) => PrintCurrentList();
+
+        var exportFlow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Left,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.White,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty,
+            RightToLeft = RightToLeft.No
+        };
+        exportFlow.Controls.Add(btnExport);
+        exportFlow.Controls.Add(btnPrint);
 
         var buttonsRow = new Panel
         {
@@ -134,36 +182,38 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
             RightToLeft = RightToLeft.No
         };
         buttonsRow.Controls.Add(actionsFlow);
+        buttonsRow.Controls.Add(exportFlow);
 
-        var searchCaption = new Label
-        {
-            Text = "\u200Fبحث بالاسم أو الهاتف أو رمز العميل",
-            Font = AppTheme.FontBold(10f),
-            ForeColor = AppTheme.TextMuted,
-            Dock = DockStyle.Top,
-            Height = AppTheme.CaptionHeight(10f),
-            TextAlign = ContentAlignment.MiddleRight,
-            RightToLeft = RightToLeft.No,
-            AutoEllipsis = false,
-            BackColor = Color.White
-        };
-
-        _txtSearch = new KryptonTextBox { Dock = DockStyle.Top };
+        _txtSearch = new KryptonTextBox { Dock = DockStyle.Fill };
         AppTheme.StyleTextBox(_txtSearch);
         _txtSearch.RightToLeft = RightToLeft.Yes;
         _txtSearch.TextChanged += (_, _) => RefreshData();
         _txtSearch.Height = AppTheme.InputHeight();
 
-        var searchHost = new Panel
+        _cmbSort = CreateSortCombo(SortOptions.Select(o => o.Label).ToArray());
+        _cmbSort.SelectedIndex = 0;
+        _cmbSort.SelectedIndexChanged += (_, _) => RefreshData();
+
+        var searchHost = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = searchCaption.Height + _txtSearch.Height + 6,
+            ColumnCount = 2,
+            RowCount = 2,
+            Height = AppTheme.CaptionHeight(10f) + AppTheme.InputHeight() + 10,
             BackColor = Color.White,
-            RightToLeft = RightToLeft.No,
+            RightToLeft = RightToLeft.Yes,
             Padding = new Padding(0, 4, 0, 0)
         };
-        searchHost.Controls.Add(_txtSearch);
-        searchHost.Controls.Add(searchCaption);
+        searchHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
+        searchHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
+        searchHost.RowStyles.Add(new RowStyle(SizeType.Absolute, AppTheme.CaptionHeight(10f)));
+        searchHost.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        searchHost.Controls.Add(MakeFilterCaption("بحث بالاسم أو الهاتف أو رمز العميل"), 0, 0);
+        searchHost.Controls.Add(MakeFilterCaption("فرز حسب"), 1, 0);
+        searchHost.Controls.Add(_txtSearch, 0, 1);
+        searchHost.Controls.Add(_cmbSort, 1, 1);
+        _txtSearch.Margin = new Padding(0, 0, 8, 0);
+        _cmbSort.Margin = Padding.Empty;
 
         toolbar.Controls.Add(searchHost);
         toolbar.Controls.Add(buttonsRow);
@@ -192,6 +242,7 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
         {
             col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
             col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            col.SortMode = DataGridViewColumnSortMode.NotSortable;
         }
 
         _grid.SelectionChanged += (_, _) => UpdateActionButtons();
@@ -223,9 +274,12 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
 
         var selectedId = SelectedCustomer()?.Id;
         var query = _txtSearch.Text ?? "";
-        var resetPage = !string.Equals(query, _lastQuery, StringComparison.Ordinal);
+        var sortKey = CurrentSortKey();
+        var resetPage = !string.Equals(query, _lastQuery, StringComparison.Ordinal)
+            || !string.Equals(sortKey, _lastSortKey, StringComparison.Ordinal);
         _lastQuery = query;
-        _customers = _services.CustomerAccounts.Search(query).ToList();
+        _lastSortKey = sortKey;
+        _customers = SortCustomers(_services.CustomerAccounts.Search(query), sortKey).ToList();
         _grid.Rows.Clear();
         foreach (var c in _customers)
         {
@@ -273,6 +327,116 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
         _btnEdit.Enabled = hasSelection;
         _btnDetails.Enabled = hasSelection;
     }
+
+    private void ExportCurrentList()
+    {
+        _pager.ShowAll();
+        try { ReportExportHelper.ExportGridToCsv(_grid, "customers", FindForm()); }
+        finally { _pager.ShowPage(); }
+    }
+
+    private void PrintCurrentList()
+    {
+        _pager.ShowAll();
+        try
+        {
+            ReportExportHelper.PrintGridPreview(
+                _grid,
+                "قائمة العملاء",
+                ListSubtitle(),
+                ListSummary(),
+                FindForm());
+        }
+        finally { _pager.ShowPage(); }
+    }
+
+    private string ListSubtitle() =>
+        $"{_services.CurrentSettings.PharmacyName} · القائمة الحالية بعد البحث والفرز";
+
+    private string ListSummary()
+    {
+        var query = (_txtSearch.Text ?? "").Trim();
+        var sort = _cmbSort.SelectedItem?.ToString() ?? "الاسم";
+        var search = string.IsNullOrWhiteSpace(query) ? "بدون بحث" : "بحث: " + query;
+        return $"{search}  ·  فرز: {sort}  ·  العدد: {_customers.Count}";
+    }
+
+    public void SearchForTests(string query) => _txtSearch.Text = query;
+
+    public void SelectSortForTests(int index) => _cmbSort.SelectedIndex = index;
+
+    public IReadOnlyList<string> VisibleCustomerNamesForTests() =>
+        _grid.Rows.Cast<DataGridViewRow>()
+            .Where(r => !r.IsNewRow)
+            .Select(r => r.Cells["Name"].Value?.ToString() ?? "")
+            .ToList();
+
+    public IReadOnlyList<string> AllFilteredCustomerNamesForTests()
+    {
+        _pager.ShowAll();
+        try { return VisibleCustomerNamesForTests(); }
+        finally { _pager.ShowPage(); }
+    }
+
+    public bool HasExportAndPrintButtonsForTests() =>
+        Flatten(this).OfType<KryptonButton>().Any(b => b.Text == "تصدير CSV")
+        && Flatten(this).OfType<KryptonButton>().Any(b => b.Text == "طباعة");
+
+    private static IEnumerable<Control> Flatten(Control root)
+    {
+        foreach (Control child in root.Controls)
+        {
+            yield return child;
+            foreach (var nested in Flatten(child))
+                yield return nested;
+        }
+    }
+
+    private string CurrentSortKey()
+    {
+        var index = Math.Max(0, _cmbSort.SelectedIndex);
+        return index < SortOptions.Length ? SortOptions[index].Key : "Name";
+    }
+
+    private static IEnumerable<Customer> SortCustomers(IEnumerable<Customer> source, string sortKey)
+    {
+        var text = StringComparer.CurrentCultureIgnoreCase;
+        return sortKey switch
+        {
+            "DueFirst" => source.OrderByDescending(c => c.BalanceMinor > 0).ThenByDescending(c => c.BalanceMinor).ThenBy(c => c.Name, text),
+            "SettledFirst" => source.OrderBy(c => c.BalanceMinor > 0).ThenBy(c => c.Name, text),
+            "BalanceDesc" => source.OrderByDescending(c => c.BalanceMinor).ThenBy(c => c.Name, text),
+            "BalanceAsc" => source.OrderBy(c => c.BalanceMinor).ThenBy(c => c.Name, text),
+            _ => source.OrderBy(c => c.Name, text)
+        };
+    }
+
+    private static KryptonComboBox CreateSortCombo(string[] items)
+    {
+        var combo = new KryptonComboBox
+        {
+            Dock = DockStyle.Fill,
+            DropDownStyle = ComboBoxStyle.DropDownList
+        };
+        combo.Items.AddRange(items);
+        AppTheme.StyleCombo(combo);
+        combo.RightToLeft = RightToLeft.Yes;
+        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Near;
+        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
+        return combo;
+    }
+
+    private static Label MakeFilterCaption(string text) => new()
+    {
+        Text = "\u200F" + text,
+        Font = AppTheme.FontBold(10f),
+        ForeColor = AppTheme.TextMuted,
+        Dock = DockStyle.Fill,
+        TextAlign = ContentAlignment.MiddleRight,
+        RightToLeft = RightToLeft.No,
+        AutoEllipsis = false,
+        BackColor = Color.White
+    };
 
     private void ApplyGridRtlAlignment()
     {

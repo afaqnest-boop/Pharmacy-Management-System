@@ -47,6 +47,7 @@ public static class AppNavKeys
     public const string Pos = "pos";
     public const string SalesLog = "sales-log";
     public const string QuickReturn = "quick-return";
+    public const string ReturnsLog = "returns-log";
     public const string DebtCollection = "customer-debt-collection";
     public const string Inventory = "inventory";
     public const string InventoryCount = "inventory-count";
@@ -69,6 +70,7 @@ public static class AppNavKeys
         (Pos, "نقطة البيع"),
         (SalesLog, "سجل المبيعات"),
         (QuickReturn, "مرتجع سريع"),
+        (ReturnsLog, "سجل المرتجعات"),
         (DebtCollection, "تحصيل ديون العملاء"),
         (Customers, "العملاء"),
         (Inventory, "المخزون"),
@@ -83,15 +85,15 @@ public static class AppNavKeys
         (Settings, "الإعدادات")
     ];
 
-    public static readonly string[] DailyOpsKeys = [Dashboard, Pos, SalesLog, QuickReturn, DebtCollection, Customers, Cashbox];
-    public static readonly string[] StockSupplyKeys = [Inventory, InventoryCount, Purchases, PurchaseReturn, Suppliers];
+    public static readonly string[] DailyOpsKeys = [Dashboard, Pos, SalesLog, QuickReturn, ReturnsLog, DebtCollection, Customers, Cashbox];
+    public static readonly string[] StockSupplyKeys = [Inventory, Purchases, PurchaseReturn, Suppliers, InventoryCount];
     public static readonly string[] AdminKeys = [Reports, Accounting, Users, Settings];
 
     public static readonly string[] AdminDefaults =
         All.Select(x => x.Key).ToArray();
 
     public static readonly string[] CashierDefaults =
-        [Dashboard, Pos, SalesLog, QuickReturn, DebtCollection, Customers, Cashbox, Inventory, InventoryCount];
+        [Dashboard, Pos, SalesLog, QuickReturn, ReturnsLog, DebtCollection, Customers, Cashbox, Inventory, InventoryCount];
 
     public static string Serialize(IEnumerable<string> keys) =>
         string.Join(",", keys.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct(StringComparer.OrdinalIgnoreCase));

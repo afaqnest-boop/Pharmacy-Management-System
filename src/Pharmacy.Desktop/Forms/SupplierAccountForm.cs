@@ -37,7 +37,7 @@ public sealed class SupplierAccountForm : KryptonForm
         _supplierId = supplierId;
 
         Text = "حساب المورد";
-        Size = new Size(980, 700);
+        Size = new Size(1040, 740);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
         AppTheme.ConfigureRtlForm(this);
@@ -110,9 +110,11 @@ public sealed class SupplierAccountForm : KryptonForm
         _purchasesPager = CapturedGridPager.Attach(purchasesHost, _gridPurchases);
         var paymentsHost = WrapGrid(_gridPayments);
         _paymentsPager = CapturedGridPager.Attach(paymentsHost, _gridPayments);
+        var statementPanel = new PartyStatementPanel(_services, supplier: true, _supplierId);
         tabs.AddPage("كل المشتريات", purchasesHost);
         tabs.AddPage("الفواتير المستحقة", outstandingHost);
         tabs.AddPage("سجل الدفعات", paymentsHost);
+        tabs.AddPage("كشف الحساب", statementPanel);
         // Each tab scrolls on its own page; the summary above and the pay bar stay pinned.
         GridPageScrollHost[] tabScrolls =
         [

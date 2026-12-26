@@ -30,6 +30,8 @@ public sealed class AppServices : IDisposable
     public SalesRepository Sales { get; }
     public SalesCheckoutService SalesCheckout { get; }
     public ReportRepository Reports { get; }
+    public PartyStatementRepository PartyStatements { get; }
+    public ReturnsLogRepository ReturnsLog { get; }
     public CashboxRepository CashboxRepo { get; }
     public AccountingReportRepository AccountingReports { get; }
     public CashboxService Cashbox { get; }
@@ -101,6 +103,8 @@ public sealed class AppServices : IDisposable
         SalesCheckout = new SalesCheckoutService(Sales);
         CustomerAccounts = new CustomerAccountService(Customers, Sales);
         Reports = new ReportRepository(ConnectionFactory);
+        PartyStatements = new PartyStatementRepository(ConnectionFactory);
+        ReturnsLog = new ReturnsLogRepository(ConnectionFactory);
         CashboxRepo = new CashboxRepository(ConnectionFactory, UnitOfWork);
         AccountingReports = new AccountingReportRepository(ConnectionFactory);
         Cashbox = new CashboxService(CashboxRepo, AccountingReports);

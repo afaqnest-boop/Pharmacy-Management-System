@@ -30,9 +30,11 @@ public sealed class CashboxService
     public List<TrialBalanceRow> GetTrialBalance() => _reports.GetTrialBalance();
     public IncomeStatement GetIncomeStatement(DateTime from, DateTime to) => _reports.GetIncomeStatement(from, to);
     public List<LedgerLineRow> GetAccountLedger(string code, DateTime from, DateTime to) => _reports.GetAccountLedger(code, from, to);
+    public long GetAccountOpeningMinor(string code, DateTime from) => _reports.GetAccountOpeningMinor(code, from);
     public long CashInToday() => _reports.CashInToday();
     public long ExpensesToday() => _reports.ExpensesToday();
     public DailyCashSummary GetDailyCashSummary(DateTime day) => _reports.GetDailyCashSummary(day);
     public List<ChannelTotalRow> GetNonCashSummary(DateTime from, DateTime to) => _reports.GetNonCashSummary(from, to);
     public List<EmployeeCashRow> GetEmployeeCashAccountability(DateTime from, DateTime to) => _reports.GetEmployeeCashAccountability(from, to);
+    public UnifiedLedgerResult GetUnifiedLedger(UnifiedLedgerQuery query) => _reports.GetUnifiedLedger(query);
 }

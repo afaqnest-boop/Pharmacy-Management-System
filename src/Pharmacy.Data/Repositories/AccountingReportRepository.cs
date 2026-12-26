@@ -125,11 +125,13 @@ public sealed class AccountingReportRepository
         return statement;
     }
 
+    /// <summary>Ledger lines in the period. Running balance starts from the journal total before <paramref name="localFrom"/>.</summary>
     public List<LedgerLineRow> GetAccountLedger(string accountCode, DateTime localFrom, DateTime localTo)
     {
         var from = localFrom.Date.ToString("yyyy-MM-dd");
         var to = localTo.Date.ToString("yyyy-MM-dd");
         using var conn = _factory.OpenConnection();
+        var opening = AccountOpeningMinor(conn, accountCode, from);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT e.EntryDateUtc, e.EntryNumber, e.Description, l.DebitMinor, l.CreditMinor, COALESCE(u.FullName, '')
@@ -144,7 +146,7 @@ public sealed class AccountingReportRepository
         cmd.Parameters.AddWithValue("@From", from);
         cmd.Parameters.AddWithValue("@To", to);
         var rows = new List<LedgerLineRow>();
-        long running = 0;
+        long running = opening;
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
@@ -164,6 +166,27 @@ public sealed class AccountingReportRepository
         }
 
         return rows;
+    }
+
+    public long GetAccountOpeningMinor(string accountCode, DateTime localFrom)
+    {
+        using var conn = _factory.OpenConnection();
+        return AccountOpeningMinor(conn, accountCode, localFrom.Date.ToString("yyyy-MM-dd"));
+    }
+
+    private static long AccountOpeningMinor(Microsoft.Data.Sqlite.SqliteConnection conn, string accountCode, string from)
+    {
+        using var open = conn.CreateCommand();
+        open.CommandText = """
+            SELECT COALESCE(SUM(l.DebitMinor), 0) - COALESCE(SUM(l.CreditMinor), 0)
+            FROM JournalLines l
+            INNER JOIN Accounts a ON a.Id = l.AccountId
+            INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
+            WHERE a.Code = @Code AND e.BusinessDate < @From;
+            """;
+        open.Parameters.AddWithValue("@Code", accountCode);
+        open.Parameters.AddWithValue("@From", from);
+        return Convert.ToInt64(open.ExecuteScalar());
     }
 
     public long CashInToday()
@@ -546,4 +569,229 @@ public sealed class AccountingReportRepository
         cmd.CommandText = sql;
         return Convert.ToInt64(cmd.ExecuteScalar());
     }
+
+    /// <summary>
+    /// Money-account journal lines for the period. Each journal line appears once; a transfer is not
+    /// unioned with <c>FinancialTransfers</c>. Running balance starts from the opening before From.
+    /// </summary>
+    public UnifiedLedgerResult GetUnifiedLedger(UnifiedLedgerQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        var fromDate = query.From.Date <= query.To.Date ? query.From.Date : query.To.Date;
+        var toDate = query.From.Date <= query.To.Date ? query.To.Date : query.From.Date;
+        var from = fromDate.ToString("yyyy-MM-dd");
+        var to = toDate.ToString("yyyy-MM-dd");
+        var accountId = NormalizeAccountFilter(query.FinancialAccountId);
+
+        using var conn = _factory.OpenConnection();
+        var accounts = LoadFinancialAccountRefs(conn, accountId);
+        var openings = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var account in accounts)
+            openings[account.AccountCode] = AccountOpeningMinor(conn, account.AccountCode, from);
+
+        var periodLines = LoadUnifiedLines(conn, from, to, accountId);
+        var running = new Dictionary<string, long>(openings, StringComparer.Ordinal);
+        foreach (var line in periodLines)
+        {
+            running[line.AccountCode] = running.GetValueOrDefault(line.AccountCode) + line.DebitMinor - line.CreditMinor;
+            line.RunningBalanceMinor = running[line.AccountCode];
+        }
+
+        var result = new UnifiedLedgerResult
+        {
+            OpeningMinor = openings.Values.Sum(),
+            PeriodRows = BuildPeriodRows(accounts, openings, periodLines)
+        };
+        foreach (var period in result.PeriodRows)
+        {
+            result.InMinor += period.InMinor;
+            result.OutMinor += period.OutMinor;
+            result.TransferInMinor += period.TransferInMinor;
+            result.TransferOutMinor += period.TransferOutMinor;
+            result.ClosingMinor += period.ClosingMinor;
+        }
+
+        result.InternalTransferTotalMinor = InternalTransferTotal(periodLines, accountId);
+        result.Rows = FilterUnifiedRows(periodLines, query.SourceType, query.Search);
+        return result;
+    }
+
+    private static string? NormalizeAccountFilter(string? financialAccountId)
+    {
+        var value = financialAccountId?.Trim();
+        if (string.IsNullOrWhiteSpace(value) || value == "*")
+            return null;
+        if (string.Equals(value, AccountCodes.Cash, StringComparison.Ordinal))
+            return "fin-" + AccountCodes.Cash;
+        return value;
+    }
+
+    private static List<FinancialAccountRef> LoadFinancialAccountRefs(Microsoft.Data.Sqlite.SqliteConnection conn, string? accountId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT f.Id, COALESCE(f.Code, ''), a.Code, f.NameAr
+            FROM FinancialAccounts f
+            INNER JOIN Accounts a ON a.Id = f.AccountId
+            WHERE (@AccountId IS NULL OR f.Id = @AccountId)
+            ORDER BY f.SortOrder, a.Code;
+            """;
+        cmd.Parameters.AddWithValue("@AccountId", (object?)accountId ?? DBNull.Value);
+        var list = new List<FinancialAccountRef>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(new FinancialAccountRef(
+                reader.GetString(0),
+                reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3)));
+        }
+
+        return list;
+    }
+
+    private static List<UnifiedLedgerRow> LoadUnifiedLines(
+        Microsoft.Data.Sqlite.SqliteConnection conn,
+        string from,
+        string to,
+        string? accountId)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT l.Id, e.EntryDateUtc, e.BusinessDate, e.JournalSeq,
+                   f.Id, COALESCE(f.Code, ''), a.Code, f.NameAr,
+                   l.DebitMinor, l.CreditMinor, e.Description, e.SourceType, e.SourceId,
+                   COALESCE(u.FullName, ''),
+                   CASE e.SourceType
+                       WHEN 'Sale' THEN (SELECT InvoiceNumber FROM Sales WHERE Id = e.SourceId)
+                       WHEN 'SaleVoid' THEN (SELECT InvoiceNumber FROM Sales WHERE Id = e.SourceId)
+                       WHEN 'SalePayment' THEN (SELECT PaymentNumber FROM SalePayments WHERE Id = e.SourceId)
+                       WHEN 'SaleReturn' THEN (SELECT ReturnNumber FROM SaleReturns WHERE Id = e.SourceId)
+                       WHEN 'QuickSaleReturn' THEN (SELECT ReturnNumber FROM QuickSaleReturns WHERE Id = e.SourceId)
+                       WHEN 'Purchase' THEN (SELECT InvoiceNumber FROM Purchases WHERE Id = e.SourceId)
+                       WHEN 'PurchasePayment' THEN (SELECT PaymentNumber FROM PurchasePayments WHERE Id = e.SourceId)
+                       WHEN 'PurchaseReturn' THEN (SELECT ReturnNumber FROM PurchaseReturns WHERE Id = e.SourceId)
+                       WHEN 'CashVoucher' THEN (SELECT VoucherNumber FROM CashVouchers WHERE Id = e.SourceId)
+                       WHEN 'FinancialTransfer' THEN (SELECT TransferNumber FROM FinancialTransfers WHERE Id = e.SourceId)
+                       WHEN 'CashReconciliation' THEN (SELECT ReconciliationNumber FROM CashReconciliations WHERE Id = e.SourceId)
+                       WHEN 'StockMovement' THEN (SELECT AdjustmentNumber FROM StockMovements WHERE Id = e.SourceId)
+                       WHEN 'FinancialAccountOpening' THEN (SELECT Code FROM FinancialAccounts WHERE Id = e.SourceId)
+                       ELSE e.EntryNumber
+                   END AS RefNumber,
+                   CASE
+                       WHEN e.SourceType = 'FinancialTransfer' THEN 1
+                       WHEN e.SourceType = 'CashVoucher' AND EXISTS (
+                           SELECT 1 FROM CashVouchers v WHERE v.Id = e.SourceId AND v.VoucherType = 'Transfer') THEN 1
+                       ELSE 0
+                   END AS IsInternalTransfer
+            FROM JournalLines l
+            INNER JOIN Accounts a ON a.Id = l.AccountId
+            INNER JOIN FinancialAccounts f ON f.AccountId = a.Id
+            INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
+            LEFT JOIN Users u ON u.Id = e.ResponsibleUserId
+            WHERE e.BusinessDate >= @From AND e.BusinessDate <= @To
+              AND (@AccountId IS NULL OR f.Id = @AccountId)
+            ORDER BY e.JournalSeq, l.LineNo;
+            """;
+        cmd.Parameters.AddWithValue("@From", from);
+        cmd.Parameters.AddWithValue("@To", to);
+        cmd.Parameters.AddWithValue("@AccountId", (object?)accountId ?? DBNull.Value);
+        var rows = new List<UnifiedLedgerRow>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            rows.Add(new UnifiedLedgerRow
+            {
+                JournalLineId = reader.GetString(0),
+                EntryDateUtc = reader.GetString(1),
+                BusinessDate = reader.GetString(2),
+                JournalSeq = reader.GetInt64(3),
+                FinancialAccountId = reader.GetString(4),
+                FinancialAccountCode = reader.IsDBNull(5) ? string.Empty : reader.GetString(5),
+                AccountCode = reader.GetString(6),
+                AccountNameAr = reader.GetString(7),
+                DebitMinor = reader.GetInt64(8),
+                CreditMinor = reader.GetInt64(9),
+                Description = reader.GetString(10),
+                SourceType = reader.GetString(11),
+                SourceId = reader.GetString(12),
+                ResponsibleName = reader.GetString(13),
+                ReferenceNumber = reader.IsDBNull(14) ? string.Empty : reader.GetString(14),
+                IsInternalTransfer = reader.GetInt32(15) == 1
+            });
+        }
+
+        return rows;
+    }
+
+    private static List<PeriodStatementRow> BuildPeriodRows(
+        IReadOnlyList<FinancialAccountRef> accounts,
+        IReadOnlyDictionary<string, long> openings,
+        IReadOnlyList<UnifiedLedgerRow> lines)
+    {
+        var rows = new List<PeriodStatementRow>();
+        foreach (var account in accounts)
+        {
+            var opening = openings.GetValueOrDefault(account.AccountCode);
+            var accountLines = lines.Where(l => l.AccountCode == account.AccountCode).ToList();
+            var transferIn = accountLines.Where(l => l.IsInternalTransfer).Sum(l => l.DebitMinor);
+            var transferOut = accountLines.Where(l => l.IsInternalTransfer).Sum(l => l.CreditMinor);
+            var incoming = accountLines.Where(l => !l.IsInternalTransfer).Sum(l => l.DebitMinor);
+            var outgoing = accountLines.Where(l => !l.IsInternalTransfer).Sum(l => l.CreditMinor);
+            rows.Add(new PeriodStatementRow
+            {
+                FinancialAccountId = account.Id,
+                FinancialAccountCode = account.Code,
+                AccountCode = account.AccountCode,
+                AccountNameAr = account.NameAr,
+                OpeningMinor = opening,
+                InMinor = incoming,
+                OutMinor = outgoing,
+                TransferInMinor = transferIn,
+                TransferOutMinor = transferOut,
+                ClosingMinor = opening + incoming - outgoing + transferIn - transferOut
+            });
+        }
+
+        return rows;
+    }
+
+    private static long InternalTransferTotal(IReadOnlyList<UnifiedLedgerRow> lines, string? accountId)
+    {
+        var transfers = lines.Where(l => l.IsInternalTransfer).ToList();
+        if (accountId is null)
+        {
+            return transfers
+                .GroupBy(l => l.SourceType + ":" + l.SourceId, StringComparer.Ordinal)
+                .Sum(g => g.Max(l => Math.Max(l.DebitMinor, l.CreditMinor)));
+        }
+
+        return transfers.Sum(l => Math.Max(l.DebitMinor, l.CreditMinor));
+    }
+
+    private static List<UnifiedLedgerRow> FilterUnifiedRows(IReadOnlyList<UnifiedLedgerRow> lines, string? sourceType, string? search)
+    {
+        IEnumerable<UnifiedLedgerRow> filtered = lines;
+        if (!string.IsNullOrWhiteSpace(sourceType))
+            filtered = filtered.Where(l => string.Equals(l.SourceType, sourceType.Trim(), StringComparison.Ordinal));
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            filtered = filtered.Where(l =>
+                Contains(l.Description, term)
+                || Contains(l.ReferenceNumber, term)
+                || Contains(l.AccountNameAr, term)
+                || Contains(l.AccountCode, term)
+                || Contains(l.SourceType, term)
+                || Contains(JournalSourceLabels.DisplayName(l.SourceType), term));
+        }
+
+        return filtered.ToList();
+    }
+
+    private static bool Contains(string? value, string term) =>
+        !string.IsNullOrWhiteSpace(value) && value.Contains(term, StringComparison.OrdinalIgnoreCase);
+
+    private sealed record FinancialAccountRef(string Id, string Code, string AccountCode, string NameAr);
 }

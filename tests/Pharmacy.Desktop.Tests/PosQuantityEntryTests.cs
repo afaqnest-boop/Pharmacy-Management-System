@@ -104,7 +104,7 @@ public sealed class PosQuantityEntryTests
     }
 
     [Fact]
-    public void GridCashier_SearchDropdownAndBarcode_AddRows_WithFiveVisibleColumns()
+    public void GridCashier_SearchDropdownAndBarcode_AddRows_WithSixVisibleColumns()
     {
         Run((services, pos) =>
         {
@@ -172,7 +172,7 @@ public sealed class PosQuantityEntryTests
             pos.QuantityText = "1";
             pos.HandleShortcut(Keys.Enter);
             Assert.Equal(
-                ["الصنف", "العبوة", "الكمية", "السعر", "الإجمالي"],
+                ["الرمز", "الصنف", "العبوة", "الكمية", "السعر", "الإجمالي"],
                 cart.Columns.Cast<DataGridViewColumn>().Where(c => c.Visible).OrderBy(c => c.DisplayIndex).Select(c => c.HeaderText));
             var checkout = all.OfType<KryptonButton>().Single(c => c.Text == "حفظ [F9]");
             Application.DoEvents();
@@ -186,6 +186,44 @@ public sealed class PosQuantityEntryTests
             Assert.Contains(all.OfType<Label>(), l => l.Text.Contains("الصافي"));
             Assert.Empty(services.Sales.GetRecent(10));
             _ = first;
+        });
+    }
+
+    [Fact]
+    public void CodeColumn_ShowsTheMedicineId_EnterAddsIt_AndSearchClickRestoresTheLastList()
+    {
+        Run((services, pos) =>
+        {
+            var med = Seed(services, stock: 10);
+            Assert.False(string.IsNullOrWhiteSpace(med.Code));
+            pos.RefreshData();
+            Application.DoEvents();
+
+            var cart = Flatten(pos).OfType<KryptonDataGridView>().Single(g => g.Columns.Contains("Qty"));
+            var quick = Flatten(pos).OfType<KryptonTextBox>().Single(t => t.CueHint.CueHintText == "باركود أو اسم الدواء");
+
+            pos.EnterCodeForTests(med.Code);
+            Application.DoEvents();
+            Assert.Equal(2, cart.Rows.Count);
+            Assert.Equal(med.Code, cart.Rows[0].Cells["Code"].Value);
+            Assert.Equal(med.ArabicName, cart.Rows[0].Cells["Name"].Value);
+            Assert.True(pos.EntryInputFocused);
+
+            quick.Text = "تجري";
+            Application.DoEvents();
+            Assert.True(pos.SuggestionsVisible);
+            Assert.Equal(1, pos.SuggestionCount);
+            Assert.Equal("تجري", pos.LastSearchQueryForTests);
+
+            quick.Text = "";
+            Application.DoEvents();
+            Assert.False(pos.SuggestionsVisible);
+
+            quick.Focus();
+            Application.DoEvents();
+            Assert.Equal("تجري", quick.Text);
+            Assert.True(pos.SuggestionsVisible);
+            Assert.Equal(1, pos.SuggestionCount);
         });
     }
 

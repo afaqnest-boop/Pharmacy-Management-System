@@ -16,7 +16,9 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
     private readonly KryptonDateTimePicker _tmFromTime;
     private readonly KryptonDateTimePicker _dtToDate;
     private readonly KryptonDateTimePicker _tmToTime;
-    private readonly KryptonComboBox _cmbReportType;
+    private readonly ReportTypeChooser _reportType;
+    private readonly Panel _typeHost;
+    private readonly Label _typeCaption;
     private readonly KryptonComboBox _cmbEmployee;
     private readonly Panel _employeeHost;
 
@@ -85,47 +87,35 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
             AppTheme.CaptionHeight(12f));
 
         // Row 1: report type (full width stack)
-        var typeCaption = MakeRtlLabel(
+        _typeCaption = MakeRtlLabel(
             "\u200Fنوع التقرير",
             AppTheme.FontBold(10.5f),
             AppTheme.TextMuted,
             ContentAlignment.MiddleRight,
             captionH);
 
-        _cmbReportType = new KryptonComboBox
+        _reportType = new ReportTypeChooser
         {
             Dock = DockStyle.Top,
-            DropDownStyle = ComboBoxStyle.DropDownList,
             Margin = Padding.Empty
         };
-        _cmbReportType.Items.AddRange([
-            "ملخص المبيعات والمشتريات والأرباح",
-            "تقرير المبيعات التفصيلي",
-            "تقرير الخصومات",
-            "تقرير الموظفين (مبيعات وخصومات ومقبوضات)",
-            "تقرير المشتريات التفصيلي",
-            "أكثر الأدوية مبيعاً خلال الفترة",
-            "تقرير النواقص وتنبيهات الصلاحية"
-        ]);
-        AppTheme.StyleCombo(_cmbReportType);
-        StyleArabicCombo(_cmbReportType);
-        _cmbReportType.SelectedIndex = 0;
-        _cmbReportType.SelectedIndexChanged += (_, _) =>
+        _reportType.SelectedIndexChanged += (_, _) =>
         {
             SyncEmployeeFilterVisibility();
             RunReport();
         };
-        _cmbReportType.Height = inputH;
 
-        var typeHost = new Panel
+        _typeHost = new Panel
         {
             Dock = DockStyle.Top,
-            Height = captionH + inputH + 8,
+            Height = captionH + _reportType.Height + 8,
             BackColor = Color.White,
             RightToLeft = RightToLeft.No
         };
-        typeHost.Controls.Add(_cmbReportType);
-        typeHost.Controls.Add(typeCaption);
+        _typeHost.Controls.Add(_reportType);
+        _typeHost.Controls.Add(_typeCaption);
+        _typeHost.Resize += (_, _) => LayoutReportTypeOptions();
+        _reportType.SizeChanged += (_, _) => LayoutReportTypeOptions();
 
         // Employee filter (sales / discounts / employee report)
         var employeeCaption = MakeRtlLabel(
@@ -264,7 +254,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         FitActionButton(btnPrint, actionBtnH);
         btnPrint.Click += (_, _) =>
         {
-            var title = _cmbReportType.SelectedItem?.ToString() ?? "تقرير الصيدلية";
+            var title = string.IsNullOrWhiteSpace(_reportType.SelectedText) ? "تقرير الصيدلية" : _reportType.SelectedText;
             var (fromPrint, toPrint) = GetSelectedRange();
             var sub = $"الفترة من {FormatRange(fromPrint)} إلى {FormatRange(toPrint)} - {_services.CurrentSettings.PharmacyName}";
             _pager.ShowAll();
@@ -357,7 +347,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         filterCard.Controls.Add(periodRow);
         filterCard.Controls.Add(rangeCaption);
         filterCard.Controls.Add(_employeeHost);
-        filterCard.Controls.Add(typeHost);
+        filterCard.Controls.Add(_typeHost);
         filterCard.Controls.Add(filterTitle);
         RelayoutFilterCard();
         SyncEmployeeFilterVisibility();
@@ -503,6 +493,9 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         var viewW = Math.Max(320, ClientSize.Width - pad.Horizontal);
         if (VerticalScroll.Visible)
             viewW = Math.Max(320, ClientSize.Width - pad.Horizontal - SystemInformation.VerticalScrollBarWidth);
+
+        LayoutReportTypeOptions();
+        RefreshFilterCardHeight();
 
         var chromeH = _filterCard.Height + _kpiRow.Height;
         var viewH = Math.Max(0, ClientSize.Height - pad.Vertical);
@@ -713,7 +706,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
     private void SyncEmployeeFilterVisibility()
     {
         // Visible for sales detail, discounts, and employee summary.
-        var show = _cmbReportType.SelectedIndex is 1 or 2 or 3;
+        var show = _reportType.SelectedIndex is 1 or 2 or 3;
         if (_employeeHost.Visible == show)
             return;
         _employeeHost.Visible = show;
@@ -721,6 +714,16 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
     }
 
     private void RelayoutFilterCard()
+    {
+        if (_filterCard is null)
+            return;
+
+        LayoutReportTypeOptions();
+        RefreshFilterCardHeight();
+        LayoutScrollBody();
+    }
+
+    private void RefreshFilterCardHeight()
     {
         if (_filterCard is null)
             return;
@@ -733,7 +736,29 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         }
 
         _filterCard.Height = contentH + _filterCard.Padding.Vertical + 12;
-        LayoutScrollBody();
+    }
+
+    private bool _layoutingReportTypes;
+
+    private void LayoutReportTypeOptions()
+    {
+        if (_layoutingReportTypes || _typeHost is null || _reportType is null || _typeCaption is null)
+            return;
+
+        _layoutingReportTypes = true;
+        try
+        {
+            var width = Math.Max(80, _typeHost.ClientSize.Width);
+            if (_reportType.Width != width)
+                _reportType.Width = width;
+            var hostH = _typeCaption.Height + _reportType.Height + 8;
+            if (_typeHost.Height != hostH)
+                _typeHost.Height = hostH;
+        }
+        finally
+        {
+            _layoutingReportTypes = false;
+        }
     }
 
     private string? GetSelectedCashierUserId()
@@ -932,7 +957,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         _gridMain.Columns.Clear();
         _gridMain.Rows.Clear();
 
-        switch (_cmbReportType.SelectedIndex)
+        switch (_reportType.SelectedIndex)
         {
             case 0:
                 _lblTableTitle.Text = $"\u200Fالملخص اليومي للمبيعات والخصومات والمشتريات ({FormatRange(from)} - {FormatRange(to)})";
@@ -1193,6 +1218,66 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                     _gridMain.Rows[idx].DefaultCellStyle.ForeColor = ex.IsExpired ? AppTheme.Danger : AppTheme.Warning;
                 }
                 break;
+
+            case 7:
+            {
+                var aging = _services.PartyStatements.GetCustomerAging(to.Date);
+                _lblTableTitle.Text =
+                    $"\u200Fأعمار ديون العملاء حتى {aging.AsOfLocalDate:yyyy/MM/dd} ({aging.Rows.Count} عميل | الإجمالي: {Money.Format(aging.TotalMinor, cur)})";
+                _currentSummaryLine =
+                    $"0-30: {Money.Format(aging.TotalCurrentMinor, cur)}  |  31-60: {Money.Format(aging.TotalDays31To60Minor, cur)}  |  61-90: {Money.Format(aging.TotalDays61To90Minor, cur)}  |  +90: {Money.Format(aging.TotalOver90Minor, cur)}  |  الإجمالي: {Money.Format(aging.TotalMinor, cur)}";
+                _gridMain.Columns.Add("Code", "الرمز");
+                _gridMain.Columns.Add("Customer", "العميل");
+                _gridMain.Columns.Add("Phone", "الهاتف");
+                _gridMain.Columns.Add("D0", "0-30");
+                _gridMain.Columns.Add("D31", "31-60");
+                _gridMain.Columns.Add("D61", "61-90");
+                _gridMain.Columns.Add("D90", "+90");
+                _gridMain.Columns.Add("Total", "الإجمالي");
+                foreach (var row in aging.Rows)
+                {
+                    _gridMain.Rows.Add(
+                        string.IsNullOrWhiteSpace(row.CustomerCode) ? "—" : row.CustomerCode,
+                        row.CustomerName,
+                        string.IsNullOrWhiteSpace(row.Phone) ? "—" : row.Phone,
+                        Money.Format(row.CurrentMinor, cur),
+                        Money.Format(row.Days31To60Minor, cur),
+                        Money.Format(row.Days61To90Minor, cur),
+                        Money.Format(row.Over90Minor, cur),
+                        Money.Format(row.TotalMinor, cur));
+                }
+                break;
+            }
+
+            case 8:
+            {
+                var log = _services.PartyStatements.GetCustomerCollectionLog(from, to);
+                _lblTableTitle.Text =
+                    $"\u200Fسجل تحصيل ديون العملاء ({log.PaymentCount} تحصيل | الإجمالي: {Money.Format(log.TotalMinor, cur)})";
+                _currentSummaryLine = $"عدد التحصيلات: {log.PaymentCount}  |  الإجمالي: {Money.Format(log.TotalMinor, cur)}";
+                _gridMain.Columns.Add("Inv", "رقم السند");
+                _gridMain.Columns.Add("Date", "التاريخ");
+                _gridMain.Columns.Add("Customer", "العميل");
+                _gridMain.Columns.Add("Account", "الحساب المالي");
+                _gridMain.Columns.Add("Emp", "الموظف");
+                _gridMain.Columns.Add("Collected", "المبلغ");
+                _gridMain.Columns.Add("Detail", "التوزيع / الملاحظة");
+                foreach (var row in log.Rows)
+                {
+                    var alloc = string.IsNullOrWhiteSpace(row.AllocationText) ? "" : row.AllocationText;
+                    if (!string.IsNullOrWhiteSpace(row.Notes))
+                        alloc = string.IsNullOrWhiteSpace(alloc) ? row.Notes! : alloc + " · " + row.Notes;
+                    _gridMain.Rows.Add(
+                        string.IsNullOrWhiteSpace(row.PaymentNumber) ? "—" : row.PaymentNumber,
+                        UtcClock.FormatLocalDateTime(row.PaidAtUtc),
+                        HumanIdRules.FormatNameWithCode(row.CustomerName, row.CustomerCode),
+                        FinancialAccountDisplay.AccountColumn(row.FinancialAccountId, row.FinancialAccountNameAr, row.FinancialAccountIsActive),
+                        HumanIdRules.FormatNameWithCode(row.EmployeeName, row.EmployeeCode),
+                        Money.Format(row.AmountMinor, cur),
+                        string.IsNullOrWhiteSpace(alloc) ? "—" : alloc);
+                }
+                break;
+            }
         }
 
         FinalizeReportGrid();
@@ -1250,6 +1335,8 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
             "Subtotal" or "Discount" or "Discounts" or "Net" or "Collected" or "Remaining"
                 or "Profit" or "Sales" or "Purchases" or "Total" or "Rev" or "Paid" => 140,
             "Method" or "Status" => 120,
+            "D0" or "D31" or "D61" or "D90" => 110,
+            "Phone" => 120,
             "Units" or "Qty" or "Invoices" or "DiscCount" or "SalesCount" or "PurchasesCount" => 100,
             _ => Math.Max(120, TextRenderer.MeasureText(header, AppTheme.FontBold(10.5f)).Width + 36)
         };

@@ -1,9 +1,9 @@
-using System.Text;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Inventory;
 using Pharmacy.Desktop.Forms;
+using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -25,6 +25,8 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnComplete;
     private readonly KryptonButton _btnCancel;
     private readonly KryptonButton _btnExport;
+    private readonly KryptonButton _btnPrintSheet;
+    private readonly KryptonButton _btnPrintReport;
     private readonly KryptonComboBox _cmbCountUnit = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140 };
     private string _displayUnitName = PackagingUnitNames.Base;
     private InventoryCountSession? _active;
@@ -50,7 +52,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         const int actionBtnH = 40;
         var top = AppTheme.CreateCardPanel(new Padding(14, 10, 14, 12));
         top.Dock = DockStyle.Top;
-        top.Height = actionBtnH + 28;
+        top.Height = actionBtnH * 2 + 28;
         top.RightToLeft = RightToLeft.No;
 
         // محايدة افتراضياً؛ اللون يظهر فقط عند التحويم/الضغط (StyleSecondary).
@@ -77,18 +79,29 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _btnExport = new KryptonButton { Text = "تصدير الفروق CSV", Enabled = false, Margin = new Padding(8, 0, 0, 0) };
         AppTheme.StyleSecondaryButton(_btnExport, 10f);
         FitBtn(_btnExport, actionBtnH, 150);
-        _btnExport.Click += (_, _) => ExportVariancesCsv();
+        _btnExport.Click += (_, _) => ExportCountReportCsv();
+
+        _btnPrintSheet = new KryptonButton { Text = "طباعة ورقة الجرد (قبل الإدخال)", Enabled = false, Margin = new Padding(8, 0, 0, 0) };
+        AppTheme.StyleSecondaryButton(_btnPrintSheet, 10f);
+        FitBtn(_btnPrintSheet, actionBtnH, 220);
+        _btnPrintSheet.Click += (_, _) => PrintBlankCountSheet();
+
+        _btnPrintReport = new KryptonButton { Text = "طباعة تقرير الجرد (بعد الإدخال)", Enabled = false, Margin = new Padding(8, 0, 0, 0) };
+        AppTheme.StyleSecondaryButton(_btnPrintReport, 10f);
+        FitBtn(_btnPrintReport, actionBtnH, 230);
+        _btnPrintReport.Click += (_, _) => PrintCountReport();
 
         var actions = new FlowLayoutPanel
         {
-            Dock = DockStyle.Right,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill,
+            AutoSize = false,
             FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
+            WrapContents = true,
             BackColor = Color.White,
             RightToLeft = RightToLeft.No
         };
+        actions.Controls.Add(_btnPrintReport);
+        actions.Controls.Add(_btnPrintSheet);
         actions.Controls.Add(_btnExport);
         actions.Controls.Add(_btnCancel);
         actions.Controls.Add(_btnComplete);
@@ -796,38 +809,71 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         }
     }
 
-    private void ExportVariancesCsv()
+    private void PrintBlankCountSheet()
     {
         if (_active is null)
             return;
-        CopyNotesFromGrid();
-        var rows = _lines.Where(l => l.ObservationAccepted && l.Variance != 0).ToList();
-        using var dlg = new SaveFileDialog
+        try
         {
-            Filter = "CSV|*.csv",
-            FileName = $"جرد-فروق-{DateTime.Today:yyyyMMdd}.csv"
-        };
-        if (dlg.ShowDialog(this) != DialogResult.OK)
-            return;
-
-        var sb = new StringBuilder();
-        sb.AppendLine("Code,Medicine,Barcode,Batch,Expiry,BookQty,CountedQty,Variance,Notes");
-        foreach (var l in rows)
-        {
-            sb.AppendLine(string.Join(",",
-                Csv(l.MedicineCode ?? ""),
-                Csv(l.MedicineArabicName),
-                Csv(l.MedicineBarcode ?? ""),
-                Csv(l.BatchNumber),
-                Csv(l.ExpiryDate),
-                l.DisplayBookQty,
-                l.CountedQty ?? l.DisplayBookQty,
-                l.Variance,
-                Csv(l.LineNotes ?? "")));
+            ReportExportHelper.PrintTablePreview(BuildBlankCountSheet(), FindForm());
         }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر الطباعة", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
 
-        File.WriteAllText(dlg.FileName, sb.ToString(), Encoding.UTF8);
-        AppTheme.ShowRtlMessage(this, "تم تصدير ملف الفروق.", "تصدير", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    private void PrintCountReport()
+    {
+        if (_active is null)
+            return;
+        var variancesOnly = AskVariancesOnly("طباعة تقرير الجرد");
+        if (variancesOnly is null)
+            return;
+        try
+        {
+            CopyNotesFromGrid();
+            ReportExportHelper.PrintTablePreview(BuildCountVarianceReport(variancesOnly.Value), FindForm());
+        }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر الطباعة", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void ExportCountReportCsv()
+    {
+        if (_active is null)
+            return;
+        var variancesOnly = AskVariancesOnly("تصدير تقرير الجرد");
+        if (variancesOnly is null)
+            return;
+        try
+        {
+            CopyNotesFromGrid();
+            var stamp = variancesOnly.Value ? "جرد-فروق" : "جرد-كامل";
+            ReportExportHelper.ExportTableToCsv(BuildCountVarianceReport(variancesOnly.Value), stamp, FindForm());
+        }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر التصدير", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    /// <summary>Yes = variances only, No = all lines, Cancel = abort.</summary>
+    private bool? AskVariancesOnly(string title)
+    {
+        var choice = AppTheme.ShowRtlMessage(this,
+            "هل تريد الفروقات فقط؟\nنعم: الفروقات فقط\nلا: كل الأسطر",
+            title,
+            MessageBoxButtons.YesNoCancel,
+            MessageBoxIcon.Question);
+        return choice switch
+        {
+            DialogResult.Yes => true,
+            DialogResult.No => false,
+            _ => null
+        };
     }
 
     private void UpdateActionState()
@@ -837,13 +883,42 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _btnComplete.Enabled = open && _isAdmin;
         _btnCancel.Enabled = open && _isAdmin;
         _btnExport.Enabled = _active is not null;
+        _btnPrintSheet.Enabled = _active is not null;
+        _btnPrintReport.Enabled = _active is not null;
     }
 
-    private static string Csv(string value)
+    public bool HasCountPrintButtonsForTests() =>
+        _btnPrintSheet.Text == "طباعة ورقة الجرد (قبل الإدخال)"
+        && _btnPrintReport.Text == "طباعة تقرير الجرد (بعد الإدخال)"
+        && _btnExport.Text == "تصدير الفروق CSV";
+
+    public ReportTable BuildBlankCountSheetForTests() => BuildBlankCountSheet();
+
+    public ReportTable BuildCountVarianceReportForTests(bool variancesOnly) => BuildCountVarianceReport(variancesOnly);
+
+    private ReportTable BuildBlankCountSheet()
     {
-        if (value.Contains('"') || value.Contains(',') || value.Contains('\n'))
-            return "\"" + value.Replace("\"", "\"\"") + "\"";
-        return value;
+        if (_active is null)
+            throw new InvalidOperationException("اختر جلسة جرد أولاً.");
+        SyncDisplayUnitFromCombo();
+        var ordered = _lines
+            .OrderBy(l => l.MedicineArabicName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(l => l.ExpiryDate, StringComparer.Ordinal)
+            .ThenBy(l => l.BatchNumber, StringComparer.Ordinal)
+            .ToList();
+        return InventoryExportTables.BuildBlankCountSheet(
+            _active,
+            ordered,
+            _displayUnitName,
+            FactorFor,
+            _services.CurrentUser?.FullName);
+    }
+
+    private ReportTable BuildCountVarianceReport(bool variancesOnly)
+    {
+        if (_active is null)
+            throw new InvalidOperationException("اختر جلسة جرد أولاً.");
+        return InventoryExportTables.BuildCountVarianceReport(_active, _lines, variancesOnly);
     }
 
     public void SelectSessionForTests(string sessionId)

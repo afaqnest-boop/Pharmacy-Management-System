@@ -18,12 +18,11 @@ public sealed class FinancialTransfersPanel : UserControl
     private readonly Label _summary = new();
     private readonly KryptonButton _btnNew = new() { Text = "تحويل جديد" };
     private readonly KryptonButton _btnReverse = new() { Text = "عكس التحويل" };
-    private readonly KryptonButton _btnShow = new() { Text = "عرض" };
-    private readonly KryptonDateTimePicker _dtFrom = new();
-    private readonly KryptonDateTimePicker _dtTo = new();
     private readonly ToolTip _tips = new();
     private List<FinancialTransfer> _transfers = [];
     private CapturedGridPager _pager = null!;
+    private DateTime _from = DateTime.Today.AddDays(-30);
+    private DateTime _to = DateTime.Today;
 
     /// <summary>Raised after a transfer or reversal is posted so sibling views can refresh balances.</summary>
     public event EventHandler? TransfersChanged;
@@ -43,32 +42,27 @@ public sealed class FinancialTransfersPanel : UserControl
         _grid.SelectionChanged += (_, _) => UpdateButtons();
         _grid.CellFormatting += FormatRow;
 
-        foreach (var btn in new[] { _btnNew, _btnReverse, _btnShow })
+        foreach (var btn in new[] { _btnNew, _btnReverse })
             AppTheme.StyleToolbarButton(btn);
         AppTheme.StyleToolbarButton(_btnNew, emphasize: true);
-        foreach (var picker in new[] { _dtFrom, _dtTo })
-        {
-            AppTheme.StyleDate(picker, 10f);
-            picker.Margin = new Padding(4, 6, 4, 0);
-        }
-        _dtTo.Value = DateTime.Today;
-        _dtFrom.Value = DateTime.Today.AddDays(-30);
 
         _btnNew.Click += (_, _) => NewTransfer();
         _btnReverse.Click += (_, _) => ReverseSelected();
-        _btnShow.Click += (_, _) => RefreshData();
 
         var toolbar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = Math.Max(_btnNew.Height, _dtFrom.Height) + 12,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false,
+            WrapContents = true,
             BackColor = Color.White,
-            Padding = new Padding(0, 2, 0, 4),
+            Padding = new Padding(0, 4, 0, 8),
             RightToLeft = RightToLeft.No
         };
-        toolbar.Controls.AddRange([_btnNew, _btnReverse, Caption("من"), _dtFrom, Caption("إلى"), _dtTo, _btnShow]);
+        _btnNew.Margin = new Padding(8, 4, 0, 4);
+        _btnReverse.Margin = new Padding(8, 4, 0, 4);
+        toolbar.Controls.AddRange([_btnNew, _btnReverse]);
 
         var card = AppTheme.CreateCardPanel(new Padding(8));
         card.Dock = DockStyle.Fill;
@@ -85,6 +79,13 @@ public sealed class FinancialTransfersPanel : UserControl
         GridPageScrollHost.Wrap(this, null, _grid);
     }
 
+    /// <summary>Uses the accounting screen period instead of a second date bar.</summary>
+    public void SetPeriod(DateTime from, DateTime to)
+    {
+        _from = from.Date <= to.Date ? from.Date : to.Date;
+        _to = from.Date <= to.Date ? to.Date : from.Date;
+    }
+
     public void RefreshData()
     {
         var user = _services.CurrentUser;
@@ -93,8 +94,8 @@ public sealed class FinancialTransfersPanel : UserControl
 
         var selectedId = Selected()?.Id;
         var cur = _services.CurrentSettings.CurrencySymbol;
-        var from = _dtFrom.Value.Date <= _dtTo.Value.Date ? _dtFrom.Value.Date : _dtTo.Value.Date;
-        var to = _dtFrom.Value.Date <= _dtTo.Value.Date ? _dtTo.Value.Date : _dtFrom.Value.Date;
+        var from = _from;
+        var to = _to;
         _transfers = _services.FinancialTransfers.List(user, from, to);
 
         _grid.DataSource = _transfers.Select(t => new
@@ -205,14 +206,4 @@ public sealed class FinancialTransfersPanel : UserControl
         var absolute = row < 0 ? -1 : _pager.AbsoluteIndex(row);
         return absolute >= 0 && absolute < _transfers.Count ? _transfers[absolute] : null;
     }
-
-    private static Label Caption(string text) => new()
-    {
-        Text = "\u200F" + text + ":",
-        AutoSize = true,
-        Font = AppTheme.FontBold(10f),
-        ForeColor = AppTheme.TextMuted,
-        Margin = new Padding(8, 10, 2, 0),
-        RightToLeft = RightToLeft.No
-    };
 }

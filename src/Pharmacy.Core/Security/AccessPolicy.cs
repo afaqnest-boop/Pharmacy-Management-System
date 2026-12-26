@@ -21,6 +21,7 @@ public static class AccessPolicy
     [
         new(AppNavKeys.SalesLog, null, [AppNavKeys.Pos]),
         new(AppNavKeys.QuickReturn, null, [AppNavKeys.Pos]),
+        new(AppNavKeys.ReturnsLog, null, [AppNavKeys.Pos, AppNavKeys.SalesLog, AppNavKeys.QuickReturn, AppNavKeys.Purchases, AppNavKeys.PurchaseReturn, AppNavKeys.Reports]),
         new(AppNavKeys.DebtCollection, null, [AppNavKeys.Customers]),
         new(AppNavKeys.PurchaseReturn, null, [AppNavKeys.Purchases]),
         new(AppNavKeys.Reports, UserRoles.Admin, []),

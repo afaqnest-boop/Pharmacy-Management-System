@@ -4,6 +4,7 @@ using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Inventory;
 using Pharmacy.Desktop.Forms;
+using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -97,9 +98,23 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         FitActionButton(_btnDelete, actionBtnH, 80);
         _btnDelete.Click += (_, _) => DeleteSelectedMedicine();
 
+        var btnPrint = new KryptonButton { Text = "طباعة المخزون", Margin = new Padding(actionGap, 0, 0, 0) };
+        AppTheme.StyleSecondaryButton(btnPrint, 9.5f);
+        FitActionButton(btnPrint, actionBtnH, 130);
+        btnPrint.Click += (_, _) => PrintCurrentInventory();
+
+        var btnExport = new KryptonButton { Text = "تصدير CSV", Margin = new Padding(actionGap, 0, 0, 0) };
+        AppTheme.StyleSecondaryButton(btnExport, 9.5f);
+        FitActionButton(btnExport, actionBtnH, 110);
+        btnExport.Click += (_, _) => ExportCurrentInventory();
+
         // RightToLeft flow: first added appears on the right.
         topFlow.Controls.Add(WrapField("بحث", _txtSearch, 250));
         topFlow.Controls.Add(WrapField("عرض", _cmbFilter, 220));
+        AlignButtonToFields(btnPrint, actionBtnH);
+        AlignButtonToFields(btnExport, actionBtnH);
+        topFlow.Controls.Add(btnPrint);
+        topFlow.Controls.Add(btnExport);
         if (isAdmin)
         {
             AlignButtonToFields(btnAdd, actionBtnH);
@@ -243,6 +258,57 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
     {
         _allMedicines = _services.Medicines.Search(activeOnly: false);
         ApplyFilter();
+    }
+
+    public bool HasPrintAndExportButtonsForTests() =>
+        Flatten(this).OfType<KryptonButton>().Any(b => b.Text == "طباعة المخزون")
+        && Flatten(this).OfType<KryptonButton>().Any(b => b.Text == "تصدير CSV");
+
+    public ReportTable BuildInventoryExportTableForTests() => BuildInventoryExportTable();
+
+    public void SearchForTests(string query) => _txtSearch.Text = query;
+
+    private void PrintCurrentInventory()
+    {
+        try
+        {
+            ReportExportHelper.PrintTablePreview(BuildInventoryExportTable(), FindForm());
+        }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر الطباعة", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void ExportCurrentInventory()
+    {
+        try
+        {
+            ReportExportHelper.ExportTableToCsv(BuildInventoryExportTable(), "المخزون", FindForm());
+        }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر التصدير", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private ReportTable BuildInventoryExportTable()
+    {
+        var filterLabel = _cmbFilter.SelectedItem?.ToString() ?? "جميع الأدوية";
+        var search = _txtSearch.Text.Trim();
+        if (!string.IsNullOrWhiteSpace(search))
+            filterLabel += $" — بحث: {search}";
+        return InventoryExportTables.BuildInventoryList(_services, _filteredMedicines, filterLabel);
+    }
+
+    private static IEnumerable<Control> Flatten(Control root)
+    {
+        yield return root;
+        foreach (Control child in root.Controls)
+        {
+            foreach (var nested in Flatten(child))
+                yield return nested;
+        }
     }
 
     private void ApplyFilter()

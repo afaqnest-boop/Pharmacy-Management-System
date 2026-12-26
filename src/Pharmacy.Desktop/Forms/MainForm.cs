@@ -289,16 +289,17 @@ public sealed class MainForm : Form
         AddNav(_navPanel, AppNavKeys.Pos, "\uE7BF", "نقطة البيع");
         AddNav(_navPanel, AppNavKeys.SalesLog, "\uE81C", "سجل المبيعات");
         AddNav(_navPanel, AppNavKeys.QuickReturn, "\uE7A7", "مرتجع سريع");
+        AddNav(_navPanel, AppNavKeys.ReturnsLog, "\uE8A5", "سجل المرتجعات");
         AddNav(_navPanel, AppNavKeys.DebtCollection, "\uE8CB", "تحصيل ديون العملاء");
         AddNav(_navPanel, AppNavKeys.Customers, "\uE77B", "العملاء");
         AddNav(_navPanel, AppNavKeys.Cashbox, "\uE8C7", "الصندوق");
 
         AddNavSection(_navPanel, "stock", "المخزون والتوريد");
         AddNav(_navPanel, AppNavKeys.Inventory, "\uE8F1", "المخزون");
-        AddNav(_navPanel, AppNavKeys.InventoryCount, "\uE9D9", "الجرد");
         AddNav(_navPanel, AppNavKeys.Purchases, "\uE7B8", "المشتريات");
         AddNav(_navPanel, AppNavKeys.PurchaseReturn, "\uE7A7", "مرتجع للموردين");
         AddNav(_navPanel, AppNavKeys.Suppliers, "\uE716", "الموردون");
+        AddNav(_navPanel, AppNavKeys.InventoryCount, "\uE9D9", "الجرد");
 
         AddNavSection(_navPanel, "admin", "الإدارة");
         AddNav(_navPanel, AppNavKeys.Reports, "\uE9D2", "التقارير");
@@ -787,6 +788,7 @@ public sealed class MainForm : Form
             "pos" => ("نقطة البيع", "مسح الباركود أو البحث عن الدواء"),
             "sales-log" => ("سجل المبيعات", "البحث في الفواتير وعرض تفاصيلها وإعادة طباعتها"),
             "quick-return" => ("مرتجع سريع", "إرجاع أصناف مدفوعة بالكامل مع خصم دين اختياري"),
+            "returns-log" => ("سجل المرتجعات", "مرتجعات الفواتير والمرتجع السريع ومرتجعات المشتريات"),
             "customer-debt-collection" => ("تحصيل ديون العملاء", "تحصيل الدين المستحق دون اختيار فاتورة"),
             "inventory" => ("المخزون", "الأدوية والتشغيلات والصلاحية"),
             "inventory-count" => ("الجرد", "مطابقة الكمية الدفترية مع الفعلي وتسوية الفروقات"),
@@ -818,6 +820,7 @@ public sealed class MainForm : Form
                 "pos" => new PosControl(_services),
                 "sales-log" => new SalesHistoryPanel(_services),
                 "quick-return" => new QuickSaleReturnControl(_services),
+                "returns-log" => new ReturnsLogControl(_services),
                 "customer-debt-collection" => new CustomerDebtCollectionControl(_services),
                 "inventory" => new InventoryControl(_services),
                 "inventory-count" => new InventoryCountControl(_services),
@@ -851,8 +854,8 @@ public sealed class MainForm : Form
 
     private static readonly (string Title, string[] Keys)[] MenuGroups =
     [
-        ("التشغيل", [AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.SalesLog, AppNavKeys.QuickReturn, AppNavKeys.DebtCollection, AppNavKeys.Customers, AppNavKeys.Cashbox]),
-        ("المخزون والتوريد", [AppNavKeys.Inventory, AppNavKeys.Suppliers, AppNavKeys.InventoryCount, AppNavKeys.Purchases, AppNavKeys.PurchaseReturn]),
+        ("التشغيل", [AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.SalesLog, AppNavKeys.QuickReturn, AppNavKeys.ReturnsLog, AppNavKeys.DebtCollection, AppNavKeys.Customers, AppNavKeys.Cashbox]),
+        ("المخزون والتوريد", [AppNavKeys.Inventory, AppNavKeys.Purchases, AppNavKeys.PurchaseReturn, AppNavKeys.Suppliers, AppNavKeys.InventoryCount]),
         ("الإدارة", [AppNavKeys.Reports, AppNavKeys.Accounting, AppNavKeys.Users, AppNavKeys.Settings])
     ];
 

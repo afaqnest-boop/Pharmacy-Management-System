@@ -12,6 +12,10 @@ public sealed class SupplierReturnNavUiTests
     [Fact]
     public void Sidebar_OpensExistingSupplierReturnWorkflow_BelowPurchases()
     {
+        Assert.Equal(
+            [AppNavKeys.Inventory, AppNavKeys.Purchases, AppNavKeys.PurchaseReturn, AppNavKeys.Suppliers, AppNavKeys.InventoryCount],
+            AppNavKeys.StockSupplyKeys);
+
         Run(services =>
         {
             var admin = services.CurrentUser!;
@@ -38,13 +42,23 @@ public sealed class SupplierReturnNavUiTests
             main.ToggleNavSectionForTests("المخزون والتوريد");
             Application.DoEvents();
 
+            var inventory = Nav(main, "nav_inventory");
             var purchases = Nav(main, "nav_purchases");
             var returns = Nav(main, "nav_purchase-return");
             var suppliers = Nav(main, "nav_suppliers");
+            var count = Nav(main, "nav_inventory-count");
             Assert.Equal("مرتجع للموردين", returns.Label);
             Assert.True(returns.Visible);
+            Assert.True(purchases.Top > inventory.Top);
             Assert.True(returns.Top > purchases.Top);
             Assert.True(suppliers.Top > returns.Top);
+            Assert.True(count.Top > suppliers.Top);
+
+            var menu = main.Controls.OfType<Control>().SelectMany(Flatten).OfType<MenuStrip>().Single(m => m.Name == "main_menu");
+            var stockMenu = menu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "المخزون والتوريد");
+            Assert.Equal(
+                [AppNavKeys.Inventory, AppNavKeys.Purchases, AppNavKeys.PurchaseReturn, AppNavKeys.Suppliers, AppNavKeys.InventoryCount],
+                stockMenu.DropDownItems.OfType<ToolStripMenuItem>().Select(i => (string)i.Tag!).ToArray());
 
             main.SetNavSearchForTests("مرتجع للموردين");
             Application.DoEvents();

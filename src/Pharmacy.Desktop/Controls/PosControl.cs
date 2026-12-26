@@ -116,6 +116,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _txtQuick.CueHint.TextH = PaletteRelativeAlign.Near;
         _txtQuick.TextChanged += (_, _) => FilterCatalogGrid();
         _txtQuick.KeyDown += QuickKeyDown;
+        _txtQuick.Enter += (_, _) => BeginInvoke(ReopenPreviousSearch);
+        _txtQuick.Click += (_, _) => ReopenPreviousSearch();
         _txtQuick.Leave += (_, _) =>
         {
             if (IsHandleCreated)
@@ -301,6 +303,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _gridCart.EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2;
         _gridCart.Columns.Add("LineId", "LineId");
         _gridCart.Columns["LineId"]!.Visible = false;
+        _gridCart.Columns.Add("Code", "الرمز");
         _gridCart.Columns.Add("Name", "الصنف");
         var unitCol = new DataGridViewComboBoxColumn
         {
@@ -316,14 +319,18 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _gridCart.Columns.Add("UnitPrice", "السعر");
         _gridCart.Columns.Add("Total", "الإجمالي");
         _gridCart.Columns["BaseEq"]!.Visible = false;
-        _gridCart.Columns["Name"]!.FillWeight = 36;
+        _gridCart.Columns["Code"]!.FillWeight = 14;
+        _gridCart.Columns["Code"]!.MinimumWidth = 92;
+        _gridCart.Columns["Name"]!.FillWeight = 32;
         _gridCart.Columns["Unit"]!.FillWeight = 16;
         _gridCart.Columns["Qty"]!.FillWeight = 14;
         _gridCart.Columns["Qty"]!.MinimumWidth = 84;
         _gridCart.Columns["UnitPrice"]!.FillWeight = 17;
         _gridCart.Columns["Total"]!.FillWeight = 17;
-        // Name is editable only on the trailing entry row; RenderCart locks it on item rows.
+        // Code and Name are editable only on the trailing entry row; RenderCart locks them on item rows.
+        _gridCart.Columns["Code"]!.ReadOnly = false;
         _gridCart.Columns["Name"]!.ReadOnly = false;
+        _gridCart.Columns["Code"]!.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
         _gridCart.Columns["Unit"]!.ReadOnly = false;
         _gridCart.Columns["Qty"]!.ReadOnly = false;
         _gridCart.Columns["Qty"]!.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
@@ -599,7 +606,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _gridCart.Rows.Count > 0 && Equals(_gridCart.Rows[^1].Tag, EntryRowTag) ? _gridCart.Rows[^1] : null;
 
     private static bool IsEntryCell(DataGridViewCell? cell) =>
-        cell is not null && cell.RowIndex >= 0 && Equals(cell.OwningRow?.Tag, EntryRowTag) && cell.OwningColumn?.Name == "Name";
+        cell is not null && cell.RowIndex >= 0 && Equals(cell.OwningRow?.Tag, EntryRowTag)
+        && cell.OwningColumn?.Name is "Name" or "Code";
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool EntryInputFocused =>
@@ -646,7 +654,10 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _gridCart.CancelEdit();
         _gridCart.EndEdit();
         if (EntryRow is { } entry)
+        {
             entry.Cells["Name"].Value = null;
+            entry.Cells["Code"].Value = null;
+        }
         if (text.Length == 0)
         {
             FocusBarcodeInput();
@@ -695,8 +706,10 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             return;
         e.PaintBackground(e.ClipBounds, false);
         var bounds = Rectangle.Inflate(e.CellBounds, -(EntryInset + 2), 0);
-        TextRenderer.DrawText(e.Graphics, EntryHint, AppTheme.FontRegular(10.5f), bounds, AppTheme.TextMuted,
-            TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        var codeCell = cell.OwningColumn?.Name == "Code";
+        TextRenderer.DrawText(e.Graphics, codeCell ? "رمز ثم Enter" : EntryHint, AppTheme.FontRegular(10.5f), bounds, AppTheme.TextMuted,
+            (codeCell ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Right | TextFormatFlags.RightToLeft)
+            | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
         e.Handled = true;
     }
 
@@ -761,18 +774,25 @@ public sealed class PosControl : UserControl, IRefreshableScreen
     {
         _catalogCache = _services.Medicines.Search(activeOnly: true);
         _unitsCache.Clear();
-        FilterCatalogGrid();
+        if (_txtQuick.Text.Trim().Length == 0 && _lastSearchQuery.Length > 0)
+            FilterCatalogGrid(_lastSearchQuery, show: false);
+        else
+            FilterCatalogGrid();
         UpdateTotalsDisplay();
         FocusBarcodeInput();
     }
 
-    private void FilterCatalogGrid()
+    private string _lastSearchQuery = "";
+
+    private void FilterCatalogGrid() => FilterCatalogGrid(_txtQuick.Text.Trim(), show: true);
+
+    private void FilterCatalogGrid(string q, bool show)
     {
-        var q = _txtQuick.Text.Trim();
         var cur = _services.CurrentSettings.CurrencySymbol;
         IEnumerable<Medicine> filtered = [];
         if (!string.IsNullOrWhiteSpace(q))
         {
+            _lastSearchQuery = q;
             var normalizedQuery = HumanIdRules.NormalizeSearchQuery(q);
             filtered = _catalogCache.Where(m =>
                 HumanIdRules.MatchesCode(m.Code, q, HumanIdRules.MedicinePrefix) ||
@@ -807,7 +827,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
         _catalogPager.Capture(resetPage: true);
         ShowCatalogEmpty(_catalogMatches.Count == 0);
-        ShowSuggestions(!string.IsNullOrWhiteSpace(q));
+        ShowSuggestions(show && !string.IsNullOrWhiteSpace(q));
         if (_gridCatalog.Rows.Count > 0)
         {
             _gridCatalog.ClearSelection();
@@ -1297,6 +1317,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 var idx = _gridCart.Rows.Add();
                 var row = _gridCart.Rows[idx];
                 row.Cells["LineId"].Value = line.LineId;
+                row.Cells["Code"].Value = string.IsNullOrWhiteSpace(line.MedicineCode) ? "-" : line.MedicineCode;
+                row.Cells["Code"].ReadOnly = true;
                 row.Cells["Name"].Value = line.ArabicName;
                 row.Cells["Name"].ReadOnly = true;
 
@@ -1322,11 +1344,12 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 }
             }
 
-            // Trailing blank row: the scan / type target. Only its Name cell is editable.
+            // Trailing blank row: type a code in «الرمز», or a barcode / name in «الصنف».
             var entry = _gridCart.Rows[_gridCart.Rows.Add()];
             entry.Tag = EntryRowTag;
             foreach (DataGridViewCell cell in entry.Cells)
-                cell.ReadOnly = cell.OwningColumn?.Name != "Name";
+                cell.ReadOnly = cell.OwningColumn?.Name is not ("Name" or "Code");
+            entry.Cells["Code"].Style.Padding = new Padding(EntryInset, 0, EntryInset, 0);
             entry.Cells["Name"].Style.Padding = new Padding(EntryInset, 0, EntryInset, 0);
         }
         finally
@@ -1652,6 +1675,40 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _suggestPanel.Visible = show;
         if (show)
             PlaceSuggestions();
+    }
+
+    /// <summary>Clicking the search box brings back the last result list, even after the box was cleared.</summary>
+    private void ReopenPreviousSearch()
+    {
+        if (IsDisposed || !_txtQuick.Focused)
+            return;
+        var current = _txtQuick.Text.Trim();
+        if (current.Length == 0 && _lastSearchQuery.Length > 0)
+        {
+            _txtQuick.Text = _lastSearchQuery;
+            _txtQuick.SelectionStart = _txtQuick.TextLength;
+            _txtQuick.SelectionLength = 0;
+            return;
+        }
+
+        if (current.Length > 0 && !_suggestPanel.Visible)
+            FilterCatalogGrid();
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string LastSearchQueryForTests => _lastSearchQuery;
+
+    /// <summary>Types a medicine code into the entry row's «الرمز» cell and presses Enter.</summary>
+    public void EnterCodeForTests(string code)
+    {
+        if (EntryRow is not { } entry)
+            return;
+        _gridCart.Focus();
+        _gridCart.CurrentCell = entry.Cells["Code"];
+        _gridCart.BeginEdit(true);
+        if (_gridCart.EditingControl is TextBox box)
+            box.Text = code;
+        CommitEntry();
     }
 
     private void HideSuggestionsUnlessFocused()

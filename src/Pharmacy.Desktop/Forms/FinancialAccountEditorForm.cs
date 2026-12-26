@@ -33,6 +33,7 @@ public sealed class FinancialAccountEditorForm : KryptonForm
     private readonly string _actingUserId;
     private readonly Func<FinancialAccountCreateRequest, FinancialAccount>? _create;
     private readonly Func<FinancialAccountUpdateRequest, FinancialAccount>? _update;
+    private readonly IReadOnlyList<string> _kindChoices;
 
     public string ClientRequestId { get; } = Guid.NewGuid().ToString("D");
     public FinancialAccount? Result { get; private set; }
@@ -60,10 +61,18 @@ public sealed class FinancialAccountEditorForm : KryptonForm
     public string CodeSubtitleText => _lblSubtitle.Text.TrimStart('\u200F');
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<string> KindChoices => _kindChoices;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string SelectedKind
     {
-        get => _cmbKind.SelectedIndex >= 0 ? FinancialAccountRules.Kinds[_cmbKind.SelectedIndex] : FinancialAccountKinds.Other;
-        set => _cmbKind.SelectedIndex = Math.Max(0, FinancialAccountRules.Kinds.ToList().IndexOf(value));
+        get => _cmbKind.SelectedIndex >= 0 && _cmbKind.SelectedIndex < _kindChoices.Count
+            ? _kindChoices[_cmbKind.SelectedIndex]
+            : FinancialAccountKinds.Other;
+        set
+        {
+            var index = _kindChoices.ToList().IndexOf(value);
+            _cmbKind.SelectedIndex = index >= 0 ? index : 0;
+        }
     }
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -101,6 +110,7 @@ public sealed class FinancialAccountEditorForm : KryptonForm
         _actingUserId = actingUserId;
         _create = create;
         _update = update;
+        _kindChoices = editing is null ? FinancialAccountRules.CreatableKinds : FinancialAccountRules.Kinds;
 
         Text = editing is null ? "حساب مالي جديد" : "تعديل الحساب المالي";
         StartPosition = FormStartPosition.CenterParent;
@@ -126,7 +136,7 @@ public sealed class FinancialAccountEditorForm : KryptonForm
 
         AppTheme.StyleCombo(_cmbKind, 10.5f);
         _cmbKind.DropDownStyle = ComboBoxStyle.DropDownList;
-        _cmbKind.Items.AddRange(FinancialAccountRules.Kinds.Select(k => (object)FinancialAccountKinds.DisplayName(k)).ToArray());
+        _cmbKind.Items.AddRange(_kindChoices.Select(k => (object)FinancialAccountKinds.DisplayName(k)).ToArray());
         _cmbKind.Dock = DockStyle.Fill;
 
         AppTheme.StyleCombo(_cmbDefault, 10.5f);
@@ -276,7 +286,17 @@ public sealed class FinancialAccountEditorForm : KryptonForm
         try
         {
             SubmitCount++;
-            Result = _editing is null ? _create!(BuildCreateRequest()) : _update!(BuildUpdateRequest());
+            if (_editing is null)
+            {
+                var created = BuildCreateRequest();
+                if (string.Equals(created.Kind, FinancialAccountKinds.Cash, StringComparison.Ordinal))
+                    throw new ArgumentException(FinancialAccountRules.ExtraCashAccountMessage);
+                Result = _create!(created);
+            }
+            else
+            {
+                Result = _update!(BuildUpdateRequest());
+            }
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
         {
@@ -295,6 +315,8 @@ public sealed class FinancialAccountEditorForm : KryptonForm
         if (_editing is null)
         {
             var request = BuildCreateRequest();
+            if (string.Equals(request.Kind, FinancialAccountKinds.Cash, StringComparison.Ordinal))
+                throw new ArgumentException(FinancialAccountRules.ExtraCashAccountMessage);
             FinancialAccountRules.NormalizeAndValidate(request);
             var lines = new List<string>
             {

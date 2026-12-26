@@ -577,6 +577,17 @@ public sealed partial class SalesRepository
         return record;
     }
 
+    public SaleReturnRecord? GetSaleReturn(string returnId)
+    {
+        if (string.IsNullOrWhiteSpace(returnId))
+            return null;
+        using var conn = _factory.OpenConnection();
+        using var tx = conn.BeginTransaction();
+        var record = LoadReturnInTx(conn, tx, returnId.Trim());
+        tx.Commit();
+        return record;
+    }
+
     /// <summary>
     /// Read model for the return screen. Line order and expiry match <see cref="PostSaleReturn"/>.
     /// </summary>

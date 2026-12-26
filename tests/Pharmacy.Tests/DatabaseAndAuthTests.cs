@@ -25,6 +25,8 @@ public sealed class TestDatabaseFixture : IDisposable
     public CustomerRepository Customers { get; }
     public SalesRepository Sales { get; }
     public ReportRepository Reports { get; }
+    public PartyStatementRepository PartyStatements { get; }
+    public ReturnsLogRepository ReturnsLog { get; }
     public SyncRepository SyncRepo { get; }
     public User Admin { get; }
 
@@ -45,6 +47,8 @@ public sealed class TestDatabaseFixture : IDisposable
         Customers = new CustomerRepository(Factory, UnitOfWork);
         Sales = new SalesRepository(Factory, UnitOfWork);
         Reports = new ReportRepository(Factory);
+        PartyStatements = new PartyStatementRepository(Factory);
+        ReturnsLog = new ReturnsLogRepository(Factory);
         SyncRepo = new SyncRepository(Factory, UnitOfWork);
         Admin = Users.Authenticate("admin", "1234")
             ?? throw new InvalidOperationException("المستخدم التجريبي admin غير موجود.");

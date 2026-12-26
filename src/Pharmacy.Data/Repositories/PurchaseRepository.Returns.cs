@@ -130,6 +130,17 @@ public sealed partial class PurchaseRepository
         });
     }
 
+    public PurchaseReturnRecord? GetPurchaseReturn(string returnId)
+    {
+        if (string.IsNullOrWhiteSpace(returnId))
+            return null;
+        using var conn = _factory.OpenConnection();
+        using var tx = conn.BeginTransaction();
+        var record = LoadPurchaseReturn(conn, tx, returnId.Trim());
+        tx.Commit();
+        return record;
+    }
+
     public PurchaseReturnWorkspace? GetPurchaseReturnWorkspace(string purchaseId)
     {
         using var conn = _factory.OpenConnection();

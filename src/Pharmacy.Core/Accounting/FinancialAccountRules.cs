@@ -20,10 +20,20 @@ public static class FinancialAccountRules
     public const string NotFoundMessage = "الحساب المالي غير موجود.";
     public const string OpeningNotPostedMessage = "تعذر ترحيل القيد الافتتاحي في دفتر اليومية (المحاسبة غير مفعّلة). لم يُنشأ الحساب.";
     public const string DuplicateNameMessage = "يوجد حساب مالي نشط بنفس الاسم.";
+    public const string ExtraCashAccountMessage = "الصندوق الرئيسي هو الحساب النقدي الوحيد. لا يمكن إنشاء حساب نقدي إضافي.";
 
     public static IReadOnlyList<string> Kinds { get; } =
     [
         FinancialAccountKinds.Cash,
+        FinancialAccountKinds.Bank,
+        FinancialAccountKinds.Card,
+        FinancialAccountKinds.Wallet,
+        FinancialAccountKinds.Other
+    ];
+
+    /// <summary>Kinds offered when creating a new account. Cash stays reserved for the shared cashbox.</summary>
+    public static IReadOnlyList<string> CreatableKinds { get; } =
+    [
         FinancialAccountKinds.Bank,
         FinancialAccountKinds.Card,
         FinancialAccountKinds.Wallet,

@@ -452,3 +452,138 @@ public sealed class EmployeeCashRow
     public int MovementCount { get; set; }
     public long CountDifferenceMinor { get; set; }
 }
+
+public sealed class UnifiedLedgerQuery
+{
+    public DateTime From { get; set; }
+    public DateTime To { get; set; }
+    /// <summary>Null or empty means every financial account. <c>1110</c> selects the shared cashbox.</summary>
+    public string? FinancialAccountId { get; set; }
+    public string? SourceType { get; set; }
+    public string? Search { get; set; }
+}
+
+public sealed class UnifiedLedgerRow
+{
+    public string JournalLineId { get; set; } = string.Empty;
+    public string EntryDateUtc { get; set; } = string.Empty;
+    public string BusinessDate { get; set; } = string.Empty;
+    public long JournalSeq { get; set; }
+    public string FinancialAccountId { get; set; } = string.Empty;
+    public string FinancialAccountCode { get; set; } = string.Empty;
+    public string AccountCode { get; set; } = string.Empty;
+    public string AccountNameAr { get; set; } = string.Empty;
+    public long DebitMinor { get; set; }
+    public long CreditMinor { get; set; }
+    public long RunningBalanceMinor { get; set; }
+    public string Description { get; set; } = string.Empty;
+    public string SourceType { get; set; } = string.Empty;
+    public string SourceId { get; set; } = string.Empty;
+    public string ReferenceNumber { get; set; } = string.Empty;
+    public string ResponsibleName { get; set; } = string.Empty;
+    public bool IsInternalTransfer { get; set; }
+}
+
+public sealed class PeriodStatementRow
+{
+    public string FinancialAccountId { get; set; } = string.Empty;
+    public string FinancialAccountCode { get; set; } = string.Empty;
+    public string AccountCode { get; set; } = string.Empty;
+    public string AccountNameAr { get; set; } = string.Empty;
+    public long OpeningMinor { get; set; }
+    public long InMinor { get; set; }
+    public long OutMinor { get; set; }
+    public long TransferInMinor { get; set; }
+    public long TransferOutMinor { get; set; }
+    public long ClosingMinor { get; set; }
+}
+
+public sealed class UnifiedLedgerResult
+{
+    public long OpeningMinor { get; set; }
+    public long InMinor { get; set; }
+    public long OutMinor { get; set; }
+    public long TransferInMinor { get; set; }
+    public long TransferOutMinor { get; set; }
+    public long InternalTransferTotalMinor { get; set; }
+    public long ClosingMinor { get; set; }
+    public List<UnifiedLedgerRow> Rows { get; set; } = [];
+    public List<PeriodStatementRow> PeriodRows { get; set; } = [];
+}
+
+public static class JournalSourceLabels
+{
+    public static string DisplayName(string? sourceType) => sourceType switch
+    {
+        JournalSourceTypes.Sale => "بيع",
+        JournalSourceTypes.SalePayment => "تحصيل",
+        JournalSourceTypes.SaleVoid => "إلغاء بيع",
+        JournalSourceTypes.SaleReturn => "مردود بيع",
+        JournalSourceTypes.QuickSaleReturn => "مردود سريع",
+        JournalSourceTypes.Purchase => "مشتريات",
+        JournalSourceTypes.PurchasePayment => "سداد مورد",
+        JournalSourceTypes.PurchaseReturn => "مردود مشتريات",
+        JournalSourceTypes.StockMovement => "حركة مخزون",
+        JournalSourceTypes.CashVoucher => "سند صندوق",
+        JournalSourceTypes.CashReconciliation => "مطابقة صندوق",
+        JournalSourceTypes.Opening => "افتتاح",
+        JournalSourceTypes.CustomerOpeningDebt => "دين افتتاحي",
+        JournalSourceTypes.SupplierOpeningBalance => "رصيد مورد افتتاحي",
+        JournalSourceTypes.FinancialAccountOpening => "افتتاح حساب مالي",
+        JournalSourceTypes.FinancialTransfer => "تحويل مالي",
+        _ => sourceType ?? ""
+    };
+}
+
+/// <summary>Builds CSV text from the unified ledger so export uniqueness can be asserted without a file dialog.</summary>
+public static class UnifiedLedgerExport
+{
+    public static string ToCsv(UnifiedLedgerResult result, string? currencySymbol = null)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("التاريخ,الحساب,رمز_الحساب,المصدر,المرجع,البيان,مدين,دائن,الرصيد,الموظف");
+        foreach (var row in result.Rows)
+        {
+            sb.AppendLine(string.Join(",",
+                Csv(row.BusinessDate),
+                Csv(row.AccountNameAr),
+                Csv(row.AccountCode),
+                Csv(JournalSourceLabels.DisplayName(row.SourceType)),
+                Csv(row.ReferenceNumber),
+                Csv(row.Description),
+                Csv(Pharmacy.Core.Common.Money.Format(row.DebitMinor, currencySymbol)),
+                Csv(Pharmacy.Core.Common.Money.Format(row.CreditMinor, currencySymbol)),
+                Csv(Pharmacy.Core.Common.Money.Format(row.RunningBalanceMinor, currencySymbol)),
+                Csv(row.ResponsibleName)));
+        }
+
+        return sb.ToString();
+    }
+
+    public static string PeriodToCsv(UnifiedLedgerResult result, string? currencySymbol = null)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("الحساب,رمز_الحساب,افتتاحي,وارد,صادر,تحويل_وارد,تحويل_صادر,ختامي");
+        foreach (var row in result.PeriodRows)
+        {
+            sb.AppendLine(string.Join(",",
+                Csv(row.AccountNameAr),
+                Csv(row.AccountCode),
+                Csv(Pharmacy.Core.Common.Money.Format(row.OpeningMinor, currencySymbol)),
+                Csv(Pharmacy.Core.Common.Money.Format(row.InMinor, currencySymbol)),
+                Csv(Pharmacy.Core.Common.Money.Format(row.OutMinor, currencySymbol)),
+                Csv(Pharmacy.Core.Common.Money.Format(row.TransferInMinor, currencySymbol)),
+                Csv(Pharmacy.Core.Common.Money.Format(row.TransferOutMinor, currencySymbol)),
+                Csv(Pharmacy.Core.Common.Money.Format(row.ClosingMinor, currencySymbol))));
+        }
+
+        return sb.ToString();
+    }
+
+    private static string Csv(string value)
+    {
+        if (value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r'))
+            return $"\"{value.Replace("\"", "\"\"")}\"";
+        return value;
+    }
+}

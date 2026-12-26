@@ -56,6 +56,9 @@ public sealed class SalesCheckoutService
     public SaleReturnWorkspace? GetSaleReturnWorkspace(string saleId) =>
         _sales.GetSaleReturnWorkspace(saleId);
 
+    public SaleReturnRecord? GetSaleReturn(string returnId) =>
+        _sales.GetSaleReturn(returnId);
+
     public bool HasPostedReturn(string saleId) =>
         _sales.HasPostedReturn(saleId);
 
@@ -70,4 +73,7 @@ public sealed class SalesCheckoutService
 
     public QuickSaleReturnRecord PostQuickSaleReturn(QuickSaleReturnRequest request) =>
         _sales.PostQuickSaleReturn(request);
+
+    public QuickSaleReturnRecord? GetQuickSaleReturn(string returnId) =>
+        _sales.GetQuickSaleReturn(returnId);
 }

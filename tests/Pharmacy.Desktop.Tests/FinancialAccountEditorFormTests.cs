@@ -22,13 +22,15 @@ public sealed class FinancialAccountEditorFormTests
             using var form = FinancialAccountEditorForm.ForCreate(SystemAccounts, "ر.ي", "admin", _ => throw new InvalidOperationException());
             Assert.True(form.IsCreateMode);
             Assert.Equal(FinancialAccountKinds.Bank, form.SelectedKind);
+            Assert.DoesNotContain(FinancialAccountKinds.Cash, form.KindChoices);
             Assert.True(form.BankDetailsEnabled);
             Assert.True(form.KindEditable);
             Assert.True(form.OpeningEditable);
             Assert.False(form.AllowNegativeBalance);
 
             form.SelectedKind = FinancialAccountKinds.Cash;
-            Assert.False(form.BankDetailsEnabled);
+            Assert.Equal(FinancialAccountKinds.Bank, form.SelectedKind);
+            Assert.True(form.BankDetailsEnabled);
             form.SelectedKind = FinancialAccountKinds.Wallet;
             Assert.True(form.BankDetailsEnabled);
             form.SelectedKind = FinancialAccountKinds.Card;
