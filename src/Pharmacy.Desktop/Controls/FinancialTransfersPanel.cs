@@ -41,6 +41,7 @@ public sealed class FinancialTransfersPanel : UserControl
         _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
         _grid.SelectionChanged += (_, _) => UpdateButtons();
         _grid.CellFormatting += FormatRow;
+        GridCopyHelper.Attach(_grid, openOnDoubleClick: true);
 
         foreach (var btn in new[] { _btnNew, _btnReverse })
             AppTheme.StyleToolbarButton(btn);
@@ -105,7 +106,7 @@ public sealed class FinancialTransfersPanel : UserControl
             المرجع = t.Reference ?? "—",
             من = HumanIdRules.FormatNameWithCode(t.FromAccountName, t.FromAccountCode),
             إلى = HumanIdRules.FormatNameWithCode(t.ToAccountName, t.ToAccountCode),
-            المبلغ = Money.Format(t.AmountMinor, cur),
+            المبلغ = Amount(t, cur),
             الموظف = t.ResponsibleFullName,
             الحالة = Status(t)
         }).ToList();
@@ -123,6 +124,12 @@ public sealed class FinancialTransfersPanel : UserControl
         _summary.Text = $"\u200Fالتحويلات بين الحسابات المالية · {_transfers.Count} حركة · من {from:yyyy-MM-dd} إلى {to:yyyy-MM-dd}";
         UpdateButtons();
     }
+
+    /// <summary>One amount, or what went out and what came in when the currencies differ.</summary>
+    internal static string Amount(FinancialTransfer t, string baseSymbol) =>
+        t.ReceivedMinor is { } received && !ExchangeRules.SameCurrency(t.FromCurrencyCode, t.ToCurrencyCode)
+            ? $"{Money.Format(t.AmountMinor, t.FromCurrencyCode ?? baseSymbol)} ← {Money.Format(received, t.ToCurrencyCode ?? baseSymbol)}"
+            : Money.Format(t.AmountMinor, t.FromCurrencyCode ?? baseSymbol);
 
     internal static string Status(FinancialTransfer t) =>
         t.IsReversal ? $"عكس لـ {t.ReversesTransferNumber}"
@@ -142,7 +149,8 @@ public sealed class FinancialTransfersPanel : UserControl
             services.Cashbox.GetSnapshot().IsOpened,
             services.CurrentSettings.CurrencySymbol,
             user.Id,
-            services.FinancialTransfers.Create);
+            services.FinancialTransfers.Create,
+            services.FinancialAccounts.LastRate);
         return form.ShowDialog(owner) == DialogResult.OK ? form.Result : null;
     }
 

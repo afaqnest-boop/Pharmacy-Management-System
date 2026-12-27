@@ -1,4 +1,6 @@
+using Pharmacy.Data.Accounting;
 using Microsoft.Data.Sqlite;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Reports;
@@ -20,7 +22,26 @@ public sealed class PartyStatementRepository
         _factory = factory;
     }
 
-    public PartyStatement GetSupplierStatement(string supplierId, DateTime localFrom, DateTime localTo)
+    /// <summary>Foreign currencies this supplier was ever owed in.</summary>
+    public IReadOnlyList<string> GetSupplierForeignCurrencies(string supplierId)
+    {
+        using var conn = _factory.OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT CurrencyCode FROM Purchases WHERE SupplierId = @Id AND CurrencyCode IS NOT NULL
+            UNION SELECT CurrencyCode FROM SupplierOpeningBalances WHERE SupplierId = @Id AND CurrencyCode IS NOT NULL
+            ORDER BY 1;
+            """;
+        cmd.Parameters.AddWithValue("@Id", supplierId);
+        var list = new List<string>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+            list.Add(reader.GetString(0));
+        return list;
+    }
+
+    /// <summary>Statement of the debts in one currency. Null means the base currency; debts in other currencies are not mixed in.</summary>
+    public PartyStatement GetSupplierStatement(string supplierId, DateTime localFrom, DateTime localTo, string? currency = null)
     {
         if (string.IsNullOrWhiteSpace(supplierId))
             throw new ArgumentException("المورد مطلوب لكشف الحساب.");
@@ -31,11 +52,14 @@ public sealed class PartyStatementRepository
             ?? throw new InvalidOperationException("المورد غير موجود.");
 
         var movements = new List<RawMovement>();
-        LoadSupplierOpening(conn, party.Id, movements);
-        LoadPurchases(conn, party.Id, movements);
-        LoadPurchasePayments(conn, party.Id, movements);
-        LoadPurchaseReturns(conn, party.Id, movements);
-        return BuildStatement(party, movements, fromIso, toIso);
+        currency = ExchangeRules.ForeignOrNull(currency, LedgerWriter.CurrencySymbol(conn, null));
+        LoadSupplierOpening(conn, party.Id, currency, movements);
+        LoadPurchases(conn, party.Id, currency, movements);
+        LoadPurchasePayments(conn, party.Id, currency, movements);
+        LoadPurchaseReturns(conn, party.Id, currency, movements);
+        var statement = BuildStatement(party, movements, fromIso, toIso);
+        statement.CurrencyCode = currency;
+        return statement;
     }
 
     public PartyStatement GetCustomerStatement(string customerId, DateTime localFrom, DateTime localTo)
@@ -276,14 +300,15 @@ public sealed class PartyStatementRepository
         return statement;
     }
 
-    private static void LoadSupplierOpening(SqliteConnection conn, string supplierId, List<RawMovement> movements)
+    private static void LoadSupplierOpening(SqliteConnection conn, string supplierId, string? currency, List<RawMovement> movements)
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT CreatedAtUtc, AmountMinor
+            SELECT CreatedAtUtc, IFNULL(ForeignAmountMinor, AmountMinor)
             FROM SupplierOpeningBalances
-            WHERE SupplierId = @Id;
+            WHERE SupplierId = @Id AND IFNULL(CurrencyCode, '') = @Currency;
             """;
+        cmd.Parameters.AddWithValue("@Currency", currency ?? "");
         cmd.Parameters.AddWithValue("@Id", supplierId);
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
@@ -295,14 +320,15 @@ public sealed class PartyStatementRepository
         }
     }
 
-    private static void LoadPurchases(SqliteConnection conn, string supplierId, List<RawMovement> movements)
+    private static void LoadPurchases(SqliteConnection conn, string supplierId, string? currency, List<RawMovement> movements)
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT PurchaseDateUtc, InvoiceNumber, TotalCostMinor
+            SELECT PurchaseDateUtc, InvoiceNumber, IFNULL(ForeignTotalMinor, TotalCostMinor)
             FROM Purchases
-            WHERE SupplierId = @Id;
+            WHERE SupplierId = @Id AND IFNULL(CurrencyCode, '') = @Currency;
             """;
+        cmd.Parameters.AddWithValue("@Currency", currency ?? "");
         cmd.Parameters.AddWithValue("@Id", supplierId);
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
@@ -314,24 +340,35 @@ public sealed class PartyStatementRepository
         }
     }
 
-    private static void LoadPurchasePayments(SqliteConnection conn, string supplierId, List<RawMovement> movements)
+    private static void LoadPurchasePayments(SqliteConnection conn, string supplierId, string? currency, List<RawMovement> movements)
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT p.Id, p.PaidAtUtc, COALESCE(p.PaymentNumber, p.Id), p.AmountMinor, IFNULL(p.Notes, '')
+            SELECT p.Id, p.PaidAtUtc, COALESCE(p.PaymentNumber, p.Id), IFNULL(p.DebtForeignMinor, p.AmountMinor), IFNULL(p.Notes, ''),
+                   CASE WHEN IFNULL(p.PaidCurrencyCode, '') <> IFNULL(p.DebtCurrencyCode, '') THEN p.PaidMinor END, p.PaidCurrencyCode
             FROM PurchasePayments p
-            WHERE p.SupplierId = @Id;
+            WHERE p.SupplierId = @Id AND IFNULL(p.DebtCurrencyCode, '') = @Currency;
             """;
+        cmd.Parameters.AddWithValue("@Currency", currency ?? "");
+        var baseSymbol = LedgerWriter.CurrencySymbol(conn, null);
         cmd.Parameters.AddWithValue("@Id", supplierId);
         using var reader = cmd.ExecuteReader();
         var rows = new List<(string Id, string At, string Ref, long Amount, string Notes)>();
         while (reader.Read())
-            rows.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3), reader.GetString(4)));
+        {
+            var notes = reader.GetString(4);
+            if (!reader.IsDBNull(5))
+            {
+                var paid = "دُفع " + Money.FormatPlain(reader.GetInt64(5), reader.IsDBNull(6) ? baseSymbol : reader.GetString(6));
+                notes = string.IsNullOrWhiteSpace(notes) ? paid : notes + " · " + paid;
+            }
+            rows.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3), notes));
+        }
         reader.Close();
 
         foreach (var row in rows)
         {
-            var alloc = LoadPurchasePaymentAllocations(conn, row.Id);
+            var alloc = LoadPurchasePaymentAllocations(conn, row.Id, currency ?? baseSymbol);
             var description = string.IsNullOrWhiteSpace(row.Notes) ? alloc : row.Notes + (string.IsNullOrWhiteSpace(alloc) ? "" : " · " + alloc);
             movements.Add(new RawMovement(
                 row.At, PartyStatementKinds.Payment, "دفعة",
@@ -340,15 +377,19 @@ public sealed class PartyStatementRepository
         }
     }
 
-    private static void LoadPurchaseReturns(SqliteConnection conn, string supplierId, List<RawMovement> movements)
+    private static void LoadPurchaseReturns(SqliteConnection conn, string supplierId, string? currency, List<RawMovement> movements)
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT r.ReturnDateUtc, r.ReturnNumber, r.DebtCancelledMinor, r.RefundMinor, p.InvoiceNumber
+            SELECT r.ReturnDateUtc, r.ReturnNumber,
+                   CASE WHEN p.CurrencyCode IS NULL THEN r.DebtCancelledMinor ELSE r.ForeignDebtCancelledMinor END,
+                   r.RefundMinor, p.InvoiceNumber, p.ExchangeRate,
+                   CASE WHEN r.RefundCurrencyCode = p.CurrencyCode THEN r.RefundForeignMinor END
             FROM PurchaseReturns r
             INNER JOIN Purchases p ON p.Id = r.PurchaseId
-            WHERE p.SupplierId = @Id;
+            WHERE p.SupplierId = @Id AND IFNULL(p.CurrencyCode, '') = @Currency;
             """;
+        cmd.Parameters.AddWithValue("@Currency", currency ?? "");
         cmd.Parameters.AddWithValue("@Id", supplierId);
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
@@ -357,6 +398,8 @@ public sealed class PartyStatementRepository
             var number = reader.GetString(1);
             var debt = reader.GetInt64(2);
             var refund = reader.GetInt64(3);
+            if (refund > 0 && ExchangeRules.ParseRate(reader.IsDBNull(5) ? null : reader.GetString(5)) is { } rate)
+                refund = reader.IsDBNull(6) ? ExchangeRules.FromBase(refund, rate) : reader.GetInt64(6);
             var invoice = reader.GetString(4);
             if (debt > 0)
             {
@@ -502,22 +545,22 @@ public sealed class PartyStatementRepository
         }
     }
 
-    private static string LoadPurchasePaymentAllocations(SqliteConnection conn, string paymentId)
+    private static string LoadPurchasePaymentAllocations(SqliteConnection conn, string paymentId, string symbol)
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT COALESCE(p.InvoiceNumber, ''), a.AmountMinor, NULL
+            SELECT COALESCE(p.InvoiceNumber, ''), IFNULL(a.ForeignMinor, a.AmountMinor), NULL
             FROM PurchasePaymentAllocations a
             LEFT JOIN Purchases p ON p.Id = a.PurchaseId
             WHERE a.PaymentId = @Id
             UNION ALL
-            SELECT @OpeningName, o.AmountMinor, o.OpeningBalanceId
+            SELECT @OpeningName, IFNULL(o.ForeignMinor, o.AmountMinor), o.OpeningBalanceId
             FROM SupplierOpeningBalancePaymentAllocations o
             WHERE o.PaymentId = @Id;
             """;
         cmd.Parameters.AddWithValue("@Id", paymentId);
         cmd.Parameters.AddWithValue("@OpeningName", SupplierOpeningBalance.DisplayName);
-        return JoinAllocations(cmd);
+        return JoinAllocations(cmd, symbol);
     }
 
     private static string LoadCollectionAllocations(SqliteConnection conn, string paymentId)
@@ -534,17 +577,17 @@ public sealed class PartyStatementRepository
             WHERE o.PaymentId = @Id;
             """;
         cmd.Parameters.AddWithValue("@Id", paymentId);
-        return JoinAllocations(cmd);
+        return JoinAllocations(cmd, LedgerWriter.CurrencySymbol(conn, null));
     }
 
-    private static string JoinAllocations(SqliteCommand cmd)
+    private static string JoinAllocations(SqliteCommand cmd, string currency)
     {
         var parts = new List<string>();
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
             var label = reader.IsDBNull(0) || string.IsNullOrWhiteSpace(reader.GetString(0)) ? "تخصيص" : reader.GetString(0);
-            parts.Add(label + ": " + Money.Format(reader.GetInt64(1)));
+            parts.Add(label + ": " + Money.Format(reader.GetInt64(1), currency));
         }
 
         return string.Join("، ", parts);

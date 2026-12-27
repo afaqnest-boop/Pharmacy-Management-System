@@ -12,6 +12,8 @@ public static class FinancialTransferRules
 
     public const string SameAccountMessage = "اختر حسابين مختلفين للتحويل.";
     public const string AmountRequiredMessage = "مبلغ التحويل يجب أن يكون أكبر من صفر.";
+    public const string ReceivedRequiredMessage = "أدخل المبلغ المستلم بعملة حساب الوجهة.";
+    public const string SameCurrencyAmountMessage = "الحسابان بعملة واحدة، فالمبلغ المستلم يساوي المبلغ المحوّل.";
     public const string AccountRequiredMessage = "اختر حساب المصدر وحساب الوجهة.";
     public const string RequestIdRequiredMessage = "معرف طلب التحويل مفقود.";
     public const string FutureDateMessage = "لا يمكن تسجيل تحويل بتاريخ مستقبلي.";
@@ -32,7 +34,7 @@ public static class FinancialTransferRules
             throw new ArgumentException(AccountRequiredMessage);
         if (string.Equals(request.FromFinancialAccountId.Trim(), request.ToFinancialAccountId.Trim(), StringComparison.Ordinal))
             throw new ArgumentException(SameAccountMessage);
-        if (request.AmountMinor <= 0)
+        if (request.AmountMinor <= 0 || request.ReceivedMinor <= 0)
             throw new ArgumentException(AmountRequiredMessage);
         if (string.IsNullOrWhiteSpace(request.ClientRequestId))
             throw new ArgumentException(RequestIdRequiredMessage);
@@ -75,6 +77,28 @@ public static class FinancialTransferRules
         return null;
     }
 
+    public static bool SameCurrency(FinancialAccount a, FinancialAccount b) =>
+        a.CurrencyCode is null ? b.CurrencyCode is null : CurrencyCatalog.Same(a.CurrencyCode, b.CurrencyCode ?? "");
+
+    /// <summary>Amount entering the destination in its own currency, checked against the two currencies.</summary>
+    public static long ReceivedAmount(FinancialAccount source, FinancialAccount destination, long amountMinor, long? receivedMinor)
+    {
+        if (!SameCurrency(source, destination))
+            return receivedMinor is > 0 ? receivedMinor.Value : throw new ArgumentException(ReceivedRequiredMessage);
+        return receivedMinor is null || receivedMinor == amountMinor
+            ? amountMinor
+            : throw new ArgumentException(SameCurrencyAmountMessage);
+    }
+
+    /// <summary>Base units for one foreign unit, when exactly one side is in the base currency.</summary>
+    public static decimal? ImpliedRate(FinancialAccount source, FinancialAccount destination, long amountMinor, long receivedMinor)
+    {
+        if (source.IsForeign == destination.IsForeign)
+            return null;
+        var (baseMinor, foreignMinor) = source.IsForeign ? (receivedMinor, amountMinor) : (amountMinor, receivedMinor);
+        return ExchangeRules.ValidateRate((decimal)baseMinor / foreignMinor);
+    }
+
     /// <summary>Today keeps the real time; an earlier day is stamped at local noon so its business date matches.</summary>
     public static string EntryDateUtc(DateTime localDate, DateTime nowLocal)
     {
@@ -97,9 +121,10 @@ public static class FinancialTransferRules
     public static string? NegativeBalanceError(FinancialAccount source, long amountMinor, string? currencySymbol = null)
     {
         ArgumentNullException.ThrowIfNull(source);
-        if (source.AllowNegativeBalance || source.BalanceMinor - amountMinor >= 0)
+        if (source.AllowNegativeBalance || source.NativeBalanceMinor - amountMinor >= 0)
             return null;
-        return $"الرصيد المتاح في «{source.NameAr}» {Money.Format(Math.Max(0, source.BalanceMinor), currencySymbol)} "
+        currencySymbol = source.CurrencyCode ?? currencySymbol;
+        return $"الرصيد المتاح في «{source.NameAr}» {Money.Format(Math.Max(0, source.NativeBalanceMinor), currencySymbol)} "
             + $"والمبلغ {Money.Format(amountMinor, currencySymbol)}. هذا الحساب لا يسمح برصيد سالب.";
     }
 

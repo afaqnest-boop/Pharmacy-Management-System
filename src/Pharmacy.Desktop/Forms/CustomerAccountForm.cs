@@ -32,7 +32,7 @@ public sealed class CustomerAccountForm : KryptonForm
         _customerId = customerId;
 
         Text = "حساب العميل";
-        Size = new Size(1040, 740);
+        Size = PopupStyle.FormSize(1240, 820);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
         AppTheme.ConfigureRtlForm(this);
@@ -42,7 +42,6 @@ public sealed class CustomerAccountForm : KryptonForm
         _lblSummary = new Label
         {
             Dock = DockStyle.Top,
-            Height = 108,
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextPrimary,
             Padding = new Padding(16, 10, 16, 10),
@@ -51,6 +50,7 @@ public sealed class CustomerAccountForm : KryptonForm
             RightToLeft = RightToLeft.No,
             AutoEllipsis = false
         };
+        PopupStyle.AutoHeight(_lblSummary);
 
         var tabs = new PharmacyTabHost { Dock = DockStyle.Fill };
 
@@ -73,13 +73,13 @@ public sealed class CustomerAccountForm : KryptonForm
         _gridOutstanding.Columns.Add("Remain", "المتبقي");
         _gridOutstanding.Columns.Add("Status", "حالة الدفع");
 
-        var outstandingHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, RightToLeft = RightToLeft.No };
+        var outstandingHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(8, 8, 8, 0), RightToLeft = RightToLeft.No };
         _payBar.Dock = DockStyle.Bottom;
         _payBar.Height = 58;
         _payBar.BackColor = Color.White;
         _payBar.Padding = new Padding(12);
         _payBar.RightToLeft = RightToLeft.No;
-        AppTheme.StyleSuccessButton(_btnPay, 10f);
+        AppTheme.StylePrimaryButton(_btnPay, 10f);
         FitActionButton(_btnPay, 40, minWidth: 260);
         _btnPay.Click += (_, _) => CollectPayment();
         _payBar.Controls.Add(_btnPay);
@@ -89,7 +89,7 @@ public sealed class CustomerAccountForm : KryptonForm
             _btnPay.Left = _payBar.ClientSize.Width - _payBar.Padding.Right - _btnPay.Width;
         };
         outstandingHost.Controls.Add(_gridOutstanding);
-        _outstandingPager = CapturedGridPager.Attach(outstandingHost, _gridOutstanding);
+        _outstandingPager = CapturedGridPager.Attach(outstandingHost, _gridOutstanding, hideWhenSinglePage: true);
         outstandingHost.Controls.Add(_payBar);
 
         _gridPayments = CreateGrid();
@@ -102,14 +102,18 @@ public sealed class CustomerAccountForm : KryptonForm
         _gridPayments.Columns.Add("Notes", "ملاحظات");
 
         var salesHost = WrapGrid(_gridSales);
-        _salesPager = CapturedGridPager.Attach(salesHost, _gridSales);
+        _salesPager = CapturedGridPager.Attach(salesHost, _gridSales, hideWhenSinglePage: true);
         var paymentsHost = WrapGrid(_gridPayments);
-        _paymentsPager = CapturedGridPager.Attach(paymentsHost, _gridPayments);
+        _paymentsPager = CapturedGridPager.Attach(paymentsHost, _gridPayments, hideWhenSinglePage: true);
         var statementPanel = new PartyStatementPanel(_services, supplier: false, _customerId);
         tabs.AddPage("كل المبيعات", salesHost);
         tabs.AddPage("الفواتير المستحقة", outstandingHost);
         tabs.AddPage("سجل الدفعات", paymentsHost);
         tabs.AddPage("كشف الحساب", statementPanel);
+        tabs.UseDialogLayout();
+        PopupStyle.PrepareGrid(_gridSales, openOnDoubleClick: false);
+        PopupStyle.PrepareGrid(_gridOutstanding, openOnDoubleClick: true);
+        PopupStyle.PrepareGrid(_gridPayments, openOnDoubleClick: true);
         // Each tab scrolls on its own page; the summary above and the pay bar stay pinned.
         GridPageScrollHost[] tabScrolls =
         [
@@ -212,9 +216,9 @@ public sealed class CustomerAccountForm : KryptonForm
         _account = _services.CustomerAccounts.GetAccount(_customerId);
         var c = _account.Customer;
         var cur = _services.CurrentSettings.CurrencySymbol;
-        Text = string.IsNullOrWhiteSpace(c.Code) ? "حساب العميل" : $"حساب العميل — {c.Code}";
-        _lblSummary.Text =
-            $"\u200F{HumanIdRules.FormatNameWithCode(c.Name, c.Code)}" +
+        Text = string.IsNullOrWhiteSpace(c.Code) ? "حساب العميل" : $"حساب العميل ({c.Code})";
+        _lblSummary.Text = PopupStyle.Rtl(
+            $"{HumanIdRules.FormatNameWithCode(c.Name, c.Code)}" +
             (string.IsNullOrWhiteSpace(c.Phone) ? "" : $"  |  هاتف: {c.Phone}") +
             (c.CreditLimitMinor > 0
                 ? $"  |  حد الائتمان: {Money.Format(c.CreditLimitMinor, cur)}" + (c.BalanceMinor > c.CreditLimitMinor ? " (متجاوز)" : "")
@@ -224,7 +228,7 @@ public sealed class CustomerAccountForm : KryptonForm
             $"  ·  المستحق: {Money.Format(c.BalanceMinor, cur)}" +
             (_account.OpeningDebt is { RemainingMinor: > 0 } opening
                 ? $"\nالدين الافتتاحي المتبقي: {Money.Format(opening.RemainingMinor, cur)}"
-                : "");
+                : ""));
 
         _gridSales.Rows.Clear();
         foreach (var s in _account.Sales)
@@ -290,6 +294,9 @@ public sealed class CustomerAccountForm : KryptonForm
             }
         }
 
+        PopupStyle.FitColumns(_gridSales);
+        PopupStyle.FitColumns(_gridOutstanding);
+        PopupStyle.FitColumns(_gridPayments, "Account", "Alloc", "Notes");
         _salesPager.Capture(resetPage: true);
         _outstandingPager.Capture(resetPage: true);
         _paymentsPager.Capture(resetPage: true);

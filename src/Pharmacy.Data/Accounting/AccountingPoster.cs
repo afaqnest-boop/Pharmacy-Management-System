@@ -67,6 +67,7 @@ public static class AccountingPoster
     public static void PostSalePayment(SqliteConnection conn, SqliteTransaction tx, SalePayment payment)
     {
         var fallbackLabel = string.IsNullOrWhiteSpace(payment.PaymentNumber) ? payment.Id : payment.PaymentNumber;
+        var moneyCode = FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, payment.PaymentMethod, payment.FinancialAccountId, payment.LedgerAccountCode);
         LedgerWriter.Post(conn, tx, new JournalEntryDraft
         {
             SourceType = JournalSourceTypes.SalePayment,
@@ -74,11 +75,10 @@ public static class AccountingPoster
             Description = "تحصيل " + (payment.Notes ?? fallbackLabel),
             ResponsibleUserId = payment.RecordedByUserId,
             EntryDateUtc = payment.PaidAtUtc,
-            Lines = PostingRules.SalePayment(
-                payment.AmountMinor,
-                payment.PaymentMethod,
-                payment.CustomerId,
-                FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, payment.PaymentMethod, payment.FinancialAccountId, payment.LedgerAccountCode))
+            Lines = payment.ForeignMinor is { } foreign
+                ? PostingRules.ForeignSalePayment(
+                    payment.AmountMinor, payment.ChangeMinor, foreign, payment.PaymentMethod, payment.CustomerId, moneyCode, payment.ChangeAccountCode)
+                : PostingRules.SalePayment(payment.AmountMinor, payment.PaymentMethod, payment.CustomerId, moneyCode)
         });
     }
 
@@ -128,6 +128,9 @@ public static class AccountingPoster
                 cogsReversed = JournalValidator.Add(cogsReversed, JournalValidator.Multiply(item.UnitCostMinor, item.Quantity));
         }
 
+        var moneyCode = record.RefundMinor > 0
+            ? FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, record.RefundMethod ?? PaymentMethods.Other, record.FinancialAccountId, record.LedgerAccountCode)
+            : null;
         LedgerWriter.Post(conn, tx, new JournalEntryDraft
         {
             SourceType = JournalSourceTypes.SaleReturn,
@@ -135,16 +138,14 @@ public static class AccountingPoster
             Description = "مرتجع بيع " + record.ReturnNumber,
             ResponsibleUserId = record.RecordedByUserId,
             EntryDateUtc = record.ReturnDateUtc,
-            Lines = PostingRules.SaleReturn(
+            Lines = WithRefund(PostingRules.SaleReturn(
                 record.MerchandiseValueMinor,
                 record.DebtCancelledMinor,
                 record.RefundMinor,
                 record.RefundMethod,
                 cogsReversed,
                 customerId,
-                record.RefundMinor > 0
-                    ? FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, record.RefundMethod ?? PaymentMethods.Other, record.FinancialAccountId, record.LedgerAccountCode)
-                    : null)
+                moneyCode), moneyCode, record.RefundForeignMinor)
         });
     }
 
@@ -160,6 +161,9 @@ public static class AccountingPoster
                 cogsReversed = JournalValidator.Add(cogsReversed, JournalValidator.Multiply(item.UnitCostMinor, item.Quantity));
         }
 
+        var moneyCode = record.RefundMinor > 0
+            ? FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, record.RefundMethod ?? PaymentMethods.Other, record.FinancialAccountId, record.LedgerAccountCode)
+            : null;
         LedgerWriter.Post(conn, tx, new JournalEntryDraft
         {
             SourceType = JournalSourceTypes.QuickSaleReturn,
@@ -167,16 +171,14 @@ public static class AccountingPoster
             Description = "مرتجع سريع " + record.ReturnNumber,
             ResponsibleUserId = record.RecordedByUserId,
             EntryDateUtc = record.ReturnDateUtc,
-            Lines = PostingRules.QuickSaleReturn(
+            Lines = WithRefund(PostingRules.QuickSaleReturn(
                 record.MerchandiseValueMinor,
                 record.DebtCancelledMinor,
                 record.RefundMinor,
                 record.RefundMethod,
                 cogsReversed,
                 record.CustomerId,
-                record.RefundMinor > 0
-                    ? FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, record.RefundMethod ?? PaymentMethods.Other, record.FinancialAccountId, record.LedgerAccountCode)
-                    : null)
+                moneyCode), moneyCode, record.RefundForeignMinor)
         });
     }
 
@@ -203,13 +205,26 @@ public static class AccountingPoster
             Description = "سداد مورد " + (payment.Notes ?? fallbackLabel),
             ResponsibleUserId = payment.RecordedByUserId,
             EntryDateUtc = payment.PaidAtUtc,
-            Lines = PostingRules.PurchasePayment(
-                payment.AmountMinor,
-                payment.PaymentMethod,
-                payment.SupplierId,
+            Lines = PurchasePaymentLines(payment,
                 FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, payment.PaymentMethod, payment.FinancialAccountId, payment.LedgerAccountCode))
         });
     }
+
+    private static List<JournalLineDraft> PurchasePaymentLines(PurchasePayment payment, string moneyCode)
+    {
+        // A foreign account leaves at its own cost, which the ledger works out when it posts the line.
+        if (payment.PaidCurrencyCode is not null)
+            return PostingRules.WithForeign(
+                PostingRules.PurchasePayment(payment.AmountMinor, payment.PaymentMethod, payment.SupplierId, moneyCode), moneyCode, payment.PaidMinor!.Value);
+        if (payment.DebtCurrencyCode is null)
+            return PostingRules.PurchasePayment(payment.AmountMinor, payment.PaymentMethod, payment.SupplierId, moneyCode);
+        return PostingRules.SettleForeignDebt(
+            payment.AmountMinor, payment.PaidBaseMinor ?? payment.AmountMinor, payment.PaymentMethod, payment.SupplierId, moneyCode);
+    }
+
+    /// <summary>Puts the foreign refund amount on the money line; the ledger books any exchange difference.</summary>
+    private static List<JournalLineDraft> WithRefund(List<JournalLineDraft> lines, string? moneyCode, long? foreignMinor) =>
+        moneyCode is null || foreignMinor is not { } amount ? lines : PostingRules.WithForeign(lines, moneyCode, amount);
 
     public static void PostPurchaseReturn(SqliteConnection conn, SqliteTransaction tx, PurchaseReturnRecord record, string? supplierId)
     {
@@ -217,6 +232,9 @@ public static class AccountingPoster
         foreach (var item in record.Items)
             stockCost = JournalValidator.Add(stockCost, JournalValidator.Multiply(item.UnitCostMinor, item.Quantity));
 
+        var moneyCode = record.RefundMinor > 0
+            ? FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, record.RefundMethod ?? PaymentMethods.Other, record.FinancialAccountId, record.LedgerAccountCode)
+            : null;
         LedgerWriter.Post(conn, tx, new JournalEntryDraft
         {
             SourceType = JournalSourceTypes.PurchaseReturn,
@@ -224,16 +242,14 @@ public static class AccountingPoster
             Description = "مرتجع مشتريات " + record.ReturnNumber,
             ResponsibleUserId = record.RecordedByUserId,
             EntryDateUtc = record.ReturnDateUtc,
-            Lines = PostingRules.PurchaseReturn(
+            Lines = WithRefund(PostingRules.PurchaseReturn(
                 record.MerchandiseValueMinor,
                 record.DebtCancelledMinor,
                 record.RefundMinor,
                 record.RefundMethod,
                 stockCost,
                 supplierId,
-                record.RefundMinor > 0
-                    ? FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, record.RefundMethod ?? PaymentMethods.Other, record.FinancialAccountId, record.LedgerAccountCode)
-                    : null)
+                moneyCode), moneyCode, record.RefundForeignMinor)
         });
     }
 

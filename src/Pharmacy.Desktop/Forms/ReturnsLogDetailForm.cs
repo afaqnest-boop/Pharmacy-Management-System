@@ -41,15 +41,15 @@ public sealed class ReturnsLogDetailForm : KryptonForm
         var header = new Label
         {
             Dock = DockStyle.Top,
-            Height = 96,
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextPrimary,
             Padding = new Padding(16, 8, 16, 4),
             TextAlign = ContentAlignment.TopRight,
             BackColor = Color.White,
             RightToLeft = RightToLeft.No,
-            Text = "\u200F" + summary
+            Text = PopupStyle.Rtl(summary)
         };
+        PopupStyle.AutoHeight(header);
 
         var grid = new KryptonDataGridView { Dock = DockStyle.Fill, ReadOnly = true };
         AppTheme.StyleDataGrid(grid);
@@ -103,7 +103,9 @@ public sealed class ReturnsLogDetailForm : KryptonForm
         var host = AppTheme.ClientHost(this);
         var gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 8), BackColor = Color.White };
         gridHost.Controls.Add(grid);
-        var pager = CapturedGridPager.Attach(gridHost, grid);
+        var pager = CapturedGridPager.Attach(gridHost, grid, hideWhenSinglePage: true);
+        PopupStyle.PrepareGrid(grid, openOnDoubleClick: true);
+        PopupStyle.FitColumns(grid, "Name", "Extra");
         pager.Capture(resetPage: true);
         host.Controls.Add(gridHost);
         host.Controls.Add(footer);

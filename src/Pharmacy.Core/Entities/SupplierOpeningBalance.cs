@@ -11,7 +11,16 @@ public sealed class SupplierOpeningBalance
     public string CreatedAtUtc { get; set; } = string.Empty;
     public string UpdatedAtUtc { get; set; } = string.Empty;
 
+    /// <summary>Currency owed, or null for the base currency. The amounts above are its value in the base currency.</summary>
+    public string? CurrencyCode { get; set; }
+    public decimal? ExchangeRate { get; set; }
+    public long ForeignAmountMinor { get; set; }
+    public long ForeignPaidMinor { get; set; }
+
     public long RemainingMinor => Math.Max(0, AmountMinor - PaidAmountMinor);
+    public long NativeAmountMinor => CurrencyCode is null ? AmountMinor : ForeignAmountMinor;
+    public long NativePaidMinor => CurrencyCode is null ? PaidAmountMinor : ForeignPaidMinor;
+    public long NativeRemainingMinor => Math.Max(0, NativeAmountMinor - NativePaidMinor);
 
     public const string DisplayName = "رصيد افتتاحي";
 }

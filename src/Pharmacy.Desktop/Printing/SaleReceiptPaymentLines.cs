@@ -24,6 +24,8 @@ public static class SaleReceiptPaymentLines
             if (!string.IsNullOrWhiteSpace(sale.FinancialAccountCode))
                 lines.Add(("رمز الحساب:", sale.FinancialAccountCode));
         }
+        if (!string.IsNullOrWhiteSpace(sale.ForeignPaidText))
+            lines.Add(("استُلم بعملة أجنبية:", sale.ForeignPaidText));
         return lines;
     }
 }

@@ -72,6 +72,7 @@ public sealed class SupplierReturnControl : UserControl, IRefreshableScreen
         _grid.Columns.Add("Total", "الصافي");
         _grid.Columns.Add("Remaining", "المتبقي");
         _grid.CellDoubleClick += (_, _) => OpenSelectedPurchase();
+        PopupStyle.PrepareGrid(_grid, openOnDoubleClick: false);
 
         card.Controls.Add(_grid);
         _pager = CapturedGridPager.Attach(card, _grid);
@@ -116,8 +117,8 @@ public sealed class SupplierReturnControl : UserControl, IRefreshableScreen
                 purchase.InvoiceNumber ?? "",
                 UtcClock.FormatLocalDateTime(purchase.PurchaseDateUtc) ?? "",
                 supplierCell,
-                Money.Format(purchase.TotalCostMinor, cur) ?? "",
-                Money.Format(purchase.CollectibleRemainingMinor, cur) ?? "");
+                Money.Format(purchase.NativeTotalMinor, purchase.CurrencyCode ?? cur) ?? "",
+                Money.Format(purchase.NativeRemainingMinor, purchase.CurrencyCode ?? cur) ?? "");
             _grid.Rows[^1].Tag = purchase.Id;
             _matchCount++;
         }

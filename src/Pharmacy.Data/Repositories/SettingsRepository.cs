@@ -7,6 +7,7 @@ using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
 using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
+using Pharmacy.Data.Accounting;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Security;
 
@@ -25,9 +26,15 @@ public sealed class SettingsRepository
 
     public PharmacySettings GetSettings()
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         using var conn = _factory.OpenConnection();
+        return ReadSettings(conn, null);
+    }
+
+    private static PharmacySettings ReadSettings(SqliteConnection conn, SqliteTransaction? tx)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = "SELECT Key, Value, IsEncrypted FROM AppSettings;";
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
@@ -46,6 +53,7 @@ public sealed class SettingsRepository
             Phone = Get("Phone"),
             Address = Get("Address"),
             CurrencySymbol = Get("CurrencySymbol", Money.DefaultSymbol),
+            CustomCurrencies = CurrencyCatalog.Parse(Get("CustomCurrencies")),
             ReceiptFooter = Get("ReceiptFooter", "نتمنى لكم دوام الصحة والعافية"),
             PrinterFormat = Get("PrinterFormat", PrinterFormats.Thermal80mm),
             PrinterName = Get("PrinterName"),
@@ -60,16 +68,63 @@ public sealed class SettingsRepository
         };
     }
 
+    private static string DescribeChanges(PharmacySettings before, PharmacySettings after) =>
+        new ActivityChanges()
+            .Text("اسم الصيدلية", before.PharmacyName, after.PharmacyName)
+            .Text("الهاتف", before.Phone, after.Phone)
+            .Text("العنوان", before.Address, after.Address)
+            .Text("رمز العملة", before.CurrencySymbol, after.CurrencySymbol)
+            .Text("العملات المخصصة", string.Join("، ", before.CustomCurrencies), string.Join("، ", after.CustomCurrencies))
+            .Touched("تذييل الفاتورة", before.ReceiptFooter, after.ReceiptFooter)
+            .Text("مقاس الطباعة", before.PrinterFormat, after.PrinterFormat)
+            .Text("الطابعة", before.PrinterName, after.PrinterName)
+            .Text("نسبة تنبيه الخصم", Number(before.DiscountAlertPercent), Number(after.DiscountAlertPercent))
+            .Text("أيام تنبيه الصلاحية", Number(before.ExpiryAlertDays), Number(after.ExpiryAlertDays))
+            .Text("تجاوز حد الائتمان", CustomerCreditRules.DescribeMode(before.CreditLimitMode), CustomerCreditRules.DescribeMode(after.CreditLimitMode))
+            .Text("المزامنة", OnOff(before.SyncEnabled), OnOff(after.SyncEnabled))
+            .Text("خادم السحابة", HostOf(before.CloudBaseUrl), HostOf(after.CloudBaseUrl))
+            .Touched("مفتاح السحابة", before.CloudApiToken, after.CloudApiToken)
+            .Text("الإعداد الأول", before.FirstRunCompleted ? "مكتمل" : "غير مكتمل", after.FirstRunCompleted ? "مكتمل" : "غير مكتمل")
+            .ToString();
+
+    private static string Number(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+    private static string OnOff(bool enabled) => enabled ? "مفعّلة" : "متوقفة";
+
+    /// <summary>Server name only: a pasted URL can carry credentials in its user info or query.</summary>
+    private static string HostOf(string? url) =>
+        Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri) ? uri.Authority : "";
+
     public void SaveSettings(PharmacySettings settings, bool enqueueSync = true, string? actingUserId = null)
     {
         _uow.Execute((conn, tx) =>
         {
-            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.SettingsWrite);
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.SettingsWrite);
+            var before = ReadSettings(conn, tx);
             var now = UtcClock.NowIso();
+            var symbol = CurrencyCatalog.Clean(settings.CurrencySymbol);
+            if (symbol.Length == 0)
+                symbol = Money.DefaultSymbol;
+            var customs = CurrencyCatalog.Normalize(settings.CustomCurrencies);
+            // The active currency, and one typed before the list existed, always stay available to pick again.
+            foreach (var used in new[] { symbol, before.CurrencySymbol })
+            {
+                if (CurrencyCatalog.All(customs).Any(c => CurrencyCatalog.Same(c.Symbol, used)))
+                    continue;
+                var known = before.CustomCurrencies.FirstOrDefault(c => CurrencyCatalog.Same(c.Symbol, used));
+                if ((known is null || used == symbol) && CurrencyCatalog.TryCreate(customs, known?.Name ?? used, used, out var kept, out _))
+                    customs = [.. customs, kept];
+            }
+            if (!CurrencyCatalog.Same(symbol, before.CurrencySymbol) && ForeignLedger.IsUsed(conn, tx, null))
+                throw new InvalidOperationException("لا يمكن تغيير العملة الأساسية بعد تسجيل صناديق أو ديون بعملات أجنبية.");
+            var removed = before.CustomCurrencies.FirstOrDefault(old =>
+                !CurrencyCatalog.All(customs).Any(c => CurrencyCatalog.Same(c.Symbol, old.Symbol)) && ForeignLedger.IsUsed(conn, tx, old.Symbol));
+            if (removed is not null)
+                throw new InvalidOperationException($"لا يمكن حذف العملة {removed}، لأن صناديق أو ديوناً مسجلة بها.");
             Upsert(conn, tx, "PharmacyName", settings.PharmacyName.Trim(), false, now);
             Upsert(conn, tx, "Phone", settings.Phone.Trim(), false, now);
             Upsert(conn, tx, "Address", settings.Address.Trim(), false, now);
-            Upsert(conn, tx, "CurrencySymbol", string.IsNullOrWhiteSpace(settings.CurrencySymbol) ? Money.DefaultSymbol : settings.CurrencySymbol.Trim(), false, now);
+            Upsert(conn, tx, "CurrencySymbol", symbol, false, now);
+            Upsert(conn, tx, "CustomCurrencies", CurrencyCatalog.Serialize(customs), false, now);
             Upsert(conn, tx, "ReceiptFooter", settings.ReceiptFooter.Trim(), false, now);
             Upsert(conn, tx, "PrinterFormat", settings.PrinterFormat, false, now);
             Upsert(conn, tx, "PrinterName", settings.PrinterName.Trim(), false, now);
@@ -97,11 +152,14 @@ public sealed class SettingsRepository
                     settings.PharmacyName,
                     settings.Phone,
                     settings.Address,
-                    settings.CurrencySymbol,
+                    CurrencySymbol = symbol,
                     settings.ReceiptFooter,
                     UpdatedAtUtc = now
                 });
             }
+
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.SettingsUpdated,
+                DescribeChanges(before, ReadSettings(conn, tx)));
         });
     }
 
@@ -142,7 +200,7 @@ public sealed class SettingsRepository
     /// <summary>
     /// Applies a single Base64-encoded JSON pairing token containing { cloudBaseUrl, cloudApiToken, pharmacyId?, deviceCode? }.
     /// </summary>
-    public bool TryApplyPairingToken(string pairingToken, out string errorMessage)
+    public bool TryApplyPairingToken(string pairingToken, out string errorMessage, string? actingUserId = null)
     {
         errorMessage = string.Empty;
         if (string.IsNullOrWhiteSpace(pairingToken))
@@ -192,6 +250,12 @@ public sealed class SettingsRepository
                 cmd.Parameters.AddWithValue("@PharmacyId", pharmacyId ?? string.Empty);
                 cmd.Parameters.AddWithValue("@DeviceCode", deviceCode ?? string.Empty);
                 cmd.ExecuteNonQuery();
+
+                if (!string.IsNullOrWhiteSpace(actingUserId))
+                    UserActivityRepository.Insert(conn, tx, actingUserId, UserActivityActions.CloudPairingApplied,
+                        string.IsNullOrWhiteSpace(deviceCode)
+                            ? $"خادم السحابة: {HostOf(url)}"
+                            : $"خادم السحابة: {HostOf(url)}، رمز الجهاز: {deviceCode.Trim()}");
             });
 
             return true;

@@ -320,8 +320,9 @@ public sealed class InventoryCountRepository
     {
         _uow.ExecuteImmediate((conn, tx) =>
         {
-            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryCountDraft);
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryCountDraft);
             EnsureOpen(conn, tx, sessionId);
+            var line = LoadLines(conn, sessionId, tx).FirstOrDefault(l => l.Id == lineId);
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
@@ -338,6 +339,10 @@ public sealed class InventoryCountRepository
             cmd.Parameters.AddWithValue("@SessionId", sessionId);
             cmd.ExecuteNonQuery();
             TouchSession(conn, tx, sessionId, UtcClock.NowIso());
+            // Clearing an arm that never got a count discards nothing.
+            if (line?.CountedQty is { } counted)
+                UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.CountLineCleared,
+                    $"{HumanIdRules.FormatNameWithCode(line.MedicineArabicName, line.MedicineCode)} — تشغيلة {line.BatchNumber}، الكمية المعدودة الممسوحة: {counted}");
         });
     }
 

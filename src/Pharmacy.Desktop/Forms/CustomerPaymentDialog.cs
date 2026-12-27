@@ -21,6 +21,10 @@ public sealed class CustomerPaymentDialog : KryptonForm
     private readonly Label _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
     private readonly Label _lblNotes = new();
     private readonly KryptonNumericUpDown _numAmount = new();
+    private readonly Label _lblRate = new();
+    private readonly Label _lblForeign = new();
+    private ForeignTender _tender = null!;
+    private long _due;
     private readonly KryptonComboBox _cmbMethod = new();
     private readonly KryptonComboBox _cmbAccount = new();
     private readonly List<PaymentAccountOption> _accounts = [];
@@ -32,7 +36,12 @@ public sealed class CustomerPaymentDialog : KryptonForm
     private readonly string _clientRequestId = Guid.NewGuid().ToString("D");
 
     /// <summary>Amount the dialog offers to collect. This is collectible debt, not the original unpaid total.</summary>
-    public long SuggestedAmountMinor => Money.FromDecimal(_numAmount.Value);
+    public long SuggestedAmountMinor => AppliedMinor;
+
+    /// <summary>Debt cleared in the base currency. Foreign money above the debt comes back as change.</summary>
+    private long AppliedMinor => Math.Min(_due, _tender.ValueOf(Money.FromDecimal(_numAmount.Value), _due));
+
+    public void SetAmountForTests(decimal amount) => _numAmount.Value = amount;
 
     public string? FinancialAccountId => PaymentAccountUi.SelectedId(_cmbAccount, _accounts);
 
@@ -77,7 +86,7 @@ public sealed class CustomerPaymentDialog : KryptonForm
     private void Build(AppServices services, long due, string dueCaption)
     {
         Text = "تسجيل دفعة من العميل";
-        Size = new Size(480, 580);
+        Size = new Size(480, 600);
         MinimumSize = new Size(460, 540);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -88,6 +97,8 @@ public sealed class CustomerPaymentDialog : KryptonForm
         AppTheme.ApplyFormHeader(this, lightChrome: true);
 
         var cur = services.CurrentSettings.CurrencySymbol;
+        _due = Math.Max(0, due);
+        _tender = new ForeignTender(services);
 
         _body.Dock = DockStyle.Fill;
         _body.BackColor = Color.White;
@@ -106,6 +117,10 @@ public sealed class CustomerPaymentDialog : KryptonForm
         _lblSummary.BackColor = Color.White;
 
         StyleFieldLabel(_lblAmount, $"\u200Fمبلغ الدفعة ({cur})");
+        StyleFieldLabel(_lblRate, "");
+        StyleFieldLabel(_lblForeign, "");
+        _lblForeign.ForeColor = AppTheme.PrimaryDark;
+        _lblRate.Visible = _lblForeign.Visible = _tender.Rate.Visible = false;
         StyleFieldLabel(_lblMethod, "\u200Fطريقة الدفع");
         StyleFieldLabel(_lblAccount, "\u200Fالحساب المالي");
         StyleFieldLabel(_lblNotes, "\u200Fمرجع / ملاحظات — اختياري");
@@ -136,6 +151,14 @@ public sealed class CustomerPaymentDialog : KryptonForm
         _cmbAccount.DropDownStyle = ComboBoxStyle.DropDownList;
         AppTheme.StyleCombo(_cmbAccount);
         StyleArabicCombo(_cmbAccount);
+        _cmbAccount.SelectedIndexChanged += (_, _) => ApplyAccountCurrency();
+        _numAmount.ValueChanged += (_, _) => DescribeForeign();
+        _tender.Rate.ValueChanged += (_, _) =>
+        {
+            if (_numAmount.Value <= 0.01m)
+                ExchangeUi.Set(_numAmount, Money.ToDecimal(_tender.AmountFor(_due)));
+            DescribeForeign();
+        };
 
         AppTheme.StyleTextBox(_txtNotes);
         _txtNotes.RightToLeft = RightToLeft.Yes;
@@ -144,6 +167,9 @@ public sealed class CustomerPaymentDialog : KryptonForm
         _body.Controls.Add(_lblSummary);
         _body.Controls.Add(_lblAmount);
         _body.Controls.Add(_numAmount);
+        _body.Controls.Add(_lblRate);
+        _body.Controls.Add(_tender.Rate);
+        _body.Controls.Add(_lblForeign);
         _body.Controls.Add(_lblMethod);
         _body.Controls.Add(_cmbMethod);
         _body.Controls.Add(_lblAccount);
@@ -233,7 +259,6 @@ public sealed class CustomerPaymentDialog : KryptonForm
             y += inputH + gapFields;
         }
 
-        Place(_lblAmount, _numAmount);
         Place(_lblMethod, _cmbMethod);
         Place(_lblAccount, _cmbAccount);
         if (_lblAccountIssue.Visible)
@@ -241,13 +266,41 @@ public sealed class CustomerPaymentDialog : KryptonForm
             _lblAccountIssue.SetBounds(x, y, w, 28);
             y += 32;
         }
+        if (_tender.Active)
+            Place(_lblRate, _tender.Rate);
+        Place(_lblAmount, _numAmount);
+        if (_tender.Active)
+        {
+            _lblForeign.SetBounds(x, y - 8, w, 58);
+            y += 58;
+        }
         Place(_lblNotes, _txtNotes);
     }
+
+    /// <summary>A foreign account asks for the rate and takes the amount in its own currency.</summary>
+    private void ApplyAccountCurrency()
+    {
+        if (_due <= 0 || !_tender.Bind(PaymentAccountUi.Selected(_cmbAccount, _accounts)))
+            return;
+        var active = _tender.Active;
+        _lblRate.Visible = _lblForeign.Visible = _tender.Rate.Visible = active;
+        _lblRate.Text = _tender.RateCaption;
+        _lblAmount.Text = _tender.AmountCaption(active ? "المبلغ المستلم" : "مبلغ الدفعة");
+        _numAmount.Maximum = active ? 9_999_999_999m : Money.ToDecimal(_due);
+        ExchangeUi.Set(_numAmount, Money.ToDecimal(_tender.AmountFor(_due)));
+        Height += active ? ForeignRowsHeight : -ForeignRowsHeight;
+        DescribeForeign();
+        LayoutBody();
+    }
+
+    private const int ForeignRowsHeight = 160;
+
+    private void DescribeForeign() => _lblForeign.Text = _tender.Describe(Money.FromDecimal(_numAmount.Value), _due);
 
     private void RefreshAccounts()
     {
         _accounts.Clear();
-        _accounts.AddRange(PaymentAccountUi.Load(_services, MethodCode()));
+        _accounts.AddRange(PaymentAccountUi.Load(_services, MethodCode(), allowForeign: true));
         PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, enabled: true);
         _btnSave.Enabled = _accounts.Count > 0;
         LayoutBody();
@@ -306,7 +359,10 @@ public sealed class CustomerPaymentDialog : KryptonForm
                 throw new InvalidOperationException(FinancialAccountPaymentRules.NoEligibleAccountMessage);
 
             var notes = string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim();
-            var amount = Money.FromDecimal(_numAmount.Value);
+            if (_tender.Active && _tender.Rate.Value <= 0)
+                throw new InvalidOperationException(_tender.RateMissing);
+            var amount = AppliedMinor;
+            long? foreign = _tender.Active ? Money.FromDecimal(_numAmount.Value) : null;
             if (_openingDebt is not null)
             {
                 _services.CustomerAccounts.CollectPaymentForOpeningDebt(
@@ -317,7 +373,9 @@ public sealed class CustomerPaymentDialog : KryptonForm
                     _services.RequireUserId(),
                     notes,
                     _clientRequestId,
-                    accountId);
+                    accountId,
+                    foreign,
+                    _tender.ExchangeRate);
             }
             else
             {
@@ -329,7 +387,9 @@ public sealed class CustomerPaymentDialog : KryptonForm
                     _services.RequireUserId(),
                     notes,
                     _clientRequestId,
-                    accountId);
+                    accountId,
+                    foreign,
+                    _tender.ExchangeRate);
             }
 
             DialogResult = DialogResult.OK;

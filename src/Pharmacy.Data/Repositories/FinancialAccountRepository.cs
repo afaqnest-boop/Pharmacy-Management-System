@@ -49,6 +49,46 @@ public sealed class FinancialAccountRepository
         return list;
     }
 
+    public decimal? LastRate(string currency)
+    {
+        using var conn = _factory.OpenConnection();
+        return ForeignLedger.LoadRates(conn, null).TryGetValue(CurrencyCatalog.Clean(currency), out var rate) ? rate : null;
+    }
+
+    /// <summary>Rates set by the manager for the point of sale, by currency symbol.</summary>
+    public IReadOnlyDictionary<string, decimal> SaleRates()
+    {
+        using var conn = _factory.OpenConnection();
+        return SaleRateStore.Load(conn, null);
+    }
+
+    /// <summary>Replaces the given rates; zero removes one, which stops the point of sale from taking that currency.</summary>
+    public void SetSaleRates(IReadOnlyDictionary<string, decimal> rates, string actingUserId) =>
+        _uow.ExecuteImmediate((conn, tx) =>
+        {
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.FinancialAccountsManage);
+            var baseSymbol = LedgerWriter.CurrencySymbol(conn, tx);
+            var saved = SaleRateStore.Load(conn, tx);
+            var changes = new ActivityChanges();
+            foreach (var (symbol, value) in rates)
+            {
+                if (ExchangeRules.ForeignOrNull(symbol, baseSymbol) is not { } currency)
+                    continue;
+                var before = saved.TryGetValue(currency, out var old) ? ExchangeRules.RateText(old) : "غير محدد";
+                if (value == 0)
+                    saved.Remove(currency);
+                else
+                    saved[currency] = ExchangeRules.ValidateRate(value);
+                changes.Text("سعر صرف " + currency, before, value == 0 ? "غير محدد" : ExchangeRules.RateText(saved[currency]));
+            }
+            var text = changes.ToString();
+            if (text.Length == 0)
+                return true;
+            SaleRateStore.Save(conn, tx, saved, UtcClock.NowIso());
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.SettingsUpdated, text);
+            return true;
+        });
+
     public FinancialAccount? GetById(string id)
     {
         using var conn = _factory.OpenConnection();
@@ -65,6 +105,12 @@ public sealed class FinancialAccountRepository
             var existingId = FindIdByClientRequest(conn, tx, request.ClientRequestId);
             if (existingId is not null)
                 return Load(conn, tx, existingId)!;
+
+            var baseSymbol = LedgerWriter.CurrencySymbol(conn, tx);
+            var currency = ExchangeRules.ForeignOrNull(request.CurrencyCode, baseSymbol);
+            var openingBase = currency is null || request.OpeningBalanceMinor == 0
+                ? request.OpeningBalanceMinor
+                : ExchangeRules.ToBase(request.OpeningBalanceMinor, request.ExchangeRate);
 
             if (ActiveNameExists(conn, tx, request.NameAr, null))
                 throw new InvalidOperationException(FinancialAccountRules.DuplicateNameMessage);
@@ -100,12 +146,13 @@ public sealed class FinancialAccountRepository
                     INSERT INTO FinancialAccounts (
                         Id, Code, AccountId, Kind, NameAr, BankName, AccountNumber, Notes, DefaultPaymentMethod,
                         AllowNegativeBalance, IsSystem, IsActive, SortOrder, ClientRequestId, RowVersion,
-                        CreatedByUserId, UpdatedByUserId, CreatedAtUtc, UpdatedAtUtc)
+                        CreatedByUserId, UpdatedByUserId, CreatedAtUtc, UpdatedAtUtc, CurrencyCode)
                     VALUES (
                         @Id, @HumanCode, @AccountId, @Kind, @Name, @Bank, @Number, @Notes, NULL,
                         @AllowNegative, 0, 1, 100, @ClientRequestId, 1,
-                        @UserId, @UserId, @Now, @Now);
+                        @UserId, @UserId, @Now, @Now, @Currency);
                     """;
+                fin.Parameters.AddWithValue("@Currency", (object?)currency ?? DBNull.Value);
                 fin.Parameters.AddWithValue("@Id", financialId);
                 fin.Parameters.AddWithValue("@HumanCode", humanCode);
                 fin.Parameters.AddWithValue("@AccountId", accountId);
@@ -134,7 +181,9 @@ public sealed class FinancialAccountRepository
                 request.AccountNumber,
                 request.Notes,
                 AllowNegativeBalance = request.AllowNegativeBalance,
-                OpeningBalanceMinor = request.OpeningBalanceMinor,
+                OpeningBalanceMinor = openingBase,
+                CurrencyCode = currency,
+                ForeignOpeningMinor = currency is null ? (long?)null : request.OpeningBalanceMinor,
                 IsActive = true,
                 RowVersion = 1L,
                 request.ClientRequestId
@@ -152,7 +201,9 @@ public sealed class FinancialAccountRepository
                     EntryDateUtc = now,
                     ClientRequestId = "fin-open:" + request.ClientRequestId,
                     IsOpeningBalance = true,
-                    Lines = PostingRules.FinancialAccountOpening(code, request.OpeningBalanceMinor)
+                    Lines = currency is null
+                        ? PostingRules.FinancialAccountOpening(code, openingBase)
+                        : PostingRules.WithForeign(PostingRules.FinancialAccountOpening(code, openingBase), code, request.OpeningBalanceMinor)
                 }) ?? throw new InvalidOperationException(FinancialAccountRules.OpeningNotPostedMessage);
 
                 using var link = conn.CreateCommand();
@@ -163,8 +214,10 @@ public sealed class FinancialAccountRepository
                 link.ExecuteNonQuery();
             }
 
+            if (currency is not null && request.OpeningBalanceMinor > 0)
+                ForeignLedger.RememberRate(conn, tx, currency, request.ExchangeRate);
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.FinancialAccountCreated,
-                $"{request.NameAr} ({humanCode} / {code}) رصيد افتتاحي {request.OpeningBalanceMinor}");
+                $"{request.NameAr} ({humanCode} / {code}) رصيد افتتاحي {Money.FormatPlain(request.OpeningBalanceMinor, currency ?? baseSymbol)}");
             return Load(conn, tx, financialId)!;
         });
     }
@@ -234,7 +287,7 @@ public sealed class FinancialAccountRepository
             if (current.RowVersion != request.ExpectedRowVersion)
                 throw new InvalidOperationException(FinancialAccountRules.ConcurrencyMessage);
 
-            var reason = FinancialAccountRules.DeactivationBlockReason(current, CurrencySymbol(conn, tx));
+            var reason = FinancialAccountRules.DeactivationBlockReason(current, LedgerWriter.CurrencySymbol(conn, tx));
             if (reason is not null)
                 throw new InvalidOperationException(reason);
 
@@ -298,6 +351,7 @@ public sealed class FinancialAccountRepository
             account.AccountNumber,
             account.Notes,
             account.AllowNegativeBalance,
+            account.CurrencyCode,
             account.IsActive,
             account.DeactivatedAtUtc,
             account.RowVersion
@@ -326,9 +380,6 @@ public sealed class FinancialAccountRepository
         return cmd.ExecuteScalar() is not null;
     }
 
-    private static string? CurrencySymbol(SqliteConnection conn, SqliteTransaction tx) =>
-        LedgerWriter.ReadSetting(conn, tx, "CurrencySymbol");
-
     internal static FinancialAccount? Load(SqliteConnection conn, SqliteTransaction? tx, string id)
     {
         using var cmd = conn.CreateCommand();
@@ -349,7 +400,7 @@ public sealed class FinancialAccountRepository
                f.Notes, f.OpeningJournalEntryId, f.ClientRequestId, f.RowVersion,
                f.CreatedByUserId, f.UpdatedByUserId, f.DeactivatedAtUtc, f.DeactivatedByUserId,
                EXISTS (SELECT 1 FROM Cashboxes c WHERE c.AccountId = f.AccountId),
-               f.Code
+               f.Code, f.CurrencyCode, COALESCE(SUM(l.ForeignMinor), 0)
         FROM FinancialAccounts f
         INNER JOIN Accounts a ON a.Id = f.AccountId
         LEFT JOIN JournalLines l ON l.AccountId = a.Id
@@ -379,6 +430,8 @@ public sealed class FinancialAccountRepository
         DeactivatedAtUtc = r.IsDBNull(18) ? null : r.GetString(18),
         DeactivatedByUserId = r.IsDBNull(19) ? null : r.GetString(19),
         IsLinkedToCashbox = r.GetInt32(20) == 1,
-        Code = r.FieldCount > 21 && !r.IsDBNull(21) ? r.GetString(21) : string.Empty
+        Code = r.FieldCount > 21 && !r.IsDBNull(21) ? r.GetString(21) : string.Empty,
+        CurrencyCode = r.IsDBNull(22) ? null : r.GetString(22),
+        ForeignBalanceMinor = r.GetInt64(23)
     };
 }

@@ -1,3 +1,5 @@
+using Pharmacy.Desktop.Controls;
+using Pharmacy.Core.Security;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
@@ -20,7 +22,7 @@ public sealed class FirstRunWelcomeForm : KryptonForm
     private readonly KryptonTextBox _txtName = new();
     private readonly KryptonTextBox _txtPhone = new();
     private readonly KryptonTextBox _txtAddress = new();
-    private readonly KryptonTextBox _txtCurrency = new();
+    private readonly CurrencyPicker _currency;
     private readonly KryptonButton _btnSave = new() { Text = "حفظ والبدء الآن" };
     private readonly KryptonButton _btnSkip = new() { Text = "تخطي الآن" };
     private readonly Panel _body = new();
@@ -30,9 +32,10 @@ public sealed class FirstRunWelcomeForm : KryptonForm
     {
         _services = services;
         var s = _services.CurrentSettings;
+        _currency = new CurrencyPicker(AccessPolicy.IsAdmin(_services.CurrentUser));
 
         Text = "مرحباً بك - الإعداد السريع للصيدلية";
-        Size = new Size(520, 640);
+        Size = PopupStyle.FormSize(520, 800);
         MinimumSize = new Size(500, 600);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -54,13 +57,12 @@ public sealed class FirstRunWelcomeForm : KryptonForm
         StyleFieldLabel(_lblName, "اسم الصيدلية");
         StyleFieldLabel(_lblPhone, "رقم الهاتف (اختياري)");
         StyleFieldLabel(_lblAddress, "العنوان (اختياري)");
-        StyleFieldLabel(_lblCurrency, "رمز العملة");
+        StyleFieldLabel(_lblCurrency, "العملة");
 
         AppTheme.StyleTextBox(_txtName);
         AppTheme.StyleTextBox(_txtPhone);
         AppTheme.StyleTextBox(_txtAddress);
-        AppTheme.StyleTextBox(_txtCurrency);
-        foreach (var txt in new[] { _txtName, _txtPhone, _txtAddress, _txtCurrency })
+        foreach (var txt in new[] { _txtName, _txtPhone, _txtAddress })
         {
             txt.RightToLeft = RightToLeft.Yes;
             AppTheme.ProtectInputBorders(txt);
@@ -69,7 +71,7 @@ public sealed class FirstRunWelcomeForm : KryptonForm
         _txtName.Text = string.IsNullOrWhiteSpace(s.PharmacyName) ? "صيدلية الشفاء" : s.PharmacyName;
         _txtPhone.Text = s.Phone ?? "";
         _txtAddress.Text = s.Address ?? "";
-        _txtCurrency.Text = string.IsNullOrWhiteSpace(s.CurrencySymbol) ? Money.DefaultSymbol : s.CurrencySymbol;
+        _currency.Load(s.CustomCurrencies, s.CurrencySymbol);
         _txtPhone.CueHint.CueHintText = "07xxxxxxxx";
         _txtAddress.CueHint.CueHintText = "حي…، المدينة";
 
@@ -81,7 +83,7 @@ public sealed class FirstRunWelcomeForm : KryptonForm
         _body.Controls.Add(_lblAddress);
         _body.Controls.Add(_txtAddress);
         _body.Controls.Add(_lblCurrency);
-        _body.Controls.Add(_txtCurrency);
+        _body.Controls.Add(_currency);
         _body.Resize += (_, _) => LayoutBody();
 
         const int btnH = 46;
@@ -117,6 +119,10 @@ public sealed class FirstRunWelcomeForm : KryptonForm
         };
     }
 
+    public CurrencyPicker CurrencyForTests => _currency;
+
+    public void SaveForTests() => SaveAndClose();
+
     private static void StyleFieldLabel(Label lbl, string text, bool muted = false)
     {
         lbl.Text = "\u200F" + text;
@@ -147,7 +153,7 @@ public sealed class FirstRunWelcomeForm : KryptonForm
         foreach (Control c in new Control[]
                  {
                      _lblSubtitle, _lblName, _txtName, _lblPhone, _txtPhone,
-                     _lblAddress, _txtAddress, _lblCurrency, _txtCurrency
+                     _lblAddress, _txtAddress, _lblCurrency, _currency
                  })
         {
             c.Visible = true;
@@ -169,7 +175,7 @@ public sealed class FirstRunWelcomeForm : KryptonForm
         Place(_lblName, _txtName);
         Place(_lblPhone, _txtPhone);
         Place(_lblAddress, _txtAddress);
-        Place(_lblCurrency, _txtCurrency);
+        Place(_lblCurrency, _currency);
 
         _body.AutoScrollMinSize = new Size(0, y + pad.Bottom);
     }
@@ -215,9 +221,8 @@ public sealed class FirstRunWelcomeForm : KryptonForm
             s.PharmacyName = _txtName.Text.Trim();
         s.Phone = _txtPhone.Text.Trim();
         s.Address = _txtAddress.Text.Trim();
-        s.CurrencySymbol = string.IsNullOrWhiteSpace(_txtCurrency.Text)
-            ? Money.DefaultSymbol
-            : _txtCurrency.Text.Trim();
+        s.CurrencySymbol = _currency.SelectedSymbol;
+        s.CustomCurrencies = _currency.CustomCurrencies;
         s.FirstRunCompleted = true;
 
         _services.Settings.SaveSettings(s, actingUserId: _services.RequireUserId());

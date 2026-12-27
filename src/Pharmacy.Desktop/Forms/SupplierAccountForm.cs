@@ -29,7 +29,7 @@ public sealed class SupplierAccountForm : KryptonForm
     private const string OpeningRowPrefix = "opening:";
 
     public int OutstandingRowCount => _outstandingCount;
-    public string SummaryText => _lblSummary.Text.TrimStart('\u200F');
+    public string SummaryText => PopupStyle.Plain(_lblSummary.Text);
 
     public SupplierAccountForm(AppServices services, string supplierId)
     {
@@ -37,7 +37,7 @@ public sealed class SupplierAccountForm : KryptonForm
         _supplierId = supplierId;
 
         Text = "حساب المورد";
-        Size = new Size(1040, 740);
+        Size = PopupStyle.FormSize(1240, 820);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
         AppTheme.ConfigureRtlForm(this);
@@ -47,7 +47,6 @@ public sealed class SupplierAccountForm : KryptonForm
         _lblSummary = new Label
         {
             Dock = DockStyle.Top,
-            Height = 108,
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextPrimary,
             Padding = new Padding(16, 10, 16, 10),
@@ -56,6 +55,7 @@ public sealed class SupplierAccountForm : KryptonForm
             RightToLeft = RightToLeft.No,
             AutoEllipsis = false
         };
+        PopupStyle.AutoHeight(_lblSummary);
 
         var tabs = new PharmacyTabHost { Dock = DockStyle.Fill };
 
@@ -78,13 +78,13 @@ public sealed class SupplierAccountForm : KryptonForm
         _gridOutstanding.Columns.Add("Remain", "المتبقي");
         _gridOutstanding.Columns.Add("Status", "حالة الدفع");
 
-        var outstandingHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, RightToLeft = RightToLeft.No };
+        var outstandingHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(8, 8, 8, 0), RightToLeft = RightToLeft.No };
         _payBar.Dock = DockStyle.Bottom;
         _payBar.Height = 58;
         _payBar.BackColor = Color.White;
         _payBar.Padding = new Padding(12);
         _payBar.RightToLeft = RightToLeft.No;
-        AppTheme.StyleSuccessButton(_btnPay, 10f);
+        AppTheme.StylePrimaryButton(_btnPay, 10f);
         FitActionButton(_btnPay, 40, minWidth: 260);
         _btnPay.Click += (_, _) => CollectPayment();
         _payBar.Controls.Add(_btnPay);
@@ -94,7 +94,7 @@ public sealed class SupplierAccountForm : KryptonForm
             _btnPay.Left = _payBar.ClientSize.Width - _payBar.Padding.Right - _btnPay.Width;
         };
         outstandingHost.Controls.Add(_gridOutstanding);
-        _outstandingPager = CapturedGridPager.Attach(outstandingHost, _gridOutstanding);
+        _outstandingPager = CapturedGridPager.Attach(outstandingHost, _gridOutstanding, hideWhenSinglePage: true);
         outstandingHost.Controls.Add(_payBar);
 
         _gridPayments = CreateGrid();
@@ -107,14 +107,18 @@ public sealed class SupplierAccountForm : KryptonForm
         _gridPayments.Columns.Add("Notes", "ملاحظات");
 
         var purchasesHost = WrapGrid(_gridPurchases);
-        _purchasesPager = CapturedGridPager.Attach(purchasesHost, _gridPurchases);
+        _purchasesPager = CapturedGridPager.Attach(purchasesHost, _gridPurchases, hideWhenSinglePage: true);
         var paymentsHost = WrapGrid(_gridPayments);
-        _paymentsPager = CapturedGridPager.Attach(paymentsHost, _gridPayments);
+        _paymentsPager = CapturedGridPager.Attach(paymentsHost, _gridPayments, hideWhenSinglePage: true);
         var statementPanel = new PartyStatementPanel(_services, supplier: true, _supplierId);
         tabs.AddPage("كل المشتريات", purchasesHost);
         tabs.AddPage("الفواتير المستحقة", outstandingHost);
         tabs.AddPage("سجل الدفعات", paymentsHost);
         tabs.AddPage("كشف الحساب", statementPanel);
+        tabs.UseDialogLayout();
+        PopupStyle.PrepareGrid(_gridPurchases, openOnDoubleClick: false);
+        PopupStyle.PrepareGrid(_gridOutstanding, openOnDoubleClick: true);
+        PopupStyle.PrepareGrid(_gridPayments, openOnDoubleClick: true);
         // Each tab scrolls on its own page; the summary above and the pay bar stay pinned.
         GridPageScrollHost[] tabScrolls =
         [
@@ -214,16 +218,16 @@ public sealed class SupplierAccountForm : KryptonForm
         _account = _services.SupplierAccounts.GetAccount(_supplierId);
         var s = _account.Supplier;
         var cur = _services.CurrentSettings.CurrencySymbol;
-        Text = string.IsNullOrWhiteSpace(s.Code) ? "حساب المورد" : $"حساب المورد — {s.Code}";
-        _lblSummary.Text =
-            $"\u200F{HumanIdRules.FormatNameWithCode(s.Name, s.Code)}" +
+        Text = string.IsNullOrWhiteSpace(s.Code) ? "حساب المورد" : $"حساب المورد ({s.Code})";
+        _lblSummary.Text = PopupStyle.Rtl(
+            $"{HumanIdRules.FormatNameWithCode(s.Name, s.Code)}" +
             (string.IsNullOrWhiteSpace(s.Phone) ? "" : $"  |  هاتف: {s.Phone}") +
             $"\nإجمالي المشتريات: {Money.Format(s.TotalPurchasesMinor, cur)}" +
             $"  ·  المدفوع: {Money.Format(s.TotalPaidMinor, cur)}" +
-            $"  ·  المستحق: {Money.Format(s.BalanceMinor, cur)}" +
-            (_account.OpeningBalance is { } opening
-                ? $"\nالرصيد الافتتاحي: {Money.Format(opening.AmountMinor, cur)}  ·  المتبقي منه: {Money.Format(opening.RemainingMinor, cur)}"
-                : "");
+            $"  ·  المستحق: {ExchangeUi.DebtText(s, cur)}" +
+            (s.ForeignDebts.Count > 0 ? $"  ·  قيمته الدفترية: {Money.Format(s.BalanceMinor, cur)}" : "") +
+            string.Concat(_account.OpeningBalances.Select(o =>
+                $"\nالرصيد الافتتاحي: {Money.Format(o.NativeAmountMinor, o.CurrencyCode ?? cur)}  ·  المتبقي منه: {Money.Format(o.NativeRemainingMinor, o.CurrencyCode ?? cur)}")));
 
         _gridPurchases.Rows.Clear();
         foreach (var p in _account.Purchases)
@@ -231,24 +235,24 @@ public sealed class SupplierAccountForm : KryptonForm
             _gridPurchases.Rows.Add(
                 p.InvoiceNumber,
                 UtcClock.FormatLocalDateTime(p.PurchaseDateUtc),
-                Money.Format(p.TotalCostMinor, cur),
-                Money.Format(p.PaidAmountMinor, cur),
-                Money.Format(p.CollectibleRemainingMinor, cur),
+                Money.Format(p.NativeTotalMinor, p.CurrencyCode ?? cur),
+                Money.Format(p.NativePaidMinor, p.CurrencyCode ?? cur),
+                Money.Format(p.NativeRemainingMinor, p.CurrencyCode ?? cur),
                 PurchaseReceivingRules.DescribePaymentStatus(p.PaymentStatus));
             _gridPurchases.Rows[^1].Tag = p.Id;
         }
 
         _gridOutstanding.Rows.Clear();
         _outstandingCount = 0;
-        if (_account.OpeningBalance is { RemainingMinor: > 0 } due)
+        foreach (var due in _account.OpeningBalances.Where(o => o.RemainingMinor > 0))
         {
             _gridOutstanding.Rows.Add(
                 OpeningRowPrefix + due.Id,
                 SupplierOpeningBalance.DisplayName,
                 UtcClock.FormatLocalDateTime(due.CreatedAtUtc),
-                Money.Format(due.AmountMinor, cur),
-                Money.Format(due.PaidAmountMinor, cur),
-                Money.Format(due.RemainingMinor, cur),
+                Money.Format(due.NativeAmountMinor, due.CurrencyCode ?? cur),
+                Money.Format(due.NativePaidMinor, due.CurrencyCode ?? cur),
+                Money.Format(due.NativeRemainingMinor, due.CurrencyCode ?? cur),
                 PurchaseReceivingRules.DescribePaymentStatus(
                     PurchasePaymentRules.StatusFromAmounts(due.AmountMinor, due.PaidAmountMinor)));
             _outstandingCount++;
@@ -259,9 +263,9 @@ public sealed class SupplierAccountForm : KryptonForm
                 p.Id,
                 p.InvoiceNumber,
                 UtcClock.FormatLocalDateTime(p.PurchaseDateUtc),
-                Money.Format(p.TotalCostMinor, cur),
-                Money.Format(p.PaidAmountMinor, cur),
-                Money.Format(p.CollectibleRemainingMinor, cur),
+                Money.Format(p.NativeTotalMinor, p.CurrencyCode ?? cur),
+                Money.Format(p.NativePaidMinor, p.CurrencyCode ?? cur),
+                Money.Format(p.NativeRemainingMinor, p.CurrencyCode ?? cur),
                 PurchaseReceivingRules.DescribePaymentStatus(p.PaymentStatus));
             _outstandingCount++;
         }
@@ -270,11 +274,13 @@ public sealed class SupplierAccountForm : KryptonForm
         foreach (var pay in _account.Payments)
         {
             var alloc = string.Join("، ", pay.Allocations.Select(a =>
-                $"{a.PurchaseInvoiceNumber ?? a.PurchaseId}: {Money.Format(a.AmountMinor, cur)}"));
+                $"{a.PurchaseInvoiceNumber ?? a.PurchaseId}: {Money.Format(a.ForeignMinor ?? a.AmountMinor, pay.DebtCurrencyCode ?? cur)}"));
             _gridPayments.Rows.Add(
                 string.IsNullOrWhiteSpace(pay.PaymentNumber) ? "-" : pay.PaymentNumber,
                 UtcClock.FormatLocalDateTime(pay.PaidAtUtc),
-                Money.Format(pay.AmountMinor, cur),
+                pay.IsCrossCurrency
+                    ? $"{Money.Format(pay.NativePaidMinor, pay.PaidCurrencyCode ?? cur)} عن {Money.Format(pay.NativeDebtMinor, pay.DebtCurrencyCode ?? cur)}"
+                    : Money.Format(pay.NativeDebtMinor, pay.DebtCurrencyCode ?? cur),
                 PurchasePaymentRules.DescribePaymentMethod(pay.PaymentMethod),
                 FinancialAccountDisplay.AccountColumn(pay.FinancialAccountId, pay.FinancialAccountNameAr, pay.FinancialAccountIsActive),
                 string.IsNullOrWhiteSpace(alloc) ? "-" : alloc,
@@ -290,6 +296,9 @@ public sealed class SupplierAccountForm : KryptonForm
             }
         }
 
+        PopupStyle.FitColumns(_gridPurchases);
+        PopupStyle.FitColumns(_gridOutstanding);
+        PopupStyle.FitColumns(_gridPayments, "Account", "Alloc", "Notes");
         _purchasesPager.Capture(resetPage: true);
         _outstandingPager.Capture(resetPage: true);
         _paymentsPager.Capture(resetPage: true);
@@ -317,7 +326,8 @@ public sealed class SupplierAccountForm : KryptonForm
         var rowId = _gridOutstanding.SelectedRows[0].Cells["Id"].Value?.ToString();
         if (rowId is not null && rowId.StartsWith(OpeningRowPrefix, StringComparison.Ordinal))
         {
-            if (_account.OpeningBalance is not { RemainingMinor: > 0 } opening) return;
+            var opening = _account.OpeningBalances.FirstOrDefault(o => OpeningRowPrefix + o.Id == rowId);
+            if (opening is not { RemainingMinor: > 0 }) return;
             using var openingDlg = new SupplierPaymentDialog(_services, _account.Supplier, opening);
             AppTheme.PolishText(openingDlg);
             if (openingDlg.ShowDialog(this) == DialogResult.OK)

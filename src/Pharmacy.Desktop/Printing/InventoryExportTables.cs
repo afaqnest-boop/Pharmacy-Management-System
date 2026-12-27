@@ -7,7 +7,7 @@ namespace Pharmacy.Desktop.Printing;
 
 /// <summary>
 /// Builds print/CSV tables for the inventory list and stock-count sheets.
-/// Quantities stay in base units unless a count-unit factor is supplied; money stays in minor integers.
+/// Quantities stay in base units unless a count-unit factor is supplied; money is shown in the active currency.
 /// </summary>
 public static class InventoryExportTables
 {
@@ -18,6 +18,7 @@ public static class InventoryExportTables
         IReadOnlyList<Medicine> medicines,
         string filterLabel)
     {
+        var currency = services.CurrentSettings.CurrencySymbol;
         var today = DateTime.Today.ToString("yyyy-MM-dd");
         var rows = new List<IReadOnlyList<string>>();
         var totalQty = 0;
@@ -39,8 +40,8 @@ public static class InventoryExportTables
                 string.IsNullOrWhiteSpace(medicine.Code) ? "-" : medicine.Code,
                 medicine.ArabicName,
                 stockText,
-                cost.ToString(),
-                value.ToString()
+                Money.FormatPlain(cost, currency),
+                Money.FormatPlain(value, currency)
             ]);
             totalQty += qty;
             totalValue += value;
@@ -50,18 +51,18 @@ public static class InventoryExportTables
         {
             Title = "قائمة المخزون",
             Subtitle = UnexpiredStockNote,
-            SummaryLine = $"العرض: {filterLabel}  |  الأصناف: {medicines.Count}  |  الكمية: {totalQty} حبة  |  القيمة: {totalValue} Minor",
+            SummaryLine = $"العرض: {filterLabel}  |  الأصناف: {medicines.Count}  |  الكمية: {totalQty} حبة  |  القيمة: {Money.FormatPlain(totalValue, currency)}",
             Landscape = true,
             Columns =
             [
                 new("الرمز", 1.1f),
                 new("اسم الصنف", 2.4f),
                 new("الرصيد", 2.2f),
-                new("التكلفة (Minor)", 1.3f),
-                new("القيمة الإجمالية (Minor)", 1.6f)
+                new("التكلفة", 1.3f),
+                new("القيمة الإجمالية", 1.6f)
             ],
             Rows = rows,
-            TotalsRow = ["", "الإجمالي", totalQty.ToString(), "", totalValue.ToString()],
+            TotalsRow = ["", "الإجمالي", totalQty.ToString(), "", Money.FormatPlain(totalValue, currency)],
             FooterLines = [UnexpiredStockNote]
         };
     }
@@ -135,7 +136,8 @@ public static class InventoryExportTables
     public static ReportTable BuildCountVarianceReport(
         InventoryCountSession session,
         IReadOnlyList<InventoryCountLine> lines,
-        bool variancesOnly)
+        bool variancesOnly,
+        string? currency)
     {
         var source = variancesOnly
             ? lines.Where(l => l.ObservationAccepted && l.Variance != 0)
@@ -171,8 +173,8 @@ public static class InventoryExportTables
                 line.DisplayBookQty.ToString(),
                 accepted ? line.CountedQty!.Value.ToString() : "",
                 accepted ? variance.ToString() : "",
-                line.UnitCostMinor.ToString(),
-                accepted ? impact.ToString() : ""
+                Money.FormatPlain(line.UnitCostMinor, currency),
+                accepted ? Money.FormatPlain(impact, currency) : ""
             ]);
         }
 
@@ -187,11 +189,11 @@ public static class InventoryExportTables
             Title = "تقرير الجرد (بعد الإدخال)",
             Subtitle = $"{session.Name} — {scope}",
             SummaryLine =
-                $"الجلسة: {sessionNo}  |  التاريخ: {dateText}  |  الزيادة: {surplusQty}  |  النقص: {shortageQty}  |  صافي الأثر المالي: {netImpact} Minor",
+                $"الجلسة: {sessionNo}  |  التاريخ: {dateText}  |  الزيادة: {surplusQty}  |  النقص: {shortageQty}  |  صافي الأثر المالي: {Money.FormatPlain(netImpact, currency)}",
             HeaderLines =
             [
                 $"رقم الجلسة: {sessionNo}    التاريخ: {dateText}",
-                "الكميات بالحبة. التكلفة والأثر المالي أعداد صحيحة بوحدة Minor."
+                "الكميات بالحبة."
             ],
             Landscape = true,
             Columns =
@@ -202,8 +204,8 @@ public static class InventoryExportTables
                 new("الرصيد الدفتري", 1.1f),
                 new("الفعلي", 0.9f),
                 new("الفرق", 0.9f),
-                new("تكلفة الوحدة (Minor)", 1.3f),
-                new("الأثر المالي (Minor)", 1.4f)
+                new("تكلفة الوحدة", 1.3f),
+                new("الأثر المالي", 1.4f)
             ],
             Rows = rows,
             TotalsRow =
@@ -215,11 +217,11 @@ public static class InventoryExportTables
                 "",
                 $"زيادة {surplusQty} / نقص {shortageQty}",
                 "",
-                netImpact.ToString()
+                Money.FormatPlain(netImpact, currency)
             ],
             FooterLines =
             [
-                $"إجمالي الزيادة: {surplusQty} حبة    إجمالي النقص: {shortageQty} حبة    صافي الأثر المالي: {netImpact} Minor"
+                $"إجمالي الزيادة: {surplusQty} حبة    إجمالي النقص: {shortageQty} حبة    صافي الأثر المالي: {Money.FormatPlain(netImpact, currency)}"
             ]
         };
     }

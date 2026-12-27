@@ -66,6 +66,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
             if (!_gridMain.Focused && _gridMain.CanFocus)
                 _gridMain.Focus();
         };
+        GridCopyHelper.Attach(_gridMain, openOnDoubleClick: true);
         ApplyGridRtlAlignment();
 
         const int actionBtnH = 42;
@@ -245,7 +246,11 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         btnExport.Click += (_, _) =>
         {
             _pager.ShowAll();
-            try { ReportExportHelper.ExportGridToCsv(_gridMain, "pharmacy_report", FindForm()); }
+            try
+            {
+                if (ReportExportHelper.ExportGridToCsv(_gridMain, "pharmacy_report", FindForm()))
+                    _services.LogExport(string.IsNullOrWhiteSpace(_reportType.SelectedText) ? "تقرير الصيدلية" : _reportType.SelectedText, _gridMain.Rows.Count);
+            }
             finally { _pager.ShowPage(); }
         };
 

@@ -8,6 +8,10 @@ public static class PurchasePaymentRules
 {
     public const string HistoricalUnknownMethod = "Other";
 
+    public const string OneCurrencyMessage = "الدفعة الواحدة تسدد ديوناً بعملة واحدة. سجّل دفعة لكل عملة.";
+    public const string PaidAmountRequiredMessage = "أدخل المبلغ المدفوع بعملة حساب الدفع.";
+    public const string SameCurrencyAmountMessage = "حساب الدفع بعملة الدين نفسها، فالمبلغ المدفوع يساوي المبلغ المسدد.";
+
     public static string InitialPaymentClientRequestId(string purchaseId) =>
         $"purchase-init:{purchaseId}";
 

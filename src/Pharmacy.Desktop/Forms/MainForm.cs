@@ -19,6 +19,7 @@ public sealed class MainForm : Form
     private FlowLayoutPanel _navPanel = null!;
     private KryptonTextBox _txtNavSearch = null!;
     private Label _lblNavEmpty = null!;
+    private Panel _navPinnedDivider = null!;
     private bool _expandSectionOnNavigate;
     private readonly Panel _contentHost;
     private Label _lblPharmacyName = null!;
@@ -284,24 +285,37 @@ public sealed class MainForm : Form
         _navPanel.Controls.Add(_lblNavEmpty);
 
         // Register every screen so collapse, search, and later permission grants keep NavigateTo working.
-        AddNavSection(_navPanel, "daily", "التشغيل اليومي");
         AddNav(_navPanel, AppNavKeys.Dashboard, "\uE80F", "لوحة التحكم");
         AddNav(_navPanel, AppNavKeys.Pos, "\uE7BF", "نقطة البيع");
+        _navPinnedDivider = new Panel
+        {
+            Name = "nav_pinned_divider",
+            Height = 1,
+            BackColor = Color.FromArgb(51, 65, 85),
+            Margin = new Padding(0, 8, 0, 0)
+        };
+        _navPanel.Controls.Add(_navPinnedDivider);
+
+        AddNavSection(_navPanel, "sales");
         AddNav(_navPanel, AppNavKeys.SalesLog, "\uE81C", "سجل المبيعات");
         AddNav(_navPanel, AppNavKeys.QuickReturn, "\uE7A7", "مرتجع سريع");
         AddNav(_navPanel, AppNavKeys.ReturnsLog, "\uE8A5", "سجل المرتجعات");
-        AddNav(_navPanel, AppNavKeys.DebtCollection, "\uE8CB", "تحصيل ديون العملاء");
+
+        AddNavSection(_navPanel, "customers-cash");
         AddNav(_navPanel, AppNavKeys.Customers, "\uE77B", "العملاء");
+        AddNav(_navPanel, AppNavKeys.DebtCollection, "\uE8CB", "تحصيل ديون العملاء");
         AddNav(_navPanel, AppNavKeys.Cashbox, "\uE8C7", "الصندوق");
 
-        AddNavSection(_navPanel, "stock", "المخزون والتوريد");
+        AddNavSection(_navPanel, "inventory");
         AddNav(_navPanel, AppNavKeys.Inventory, "\uE8F1", "المخزون");
-        AddNav(_navPanel, AppNavKeys.Purchases, "\uE7B8", "المشتريات");
-        AddNav(_navPanel, AppNavKeys.PurchaseReturn, "\uE7A7", "مرتجع للموردين");
-        AddNav(_navPanel, AppNavKeys.Suppliers, "\uE716", "الموردون");
         AddNav(_navPanel, AppNavKeys.InventoryCount, "\uE9D9", "الجرد");
 
-        AddNavSection(_navPanel, "admin", "الإدارة");
+        AddNavSection(_navPanel, "purchasing");
+        AddNav(_navPanel, AppNavKeys.Purchases, "\uE7B8", "المشتريات");
+        AddNav(_navPanel, AppNavKeys.PurchaseReturn, "\uE898", "مرتجع للموردين");
+        AddNav(_navPanel, AppNavKeys.Suppliers, "\uE716", "الموردون");
+
+        AddNavSection(_navPanel, "admin");
         AddNav(_navPanel, AppNavKeys.Reports, "\uE9D2", "التقارير");
         AddNav(_navPanel, AppNavKeys.Accounting, "\uE8EF", "المحاسبة");
         AddNav(_navPanel, AppNavKeys.Users, "\uE8D7", "المستخدمون");
@@ -555,10 +569,18 @@ public sealed class MainForm : Form
 
     private const int NavSearchMaxLength = 20;
 
+    /// <summary>Has no header in the sidebar and never collapses; its title is used by the top menu only.</summary>
+    private const string PinnedSectionId = "pinned";
+    private static readonly string[] DefaultExpandedSections = ["sales"];
+
+    // Single source for both the sidebar sections and the top menu groups.
     private static readonly (string Id, string Title, string[] Keys)[] NavSections =
     [
-        ("daily", "التشغيل اليومي", AppNavKeys.DailyOpsKeys),
-        ("stock", "المخزون والتوريد", AppNavKeys.StockSupplyKeys),
+        (PinnedSectionId, "الرئيسية", AppNavKeys.PinnedKeys),
+        ("sales", "المبيعات والمرتجعات", AppNavKeys.SalesKeys),
+        ("customers-cash", "العملاء والصندوق", AppNavKeys.CustomersCashKeys),
+        ("inventory", "المخزون", AppNavKeys.InventoryKeys),
+        ("purchasing", "المشتريات والموردون", AppNavKeys.PurchasingKeys),
         ("admin", "الإدارة", AppNavKeys.AdminKeys)
     ];
 
@@ -583,8 +605,9 @@ public sealed class MainForm : Form
         _navItems[key] = item;
     }
 
-    private void AddNavSection(Control parent, string id, string title)
+    private void AddNavSection(Control parent, string id)
     {
+        var title = NavSections.Single(s => s.Id == id).Title;
         var w = Math.Max(40, parent.ClientSize.Width - 4);
         var header = new SidebarNavSection
         {
@@ -598,7 +621,8 @@ public sealed class MainForm : Form
         header.Click += (_, _) => ToggleSection(id);
         parent.Controls.Add(header);
         _navSections[id] = header;
-        _sectionExpanded[id] = false;
+        var expanded = ShellPreferences.GetExpandedSections(_services.CurrentUser?.Id) ?? DefaultExpandedSections;
+        _sectionExpanded[id] = expanded.Contains(id);
     }
 
     private void ToggleSection(string id)
@@ -606,6 +630,9 @@ public sealed class MainForm : Form
         if (!_sectionExpanded.ContainsKey(id))
             return;
         _sectionExpanded[id] = !_sectionExpanded[id];
+        ShellPreferences.SetExpandedSections(
+            _services.CurrentUser?.Id,
+            _sectionExpanded.Where(x => x.Value).Select(x => x.Key).ToArray());
         ApplyNavLayout();
     }
 
@@ -696,7 +723,10 @@ public sealed class MainForm : Form
                 header.Expanded = searching ? sectionVisible : _sectionExpanded[id];
             }
 
-            var showChildren = sectionVisible && (searching || _sectionExpanded[id]);
+            var pinned = id == PinnedSectionId;
+            if (pinned)
+                _navPinnedDivider.Visible = sectionVisible;
+            var showChildren = sectionVisible && (searching || pinned || _sectionExpanded[id]);
             foreach (var key in keys)
             {
                 if (!_navItems.TryGetValue(key, out var item))
@@ -769,7 +799,7 @@ public sealed class MainForm : Form
         }
 
         var parent = NavSections.FirstOrDefault(section => section.Keys.Contains(key));
-        if (_expandSectionOnNavigate && !string.IsNullOrEmpty(parent.Id))
+        if (_expandSectionOnNavigate && parent.Id is not null && _sectionExpanded.ContainsKey(parent.Id))
         {
             _sectionExpanded[parent.Id] = true;
             ApplyNavLayout();
@@ -835,6 +865,8 @@ public sealed class MainForm : Form
                 "settings" => new SettingsControl(_services, RefreshBrandHeader),
                 _ => new DashboardControl(_services, NavigateTo)
             };
+            // Start at the final size, so the screen is not laid out once at its default size and again when shown.
+            screen.Size = _contentHost.DisplayRectangle.Size;
             screen.Dock = DockStyle.Fill;
             _screens[screenKey] = screen;
         }
@@ -851,13 +883,6 @@ public sealed class MainForm : Form
         if (screen is IRefreshableScreen refreshable)
             refreshable.RefreshData();
     }
-
-    private static readonly (string Title, string[] Keys)[] MenuGroups =
-    [
-        ("التشغيل", [AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.SalesLog, AppNavKeys.QuickReturn, AppNavKeys.ReturnsLog, AppNavKeys.DebtCollection, AppNavKeys.Customers, AppNavKeys.Cashbox]),
-        ("المخزون والتوريد", [AppNavKeys.Inventory, AppNavKeys.Purchases, AppNavKeys.PurchaseReturn, AppNavKeys.Suppliers, AppNavKeys.InventoryCount]),
-        ("الإدارة", [AppNavKeys.Reports, AppNavKeys.Accounting, AppNavKeys.Users, AppNavKeys.Settings])
-    ];
 
     // Painted rather than a Label: AppTheme.PolishText resets labels to left-to-right, which misorders "(DEMO)" and "-".
     private static Panel BuildDemoBanner()
@@ -916,7 +941,7 @@ public sealed class MainForm : Form
         file.DropDownItems.Add(exit);
         menu.Items.Add(file);
 
-        foreach (var (title, keys) in MenuGroups)
+        foreach (var (_, title, keys) in NavSections)
         {
             var group = new ToolStripMenuItem(title) { Font = font };
             foreach (var key in keys)

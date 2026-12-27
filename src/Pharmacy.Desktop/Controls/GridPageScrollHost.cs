@@ -82,8 +82,9 @@ public sealed class GridPageScrollHost : PageScrollPanel
         };
         Controls.Add(_content);
 
-        HandleCreated += (_, _) => RelayoutNow();
-        VisibleChanged += (_, _) => RelayoutNow();
+        // Both fire before a docked page gets its real size; measuring then would only be thrown away.
+        HandleCreated += (_, _) => RequestRelayout();
+        VisibleChanged += (_, _) => RequestRelayout();
     }
 
     /// <summary>Panel that holds the scrolling layout. Children may dock inside it as before.</summary>
@@ -150,18 +151,30 @@ public sealed class GridPageScrollHost : PageScrollPanel
     /// <summary>Grows the content until each visible tracked grid fits its rows.</summary>
     public void RelayoutNow()
     {
-        if (_layingOut)
+        if (_layingOut || IsContentFitted())
             return;
         _layingOut = true;
+        // Measuring starts from the shortest page, which would otherwise throw the reader back to the top.
+        var position = AutoScrollPosition;
         try
         {
-            for (var pass = 0; pass < 2; pass++)
-            {
-                var width = ClientSize.Width;
-                FitContent(width);
-                if (ClientSize.Width == width)
-                    break;
-            }
+            // Sized from the whole host, not from what the current bars leave: a bar that was needed
+            // a moment ago would otherwise keep the page too small to ever get rid of it.
+            // More rows on a page that already scrolls: grow it from where it is instead of measuring it again from the top.
+            var barWidth = Math.Max(0, Width - SystemInformation.VerticalScrollBarWidth);
+            var grows = VScroll && _content.Width == barWidth && _content.Height > Height && MaxGridDeficit() > 0;
+            if (!grows)
+                FitContent(Width, Height);
+            // The bar only takes a little width, so the height just found is where the second fitting starts.
+            if (_content.Height > Height)
+                FitContent(barWidth, _content.Height);
+            if (HScroll || VScroll != _content.Height > Height)
+                PerformLayout();
+            // Windows can keep drawing a bar that the panel has already given up.
+            if (IsHandleCreated && !HScroll)
+                ShowScrollBar(Handle, 0, false);
+            if (AutoScrollPosition != position)
+                AutoScrollPosition = new Point(-position.X, -position.Y);
         }
         finally
         {
@@ -169,9 +182,23 @@ public sealed class GridPageScrollHost : PageScrollPanel
         }
     }
 
+    /// <summary>True when the page is already as short as its grids allow, so reloading a grid leaves it still.</summary>
+    private bool IsContentFitted()
+    {
+        if (!Visible || HScroll || _content.Width != ClientSize.Width || VScroll != _content.Height > Height)
+            return false;
+        var shortest = Math.Max(ClientSize.Height, MinimumContentHeight);
+        if (_content.Height < shortest)
+            return false;
+        var needs = _grids.Where(g => g.Visible && !g.IsDisposed).Select(g => AppTheme.GridHeightForContent(g) - g.Height).ToList();
+        return needs.All(n => n <= 0) && (_content.Height == shortest || needs.Contains(0));
+    }
+
     public void RequestRelayout()
     {
-        if (_relayoutQueued)
+        // The fitting itself resizes the columns. Answering that with another fitting never ends
+        // when the page is only just too short, and the window stops responding.
+        if (_relayoutQueued || _layingOut)
             return;
         if (!IsHandleCreated)
         {
@@ -232,10 +259,12 @@ public sealed class GridPageScrollHost : PageScrollPanel
         RelayoutNow();
     }
 
-    private void FitContent(int width)
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowScrollBar(IntPtr window, int bar, bool show);
+
+    private void FitContent(int width, int startHeight)
     {
-        var viewH = ClientSize.Height;
-        var height = Math.Max(viewH, MinimumContentHeight);
+        var height = Math.Max(startHeight, MinimumContentHeight);
         SetContentSize(width, height);
         if (!Visible)
             return;
@@ -253,9 +282,14 @@ public sealed class GridPageScrollHost : PageScrollPanel
                 SetContentSize(width, lastUseful);
                 return;
             }
+            // Grids often get only a share of the added height. Aim by the share the last step gave them,
+            // rounded down so the page never ends up taller than its rows.
+            var step = previous == int.MaxValue
+                ? deficit
+                : Math.Max(deficit, (int)((long)deficit * (height - lastUseful) / (previous - deficit)));
             previous = deficit;
             lastUseful = height;
-            height += deficit;
+            height += step;
             SetContentSize(width, height);
         }
     }

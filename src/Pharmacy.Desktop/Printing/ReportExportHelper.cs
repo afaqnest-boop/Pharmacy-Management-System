@@ -6,9 +6,10 @@ namespace Pharmacy.Desktop.Printing;
 
 public static class ReportExportHelper
 {
-    public static void ExportGridToCsv(DataGridView grid, string defaultFileName, IWin32Window? owner = null)
+    /// <returns>True when a file was written; false when the user cancelled.</returns>
+    public static bool ExportGridToCsv(DataGridView grid, string defaultFileName, IWin32Window? owner = null)
     {
-        ExportTableToCsv(FromGrid(grid), defaultFileName, owner);
+        return ExportTableToCsv(FromGrid(grid), defaultFileName, owner);
     }
 
     public static void PrintGridPreview(DataGridView grid, string reportTitle, string subtitle, string summaryLine, IWin32Window? owner = null)
@@ -17,7 +18,8 @@ public static class ReportExportHelper
         PrintTablePreview(table, owner);
     }
 
-    public static void ExportTableToCsv(ReportTable table, string defaultFileName, IWin32Window? owner = null)
+    /// <returns>True when a file was written; false when the user cancelled.</returns>
+    public static bool ExportTableToCsv(ReportTable table, string defaultFileName, IWin32Window? owner = null)
     {
         using var sfd = new SaveFileDialog
         {
@@ -27,9 +29,10 @@ public static class ReportExportHelper
         };
 
         if (sfd.ShowDialog(owner) != DialogResult.OK)
-            return;
+            return false;
 
         WriteCsvFile(sfd.FileName, table);
+        return true;
     }
 
     public static void WriteCsvFile(string path, ReportTable table)
@@ -102,14 +105,14 @@ public static class ReportExportHelper
                 y += 28;
                 if (!string.IsNullOrWhiteSpace(table.Subtitle))
                 {
-                    g.DrawString(table.Subtitle, fSub, Brushes.DimGray, new RectangleF(bounds.Left, y, bounds.Width, 20), sfCenter);
+                    g.DrawString(PrintText(table.Subtitle), fSub, Brushes.DimGray, new RectangleF(bounds.Left, y, bounds.Width, 20), sfCenter);
                     y += 24;
                 }
 
                 foreach (var line in table.HeaderLines)
                 {
                     if (string.IsNullOrWhiteSpace(line)) continue;
-                    g.DrawString(line, fSub, Brushes.Black, new RectangleF(bounds.Left, y, bounds.Width, 20), sfRight);
+                    g.DrawString(PrintText(line), fSub, Brushes.Black, new RectangleF(bounds.Left, y, bounds.Width, 20), sfRight);
                     y += 20;
                 }
 
@@ -117,7 +120,7 @@ public static class ReportExportHelper
                 {
                     using var sumBg = new SolidBrush(Color.FromArgb(241, 245, 249));
                     g.FillRectangle(sumBg, bounds.Left, y, bounds.Width, 26);
-                    g.DrawString(table.SummaryLine, fHeader, Brushes.Black, new RectangleF(bounds.Left + 8, y + 4, bounds.Width - 16, 20), sfRight);
+                    g.DrawString(PrintText(table.SummaryLine), fHeader, Brushes.Black, new RectangleF(bounds.Left + 8, y + 4, bounds.Width - 16, 20), sfRight);
                     y += 32;
                 }
 
@@ -174,7 +177,7 @@ public static class ReportExportHelper
 
                 var footer = table.FooterLines[footerIndex];
                 if (!string.IsNullOrWhiteSpace(footer))
-                    g.DrawString(footer, fSub, Brushes.Black, new RectangleF(bounds.Left, y, bounds.Width, 20), sfRight);
+                    g.DrawString(PrintText(footer), fSub, Brushes.Black, new RectangleF(bounds.Left, y, bounds.Width, 20), sfRight);
                 y += 22;
                 footerIndex++;
             }
@@ -238,6 +241,13 @@ public static class ReportExportHelper
         return widths;
     }
 
+    /// <summary>
+    /// Direction marks print as boxes, so they are dropped; a minus gets the one mark that stays invisible,
+    /// or it would print after its number.
+    /// </summary>
+    public static string PrintText(string text) =>
+        System.Text.RegularExpressions.Regex.Replace(PopupStyle.Plain(text), @"(?<!\w)[+\-](?=\d)", "\u200E$0");
+
     private static void DrawRow(
         Graphics g,
         IReadOnlyList<string> cells,
@@ -256,7 +266,7 @@ public static class ReportExportHelper
             var x = xRight - width;
             g.DrawRectangle(border, x, y, width, height);
             var text = i < cells.Count ? cells[i] : "";
-            g.DrawString(text, font, Brushes.Black, new RectangleF(x + 3, y + 3, width - 6, height - 6), format);
+            g.DrawString(PrintText(text), font, Brushes.Black, new RectangleF(x + 3, y + 3, width - 6, height - 6), format);
             xRight = x;
         }
     }

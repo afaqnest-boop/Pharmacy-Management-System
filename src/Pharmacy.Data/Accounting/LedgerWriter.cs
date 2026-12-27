@@ -32,6 +32,7 @@ public static class LedgerWriter
         if (draft.Lines.Count == 0)
             return null;
 
+        draft.Lines = ForeignLedger.Prepare(conn, tx, draft.Lines);
         JournalValidator.Validate(draft.Lines);
 
         var now = string.IsNullOrWhiteSpace(draft.EntryDateUtc) ? UtcClock.NowIso() : draft.EntryDateUtc;
@@ -84,10 +85,10 @@ public static class LedgerWriter
             insLine.CommandText = """
                 INSERT INTO JournalLines (
                     Id, JournalEntryId, LineNo, AccountId, DebitMinor, CreditMinor,
-                    PaymentMethod, PartyType, PartyId, Memo)
+                    PaymentMethod, PartyType, PartyId, Memo, CurrencyCode, ForeignMinor)
                 VALUES (
                     @Id, @EntryId, @LineNo, @AccountId, @Debit, @Credit,
-                    @Method, @PartyType, @PartyId, @Memo);
+                    @Method, @PartyType, @PartyId, @Memo, @Currency, @Foreign);
                 """;
             insLine.Parameters.AddWithValue("@Id", Guid.NewGuid().ToString("D"));
             insLine.Parameters.AddWithValue("@EntryId", entryId);
@@ -99,6 +100,8 @@ public static class LedgerWriter
             insLine.Parameters.AddWithValue("@PartyType", (object?)line.PartyType ?? DBNull.Value);
             insLine.Parameters.AddWithValue("@PartyId", (object?)line.PartyId ?? DBNull.Value);
             insLine.Parameters.AddWithValue("@Memo", (object?)line.Memo ?? DBNull.Value);
+            insLine.Parameters.AddWithValue("@Currency", (object?)line.CurrencyCode ?? DBNull.Value);
+            insLine.Parameters.AddWithValue("@Foreign", (object?)line.ForeignMinor ?? DBNull.Value);
             insLine.ExecuteNonQuery();
         }
 
@@ -140,7 +143,7 @@ public static class LedgerWriter
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT a.Code, l.DebitMinor, l.CreditMinor, l.PaymentMethod, l.PartyType, l.PartyId, l.Memo
+            SELECT a.Code, l.DebitMinor, l.CreditMinor, l.PaymentMethod, l.PartyType, l.PartyId, l.Memo, l.CurrencyCode, l.ForeignMinor
             FROM JournalLines l
             INNER JOIN Accounts a ON a.Id = l.AccountId
             WHERE l.JournalEntryId = @Id
@@ -159,7 +162,9 @@ public static class LedgerWriter
                 PaymentMethod = reader.IsDBNull(3) ? null : reader.GetString(3),
                 PartyType = reader.IsDBNull(4) ? null : reader.GetString(4),
                 PartyId = reader.IsDBNull(5) ? null : reader.GetString(5),
-                Memo = reader.IsDBNull(6) ? null : reader.GetString(6)
+                Memo = reader.IsDBNull(6) ? null : reader.GetString(6),
+                CurrencyCode = reader.IsDBNull(7) ? null : reader.GetString(7),
+                ForeignMinor = reader.IsDBNull(8) ? null : reader.GetInt64(8)
             });
         }
 
@@ -214,6 +219,10 @@ public static class LedgerWriter
         return cmd.ExecuteScalar()?.ToString();
     }
 
+    /// <summary>Symbol of the active currency, for messages and activity entries written in this transaction.</summary>
+    public static string CurrencySymbol(SqliteConnection conn, SqliteTransaction? tx) =>
+        ReadSetting(conn, tx, "CurrencySymbol") is { } symbol && !string.IsNullOrWhiteSpace(symbol) ? symbol : Money.DefaultSymbol;
+
     public static void WriteSetting(SqliteConnection conn, SqliteTransaction tx, string key, string value)
     {
         using var cmd = conn.CreateCommand();
@@ -235,7 +244,7 @@ public static class LedgerWriter
     public static string BusinessDate(string utcIso) =>
         UtcClock.ParseUtc(utcIso).ToLocalTime().ToString("yyyy-MM-dd");
 
-    private static bool IsEnabled(SqliteConnection conn, SqliteTransaction tx) =>
+    internal static bool IsEnabled(SqliteConnection conn, SqliteTransaction tx) =>
         TableReady(conn, tx) && !string.IsNullOrWhiteSpace(ReadSetting(conn, tx, AccountingSettingKeys.CutoverUtc));
 
     private static bool TableReady(SqliteConnection conn, SqliteTransaction tx)

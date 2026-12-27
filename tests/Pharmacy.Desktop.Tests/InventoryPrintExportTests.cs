@@ -46,18 +46,20 @@ public sealed class InventoryPrintExportTests
             Assert.Contains(table.Columns, c => c.Header == "الرمز");
             Assert.Contains(table.Columns, c => c.Header == "اسم الصنف");
             Assert.Contains(table.Columns, c => c.Header == "الرصيد");
-            Assert.Contains(table.Columns, c => c.Header == "التكلفة (Minor)");
-            Assert.Contains(table.Columns, c => c.Header == "القيمة الإجمالية (Minor)");
+            Assert.Contains(table.Columns, c => c.Header == "التكلفة");
+            Assert.Contains(table.Columns, c => c.Header == "القيمة الإجمالية");
             Assert.Single(table.Rows);
             Assert.Equal("دواء طباعة مخزون", table.Rows[0][1]);
             Assert.StartsWith("10", table.Rows[0][2]);
-            Assert.Equal("200", table.Rows[0][3]);
-            Assert.Equal("2000", table.Rows[0][4]);
-            Assert.Equal("2000", table.TotalsRow![4]);
+            Assert.Equal("2.00 ر.ي", table.Rows[0][3]);
+            Assert.Equal("20.00 ر.ي", table.Rows[0][4]);
+            Assert.Equal("20.00 ر.ي", table.TotalsRow![4]);
+            Assert.EndsWith("20.00 ر.ي", table.SummaryLine);
+            AssertNoRawMinor(table);
 
             var csv = ReportExportHelper.BuildCsv(table);
-            Assert.Contains("الرمز,اسم الصنف,الرصيد,التكلفة (Minor),القيمة الإجمالية (Minor)", csv);
-            Assert.Contains("2000", csv);
+            Assert.Contains("الرمز,اسم الصنف,الرصيد,التكلفة,القيمة الإجمالية", csv);
+            Assert.Contains("20.00 ر.ي", csv);
             Assert.DoesNotContain("دواء آخر", csv);
         });
         AssertLivePharmacyDbUnchanged(live);
@@ -165,33 +167,34 @@ public sealed class InventoryPrintExportTests
 
             var variances = screen.BuildCountVarianceReportForTests(variancesOnly: true);
             Assert.Equal(2, variances.Rows.Count);
-            Assert.Contains(variances.Columns, c => c.Header == "تكلفة الوحدة (Minor)");
-            Assert.Contains(variances.Columns, c => c.Header == "الأثر المالي (Minor)");
+            Assert.Contains(variances.Columns, c => c.Header == "تكلفة الوحدة");
+            Assert.Contains(variances.Columns, c => c.Header == "الأثر المالي");
 
             var shortageRow = variances.Rows.Single(r => r[1] == "دواء نقص");
             Assert.Equal("10", shortageRow[3]);
             Assert.Equal("7", shortageRow[4]);
             Assert.Equal("-3", shortageRow[5]);
-            Assert.Equal("1000", shortageRow[6]);
-            Assert.Equal("-3000", shortageRow[7]);
+            Assert.Equal("10.00 ر.ي", shortageRow[6]);
+            Assert.Equal("-30.00 ر.ي", shortageRow[7]);
 
             var surplusRow = variances.Rows.Single(r => r[1] == "دواء زيادة");
             Assert.Equal("5", surplusRow[3]);
             Assert.Equal("8", surplusRow[4]);
             Assert.Equal("3", surplusRow[5]);
-            Assert.Equal("400", surplusRow[6]);
-            Assert.Equal("1200", surplusRow[7]);
+            Assert.Equal("4.00 ر.ي", surplusRow[6]);
+            Assert.Equal("12.00 ر.ي", surplusRow[7]);
 
             Assert.Contains("الزيادة: 3", variances.SummaryLine);
             Assert.Contains("النقص: 3", variances.SummaryLine);
-            Assert.Contains("صافي الأثر المالي: -1800", variances.SummaryLine);
-            Assert.Equal("-1800", variances.TotalsRow![7]);
+            Assert.Contains("صافي الأثر المالي: -18.00 ر.ي", variances.SummaryLine);
+            Assert.Equal("-18.00 ر.ي", variances.TotalsRow![7]);
 
             var csv = ReportExportHelper.BuildCsv(variances);
-            Assert.StartsWith("الرمز,الصنف,التشغيلة,الرصيد الدفتري,الفعلي,الفرق,تكلفة الوحدة (Minor),الأثر المالي (Minor)", csv);
-            Assert.Contains("-3000", csv);
-            Assert.Contains("1200", csv);
-            Assert.Contains("-1800", csv);
+            Assert.StartsWith("الرمز,الصنف,التشغيلة,الرصيد الدفتري,الفعلي,الفرق,تكلفة الوحدة,الأثر المالي", csv);
+            AssertNoRawMinor(variances);
+            Assert.Contains("-30.00 ر.ي", csv);
+            Assert.Contains("12.00 ر.ي", csv);
+            Assert.Contains("-18.00 ر.ي", csv);
         });
         AssertLivePharmacyDbUnchanged(live);
     }
@@ -208,6 +211,35 @@ public sealed class InventoryPrintExportTests
         var csv = ReportExportHelper.BuildCsv(table);
         Assert.Contains("عمود أ,عمود ب", csv);
         Assert.Contains("\"قيمة,فاصلة\"", csv);
+    }
+
+    [Fact]
+    public void StockReports_UseTheSelectedCurrency()
+    {
+        Run(services =>
+        {
+            var userId = services.RequireUserId();
+            var settings = services.Settings.GetSettings();
+            settings.CurrencySymbol = "$";
+            services.Settings.SaveSettings(settings, actingUserId: userId);
+            services.RefreshSettings();
+            var med = services.Medicines.Save(new Medicine { ArabicName = "دواء", DefaultPurchasePriceMinor = 125, SalePriceMinor = 200 }, userId);
+            services.Medicines.AddOrAdjustBatch(med.Id, "B", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"),
+                1000, 125, StockMovementTypes.Adjustment, null, userId);
+
+            using var screen = new InventoryControl(services);
+            screen.RefreshData();
+            var table = screen.BuildInventoryExportTableForTests();
+            Assert.Equal("1.25 $", table.Rows[0][3]);
+            Assert.Equal("1,250.00 $", table.Rows[0][4]);
+        });
+    }
+
+    private static void AssertNoRawMinor(ReportTable table)
+    {
+        var texts = table.Columns.Select(c => c.Header).Concat(table.HeaderLines).Concat(table.FooterLines)
+            .Append(table.Title).Append(table.Subtitle).Append(table.SummaryLine);
+        Assert.DoesNotContain(texts, t => t.Contains("Minor", StringComparison.OrdinalIgnoreCase));
     }
 
     private static void Accept(AppServices services, string sessionId, string lineId, int counted, string userId)

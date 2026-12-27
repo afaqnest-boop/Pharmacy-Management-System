@@ -16,6 +16,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
     private readonly Label _lblBalanceCaption = new();
     private readonly Label _lblBalance = new();
     private readonly Label _lblStatus = new();
+    private readonly Label _lblForeign = new();
     private readonly Label _badgeOpened = new();
     private readonly Label _badgeClose = new();
     private readonly Label _empty = new();
@@ -50,6 +51,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         _grid.AllowUserToAddRows = false;
         _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
         _grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+        GridCopyHelper.Attach(_grid, openOnDoubleClick: true);
 
         _empty.Text = "\u200Fلا توجد حركات في الفترة";
         _empty.Font = AppTheme.FontRegular(11f);
@@ -91,6 +93,9 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
 
         _lblBalance.Text = "\u202A" + Money.Format(snap.CurrentBalanceMinor, cur) + "\u202C";
         _lblBalance.ForeColor = negative ? AppTheme.PrimaryDark : AppTheme.TextPrimary;
+        var foreign = PaymentAccountUi.Load(_services, PaymentMethods.Cash, allowForeign: true).Where(a => a.CurrencyCode is not null).ToList();
+        _lblForeign.Visible = foreign.Count > 0;
+        _lblForeign.Text = PopupStyle.Rtl("صناديق العملات: " + string.Join("  ·  ", foreign.Select(a => $"{a.NameAr}: {Money.Format(a.ForeignBalanceMinor, a.CurrencyCode)}")));
         _lblStatus.Text = snap.IsOpened
             ? "الصندوق مفتوح. كل حركة تسجّل الموظف المسؤول."
             : "الصندوق غير مهيأ. اعرض الأرصدة الافتتاحية قبل الاعتماد. لا يُختلق رصيد نقدي تاريخي.";
@@ -187,7 +192,17 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         _lblStatus.UseCompatibleTextRendering = false;
         _lblStatus.Padding = new Padding(0, 6, 0, 2);
 
+        _lblForeign.Font = AppTheme.FontBold(11f);
+        _lblForeign.ForeColor = AppTheme.PrimaryDark;
+        _lblForeign.Dock = DockStyle.Top;
+        _lblForeign.AutoSize = false;
+        _lblForeign.Height = AppTheme.CaptionHeight(11f);
+        _lblForeign.TextAlign = ContentAlignment.MiddleRight;
+        _lblForeign.RightToLeft = RightToLeft.No;
+        _lblForeign.Visible = false;
+
         header.Controls.Add(_lblStatus);
+        header.Controls.Add(_lblForeign);
         header.Controls.Add(_lblBalance);
         header.Controls.Add(_lblBalanceCaption);
         header.Controls.Add(badges);
@@ -321,7 +336,11 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
     private void ExportStatement()
     {
         _pager.ShowAll();
-        try { ReportExportHelper.ExportGridToCsv(_grid, "cashbox_statement", FindForm()); }
+        try
+        {
+            if (ReportExportHelper.ExportGridToCsv(_grid, "cashbox_statement", FindForm()))
+                _services.LogExport("كشف الصندوق", _grid.Rows.Count);
+        }
         finally { _pager.ShowPage(); }
     }
 

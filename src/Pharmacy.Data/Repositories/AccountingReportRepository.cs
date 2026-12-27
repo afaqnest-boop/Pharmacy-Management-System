@@ -81,7 +81,7 @@ public sealed class AccountingReportRepository
             SalesReturnsMinor = Net(AccountCodes.SalesReturns, false),
             CogsMinor = Net(AccountCodes.Cogs, false),
             ServiceIncomeMinor = Net(AccountCodes.ServiceIncome, true),
-            OtherIncomeMinor = Net(AccountCodes.OtherIncome, true) + Net(AccountCodes.InventoryGain, true) + Net(AccountCodes.PurchaseDiscount, true) + Net(AccountCodes.CashOver, true)
+            OtherIncomeMinor = Net(AccountCodes.OtherIncome, true) + Net(AccountCodes.InventoryGain, true) + Net(AccountCodes.PurchaseDiscount, true) + Net(AccountCodes.CashOver, true) + Net(AccountCodes.ExchangeGain, true)
         };
         statement.NetSalesMinor = statement.SalesMinor - statement.SalesDiscountMinor - statement.SalesReturnsMinor;
         statement.GrossProfitMinor = statement.NetSalesMinor - statement.CogsMinor;
@@ -134,7 +134,8 @@ public sealed class AccountingReportRepository
         var opening = AccountOpeningMinor(conn, accountCode, from);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT e.EntryDateUtc, e.EntryNumber, e.Description, l.DebitMinor, l.CreditMinor, COALESCE(u.FullName, '')
+            SELECT e.EntryDateUtc, e.EntryNumber, e.Description, l.DebitMinor, l.CreditMinor, COALESCE(u.FullName, ''),
+                   l.CurrencyCode, COALESCE(l.ForeignMinor, 0)
             FROM JournalLines l
             INNER JOIN Accounts a ON a.Id = l.AccountId
             INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
@@ -147,12 +148,14 @@ public sealed class AccountingReportRepository
         cmd.Parameters.AddWithValue("@To", to);
         var rows = new List<LedgerLineRow>();
         long running = opening;
+        var foreignRunning = AccountOpeningMinor(conn, accountCode, from, foreign: true);
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
             var debit = reader.GetInt64(3);
             var credit = reader.GetInt64(4);
             running += debit - credit;
+            foreignRunning += reader.GetInt64(7);
             rows.Add(new LedgerLineRow
             {
                 EntryDateUtc = reader.GetString(0),
@@ -161,7 +164,10 @@ public sealed class AccountingReportRepository
                 DebitMinor = debit,
                 CreditMinor = credit,
                 RunningBalanceMinor = running,
-                ResponsibleName = reader.GetString(5)
+                ResponsibleName = reader.GetString(5),
+                CurrencyCode = reader.IsDBNull(6) ? null : reader.GetString(6),
+                ForeignMinor = reader.GetInt64(7),
+                ForeignRunningMinor = foreignRunning
             });
         }
 
@@ -174,11 +180,11 @@ public sealed class AccountingReportRepository
         return AccountOpeningMinor(conn, accountCode, localFrom.Date.ToString("yyyy-MM-dd"));
     }
 
-    private static long AccountOpeningMinor(Microsoft.Data.Sqlite.SqliteConnection conn, string accountCode, string from)
+    private static long AccountOpeningMinor(Microsoft.Data.Sqlite.SqliteConnection conn, string accountCode, string from, bool foreign = false)
     {
         using var open = conn.CreateCommand();
-        open.CommandText = """
-            SELECT COALESCE(SUM(l.DebitMinor), 0) - COALESCE(SUM(l.CreditMinor), 0)
+        open.CommandText = $"""
+            SELECT {(foreign ? "COALESCE(SUM(l.ForeignMinor), 0)" : "COALESCE(SUM(l.DebitMinor), 0) - COALESCE(SUM(l.CreditMinor), 0)")}
             FROM JournalLines l
             INNER JOIN Accounts a ON a.Id = l.AccountId
             INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
@@ -391,7 +397,7 @@ public sealed class AccountingReportRepository
             count.CommandText = """
                 SELECT CountedMinor, DifferenceMinor
                 FROM CashReconciliations
-                WHERE BusinessDate = @Day
+                WHERE BusinessDate = @Day AND FinancialAccountId IS NULL
                 ORDER BY CountedAtUtc DESC
                 LIMIT 1;
                 """;
@@ -496,7 +502,7 @@ public sealed class AccountingReportRepository
             SELECT r.CountedByUserId, COALESCE(SUM(r.DifferenceMinor), 0), COALESCE(u.FullName, ''), u.Code
             FROM CashReconciliations r
             LEFT JOIN Users u ON u.Id = r.CountedByUserId
-            WHERE r.BusinessDate >= @From AND BusinessDate <= @To
+            WHERE r.BusinessDate >= @From AND r.BusinessDate <= @To AND r.FinancialAccountId IS NULL
             GROUP BY r.CountedByUserId, u.FullName, u.Code;
             """;
         diffs.Parameters.AddWithValue("@From", from);

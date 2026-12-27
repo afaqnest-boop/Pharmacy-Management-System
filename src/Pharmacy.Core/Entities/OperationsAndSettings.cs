@@ -62,7 +62,7 @@ public static class AppNavKeys
     public const string Settings = "settings";
 
     /// <summary>
-    /// Canonical sidebar / permissions order (top→bottom): daily ops → stock/supply → admin.
+    /// Canonical sidebar / permissions order (top→bottom): pinned → sales → customers/cash → inventory → purchasing → admin.
     /// </summary>
     public static readonly (string Key, string Title)[] All =
     [
@@ -71,22 +71,26 @@ public static class AppNavKeys
         (SalesLog, "سجل المبيعات"),
         (QuickReturn, "مرتجع سريع"),
         (ReturnsLog, "سجل المرتجعات"),
-        (DebtCollection, "تحصيل ديون العملاء"),
         (Customers, "العملاء"),
+        (DebtCollection, "تحصيل ديون العملاء"),
+        (Cashbox, "الصندوق"),
         (Inventory, "المخزون"),
         (InventoryCount, "الجرد"),
         (Purchases, "المشتريات"),
         (PurchaseReturn, "مرتجع للموردين"),
         (Suppliers, "الموردون"),
-        (Cashbox, "الصندوق"),
         (Reports, "التقارير"),
         (Accounting, "المحاسبة"),
         (Users, "المستخدمون"),
         (Settings, "الإعدادات")
     ];
 
-    public static readonly string[] DailyOpsKeys = [Dashboard, Pos, SalesLog, QuickReturn, ReturnsLog, DebtCollection, Customers, Cashbox];
-    public static readonly string[] StockSupplyKeys = [Inventory, Purchases, PurchaseReturn, Suppliers, InventoryCount];
+    /// <summary>Always visible above the collapsible sections.</summary>
+    public static readonly string[] PinnedKeys = [Dashboard, Pos];
+    public static readonly string[] SalesKeys = [SalesLog, QuickReturn, ReturnsLog];
+    public static readonly string[] CustomersCashKeys = [Customers, DebtCollection, Cashbox];
+    public static readonly string[] InventoryKeys = [Inventory, InventoryCount];
+    public static readonly string[] PurchasingKeys = [Purchases, PurchaseReturn, Suppliers];
     public static readonly string[] AdminKeys = [Reports, Accounting, Users, Settings];
 
     public static readonly string[] AdminDefaults =
@@ -156,6 +160,8 @@ public sealed class PharmacySettings
     public string Phone { get; set; } = string.Empty;
     public string Address { get; set; } = string.Empty;
     public string CurrencySymbol { get; set; } = Money.DefaultSymbol;
+    /// <summary>Currencies the administrator added to <see cref="CurrencyCatalog.Defaults"/>.</summary>
+    public IReadOnlyList<CurrencyOption> CustomCurrencies { get; set; } = [];
     public string ReceiptFooter { get; set; } = "نتمنى لكم دوام الصحة والعافية";
     public string PrinterFormat { get; set; } = PrinterFormats.Thermal80mm;
     public string PrinterName { get; set; } = string.Empty; // Empty = Windows Default

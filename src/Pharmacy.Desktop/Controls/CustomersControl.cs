@@ -252,6 +252,7 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
             if (c is not null)
                 OpenDetails(c);
         };
+        GridCopyHelper.Attach(_grid);
         gridCard.Controls.Add(_grid);
         _pager = CapturedGridPager.Attach(gridCard, _grid);
         _pager.PageChanged += (_, _) => ReselectCustomer();
@@ -331,7 +332,11 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
     private void ExportCurrentList()
     {
         _pager.ShowAll();
-        try { ReportExportHelper.ExportGridToCsv(_grid, "customers", FindForm()); }
+        try
+        {
+            if (ReportExportHelper.ExportGridToCsv(_grid, "customers", FindForm()))
+                _services.LogExport("قائمة العملاء", _grid.Rows.Count);
+        }
         finally { _pager.ShowPage(); }
     }
 

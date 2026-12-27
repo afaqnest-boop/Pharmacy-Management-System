@@ -1,4 +1,6 @@
 using Microsoft.Data.Sqlite;
+using Pharmacy.Core.Entities;
+using Pharmacy.Data.Repositories;
 
 namespace Pharmacy.Data.Database;
 
@@ -11,7 +13,8 @@ public sealed class DatabaseBackupService
         _factory = factory;
     }
 
-    public void CreateBackup(string destinationFilePath)
+    /// <param name="actingUserId">User who asked for the copy; null for the automatic daily backup, which is not logged.</param>
+    public void CreateBackup(string destinationFilePath, string? actingUserId = null)
     {
         var dir = Path.GetDirectoryName(destinationFilePath);
         if (!string.IsNullOrWhiteSpace(dir))
@@ -30,9 +33,14 @@ public sealed class DatabaseBackupService
         destination.Open();
 
         source.BackupDatabase(destination);
+        LogActivity(actingUserId, UserActivityActions.BackupCreated, destinationFilePath);
     }
 
-    public void RestoreBackup(string backupFilePath)
+    /// <remarks>
+    /// The entry goes into the restored database, because the replaced one is gone. If that copy predates
+    /// the user account there is no one to attribute it to, so the restore succeeds without an entry.
+    /// </remarks>
+    public void RestoreBackup(string backupFilePath, string? actingUserId = null)
     {
         if (!File.Exists(backupFilePath))
             throw new FileNotFoundException("ملف النسخة الاحتياطية غير موجود.", backupFilePath);
@@ -61,6 +69,13 @@ public sealed class DatabaseBackupService
         if (File.Exists(shmPath)) File.Delete(shmPath);
 
         File.Copy(backupFilePath, _factory.DatabasePath, overwrite: true);
+        LogActivity(actingUserId, UserActivityActions.BackupRestored, backupFilePath);
+    }
+
+    private void LogActivity(string? userId, string action, string filePath)
+    {
+        if (!string.IsNullOrWhiteSpace(userId))
+            new UserActivityRepository(_factory).Log(userId, action, $"ملف {Path.GetFileName(filePath)}");
     }
 
     public string? RunAutoDailyBackupIfDue(string backupDirectory, string lastAutoBackupDate, int maxBackupsToKeep = 14)

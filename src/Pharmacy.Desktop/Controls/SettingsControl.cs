@@ -1,3 +1,4 @@
+using Pharmacy.Core.Security;
 using System.Diagnostics;
 using System.Drawing.Printing;
 using Krypton.Toolkit;
@@ -20,7 +21,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     private readonly KryptonTextBox _txtPharmacyName = new();
     private readonly KryptonTextBox _txtPhone = new();
     private readonly KryptonTextBox _txtAddress = new();
-    private readonly KryptonTextBox _txtCurrency = new();
+    private readonly CurrencyPicker _currency;
     private readonly KryptonTextBox _txtFooter = new();
     private readonly KryptonComboBox _cmbPaperFormat = new();
     private readonly KryptonComboBox _cmbPrinter = new();
@@ -60,6 +61,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         services.RequireScreen(AppNavKeys.Settings);
         _services = services;
         _onSettingsSaved = onSettingsSaved;
+        _currency = new CurrencyPicker(AccessPolicy.IsAdmin(services.CurrentUser));
 
         Dock = DockStyle.Fill;
         BackColor = AppTheme.CanvasBg;
@@ -88,6 +90,8 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
     public void ShowSyncTab() => _tabs.SelectPage(1);
 
+    public CurrencyPicker CurrencyForTests => _currency;
+
     public bool HasUnsavedChanges => !_saving && CaptureProfile() != _baseline;
 
     private Panel BuildProfileTab()
@@ -98,7 +102,6 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         AppTheme.StyleTextBox(_txtPharmacyName);
         AppTheme.StyleTextBox(_txtPhone);
         AppTheme.StyleTextBox(_txtAddress);
-        AppTheme.StyleTextBox(_txtCurrency);
         AppTheme.StyleTextBox(_txtFooter);
         _txtAddress.CueHint.CueHintText = "حي…، المدينة";
         _txtPhone.CueHint.CueHintText = "07xxxxxxxx";
@@ -151,7 +154,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         AddTableField(table, "اسم الصيدلية (يظهر على الفواتير) *", _txtPharmacyName, 0, 0, captionH, fieldH);
         AddTableField(table, "رقم الهاتف", _txtPhone, 1, 0, captionH, fieldH);
         AddTableField(table, "العنوان", _txtAddress, 0, 1, captionH, fieldH);
-        AddTableField(table, "رمز العملة *", _txtCurrency, 1, 1, captionH, fieldH);
+        AddTableField(table, "العملة *", _currency, 1, 1, captionH, fieldH);
         AddTableField(table, "رسالة أسفل الفاتورة", _txtFooter, 0, 2, captionH, fieldH);
         AddTableField(table, "حجم ورق الفاتورة المختصرة", _cmbPaperFormat, 1, 2, captionH, fieldH);
         AddTableField(table, "الطابعة (الافتراضي: طابعة ويندوز الافتراضية)", _cmbPrinter, 0, 3, captionH, fieldH);
@@ -796,6 +799,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         btnOpenDir.Click += (_, _) =>
         {
             var dir = _services.ConnectionFactory.AutoBackupDirectory;
+            Directory.CreateDirectory(dir);
             Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
         };
 
@@ -943,7 +947,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _txtPharmacyName.Text = s.PharmacyName;
         _txtPhone.Text = s.Phone;
         _txtAddress.Text = s.Address;
-        _txtCurrency.Text = s.CurrencySymbol;
+        _currency.Load(s.CustomCurrencies, s.CurrencySymbol);
         _txtFooter.Text = s.ReceiptFooter;
         _cmbPaperFormat.SelectedIndex = s.PrinterFormat == PrinterFormats.A5 ? 1 : 0;
 
@@ -1050,22 +1054,12 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     private void SaveProfileAndCloudSettings(KryptonButton source)
     {
         var name = _txtPharmacyName.Text.Trim();
-        var currency = _txtCurrency.Text.Trim();
         if (string.IsNullOrWhiteSpace(name))
         {
             ShowSaveResult("اسم الصيدلية مطلوب.", false);
             KryptonMessageBox.Show(this, "اسم الصيدلية مطلوب ولا يمكن أن يكون فارغاً.", "تحقق",
                 KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
             _txtPharmacyName.Focus();
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(currency))
-        {
-            ShowSaveResult("رمز العملة مطلوب.", false);
-            KryptonMessageBox.Show(this, "رمز العملة مطلوب. أبقِ الرمز الحالي أو اكتب رمزاً جديداً.", "تحقق",
-                KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
-            _txtCurrency.Focus();
             return;
         }
 
@@ -1078,7 +1072,8 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             s.PharmacyName = name;
             s.Phone = _txtPhone.Text.Trim();
             s.Address = _txtAddress.Text.Trim();
-            s.CurrencySymbol = currency;
+            s.CurrencySymbol = _currency.SelectedSymbol;
+            s.CustomCurrencies = _currency.CustomCurrencies;
             s.ReceiptFooter = _txtFooter.Text.Trim();
             s.PrinterFormat = _cmbPaperFormat.SelectedIndex == 1 ? PrinterFormats.A5 : PrinterFormats.Thermal80mm;
             s.PrinterName = _cmbPrinter.SelectedIndex <= 0 ? string.Empty : (_cmbPrinter.SelectedItem?.ToString() ?? string.Empty);
@@ -1094,6 +1089,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             _services.SyncCoordinator.NotifyLocalChange();
             _onSettingsSaved();
             SetCloudTokenDisplay(s.CloudApiToken);
+            _currency.Load(_services.CurrentSettings.CustomCurrencies, _services.CurrentSettings.CurrencySymbol);
             _baseline = CaptureProfile();
             RefreshSyncOutbox();
             ShowSaveResult("تم حفظ الإعدادات", true);
@@ -1138,7 +1134,8 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _txtPharmacyName.Text.Trim(),
         _txtPhone.Text.Trim(),
         _txtAddress.Text.Trim(),
-        _txtCurrency.Text.Trim(),
+        _currency.SelectedSymbol,
+        CurrencyCatalog.Serialize(_currency.CustomCurrencies),
         _txtFooter.Text.Trim(),
         _cmbPaperFormat.SelectedIndex,
         _cmbPrinter.SelectedIndex,
@@ -1154,6 +1151,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         string Phone,
         string Address,
         string Currency,
+        string CustomCurrencies,
         string Footer,
         int Paper,
         int Printer,
@@ -1164,12 +1162,12 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         int ExpiryDays,
         int CreditMode)
     {
-        public static ProfileSnapshot Empty { get; } = new("", "", "", "", "", -1, -1, "", "", false, 0, 0, -1);
+        public static ProfileSnapshot Empty { get; } = new("", "", "", "", "", "", -1, -1, "", "", false, 0, 0, -1);
     }
 
     private void ApplyPairingToken()
     {
-        if (!_services.Settings.TryApplyPairingToken(_txtPairingToken.Text, out var err))
+        if (!_services.Settings.TryApplyPairingToken(_txtPairingToken.Text, out var err, _services.RequireUserId()))
         {
             SetSyncFeedback(err, AppTheme.SidebarBg);
             KryptonMessageBox.Show(this, err, "خطأ في رمز الربط", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Warning);
@@ -1343,7 +1341,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
         try
         {
-            _services.BackupService.CreateBackup(sfd.FileName);
+            _services.BackupService.CreateBackup(sfd.FileName, _services.RequireUserId());
             KryptonMessageBox.Show(this, "تم إنشاء النسخة الاحتياطية بنجاح.", "تم", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);
         }
         catch (Exception ex)
@@ -1368,7 +1366,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
         try
         {
-            _services.BackupService.RestoreBackup(ofd.FileName);
+            _services.BackupService.RestoreBackup(ofd.FileName, _services.RequireUserId());
             RefreshData();
             _onSettingsSaved();
             KryptonMessageBox.Show(this, "تمت استعادة النسخة الاحتياطية بنجاح.", "تم", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);

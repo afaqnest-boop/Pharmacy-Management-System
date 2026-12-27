@@ -49,8 +49,6 @@ public sealed class QuickSaleReturnFormTests
             Assert.False(services.IsDemo);
             Assert.False(main.DemoBannerVisible);
             Assert.DoesNotContain(main.Controls.OfType<Control>().SelectMany(Flatten), c => c.Name == "demo_banner");
-            main.ToggleNavSectionForTests("التشغيل اليومي");
-            Application.DoEvents();
             var posNav = NavItem(main, "nav_pos");
             var returnNav = NavItem(main, "nav_quick-return");
             Assert.True(returnNav.Visible);

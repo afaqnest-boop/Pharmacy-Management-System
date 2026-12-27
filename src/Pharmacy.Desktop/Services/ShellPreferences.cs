@@ -11,9 +11,14 @@ public static class ShellPreferences
     private sealed class UserPrefs
     {
         public bool SidebarHidden { get; set; }
+        /// <summary>Null until the user first opens or closes a section.</summary>
+        public string[]? ExpandedSections { get; set; }
     }
 
-    private static string FilePath => Path.Combine(
+    /// <summary>Lets tests avoid writing to the real user profile.</summary>
+    public static string? FilePathOverride { get; set; }
+
+    private static string FilePath => FilePathOverride ?? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PharmacyManagement",
         "shell-prefs.json");
@@ -25,14 +30,29 @@ public static class ShellPreferences
         return Load().TryGetValue(userId, out var p) && p.SidebarHidden;
     }
 
-    public static void SetSidebarHidden(string? userId, bool hidden)
+    public static void SetSidebarHidden(string? userId, bool hidden) =>
+        Update(userId, p => p.SidebarHidden = hidden);
+
+    public static string[]? GetExpandedSections(string? userId)
+    {
+        if (string.IsNullOrEmpty(userId))
+            return null;
+        return Load().TryGetValue(userId, out var p) ? p.ExpandedSections : null;
+    }
+
+    public static void SetExpandedSections(string? userId, string[] sectionIds) =>
+        Update(userId, p => p.ExpandedSections = sectionIds);
+
+    private static void Update(string? userId, Action<UserPrefs> change)
     {
         if (string.IsNullOrEmpty(userId))
             return;
         try
         {
             var all = Load();
-            all[userId] = new UserPrefs { SidebarHidden = hidden };
+            if (!all.TryGetValue(userId, out var prefs))
+                all[userId] = prefs = new UserPrefs();
+            change(prefs);
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
             File.WriteAllText(FilePath, JsonSerializer.Serialize(all));
         }

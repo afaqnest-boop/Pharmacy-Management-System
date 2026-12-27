@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Inventory;
@@ -239,16 +240,18 @@ public sealed partial class SalesRepository
 
             var netTotalMinor = subtotalMinor - request.DiscountMinor;
             var paymentMethod = string.IsNullOrWhiteSpace(request.PaymentMethod) ? PaymentMethods.Cash : request.PaymentMethod;
-            var payment = SalePaymentRules.ComputeCheckoutPayment(netTotalMinor, request.PaidAmountMinor, customerId is not null, paymentMethod);
+            var tendered = request.ForeignTenderedMinor is { } foreignTender
+                ? ExchangeRules.TenderValue(foreignTender, request.ExchangeRate, netTotalMinor)
+                : request.PaidAmountMinor;
+            var payment = SalePaymentRules.ComputeCheckoutPayment(netTotalMinor, tendered, customerId is not null, paymentMethod);
             if (customerId is not null && payment.RemainingMinor > 0)
             {
                 var credit = CustomerCreditRules.Evaluate(customerCreditLimit, customerBalance, payment.RemainingMinor);
                 if (credit.Exceeds
                     && CustomerCreditRules.NormalizeMode(ReadAppSetting(conn, tx, "CreditLimitMode")) == CustomerCreditRules.ModeBlock)
                 {
-                    var currency = ReadAppSetting(conn, tx, "CurrencySymbol");
                     throw new InvalidOperationException(CustomerCreditRules.BlockedMessage(
-                        credit, string.IsNullOrWhiteSpace(currency) ? Money.DefaultSymbol : currency));
+                        credit, LedgerWriter.CurrencySymbol(conn, tx)));
                 }
             }
 
@@ -344,7 +347,9 @@ public sealed partial class SalesRepository
                     clientRequestId: clientRequestId is null ? null : $"sale-init:{clientRequestId}",
                     saleId,
                     now,
-                    request.FinancialAccountId);
+                    request.FinancialAccountId,
+                    request.ForeignTenderedMinor,
+                    request.ExchangeRate);
             }
 
             if (customerId is not null && payment.RemainingMinor > 0)
@@ -391,7 +396,9 @@ public sealed partial class SalesRepository
             });
 
             UserActivityRepository.Insert(conn, tx, request.CashierUserId, UserActivityActions.SaleCompleted,
-                $"فاتورة {sale.InvoiceNumber}");
+                sale.DiscountMinor > 0
+                    ? $"فاتورة {sale.InvoiceNumber} — خصم: {ActivityChanges.Amount(sale.DiscountMinor, LedgerWriter.CurrencySymbol(conn, tx))}، السبب: {sale.DiscountReason}"
+                    : $"فاتورة {sale.InvoiceNumber}");
 
             AccountingPoster.PostSale(conn, tx, sale);
             if (checkoutPayment is not null)
@@ -787,7 +794,8 @@ public sealed partial class SalesRepository
         cmd.CommandText = """
             SELECT p.Id, p.CustomerId, c.Name, p.AmountMinor, p.PaymentMethod, p.PaidAtUtc,
                    p.RecordedByUserId, u.FullName, p.Notes, p.ClientRequestId, p.CreatedAtUtc, p.FinancialAccountId,
-                   fa.NameAr, fa.IsActive, p.PaymentNumber, c.Code, fa.Code
+                   fa.NameAr, fa.IsActive, p.PaymentNumber, c.Code, fa.Code,
+                   p.CurrencyCode, p.ForeignMinor, p.ExchangeRate, p.ChangeMinor
             FROM SalePayments p
             LEFT JOIN Customers c ON c.Id = p.CustomerId
             INNER JOIN Users u ON u.Id = p.RecordedByUserId
@@ -818,7 +826,11 @@ public sealed partial class SalesRepository
                 FinancialAccountIsActive = FinancialAccountLabelLookup.ReadIsActive(r, 13),
                 PaymentNumber = r.FieldCount > 14 && !r.IsDBNull(14) ? r.GetString(14) : string.Empty,
                 CustomerCode = r.FieldCount > 15 && !r.IsDBNull(15) ? r.GetString(15) : null,
-                FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(r, 16)
+                FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(r, 16),
+                CurrencyCode = r.IsDBNull(17) ? null : r.GetString(17),
+                ForeignMinor = r.IsDBNull(18) ? null : r.GetInt64(18),
+                ExchangeRate = r.IsDBNull(19) ? null : ExchangeRules.ParseRate(r.GetString(19)),
+                ChangeMinor = r.GetInt64(20)
             });
         }
 
@@ -936,7 +948,9 @@ public sealed partial class SalesRepository
         string recordedByUserId,
         string? notes = null,
         string? clientRequestId = null,
-        string? financialAccountId = null)
+        string? financialAccountId = null,
+        long? foreignMinor = null,
+        decimal exchangeRate = 0)
     {
         if (string.IsNullOrWhiteSpace(customerId))
             throw new ArgumentException("العميل مطلوب لتسجيل الدفعة.");
@@ -963,6 +977,8 @@ public sealed partial class SalesRepository
                 AmountMinor = amountMinor,
                 PaymentMethod = string.IsNullOrWhiteSpace(paymentMethod) ? PaymentMethods.Cash : paymentMethod,
                 FinancialAccountId = financialAccountId,
+                ForeignMinor = foreignMinor,
+                ExchangeRate = exchangeRate,
                 RecordedByUserId = recordedByUserId,
                 Notes = notes,
                 ClientRequestId = requestId,
@@ -1110,7 +1126,9 @@ public sealed partial class SalesRepository
                     .Select(a => (a.SaleId, a.AmountMinor))
                     .ToList(),
                 now,
-                request.FinancialAccountId);
+                request.FinancialAccountId,
+                request.ForeignMinor,
+                request.ExchangeRate);
 
             foreach (var alloc in request.Allocations.Where(a => string.IsNullOrWhiteSpace(a.OpeningDebtId)))
             {
@@ -1170,7 +1188,8 @@ public sealed partial class SalesRepository
 
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.SalePayment, payment.Id, SyncOperations.Append, payment);
             UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.CustomerPaymentRecorded,
-                string.IsNullOrWhiteSpace(payment.PaymentNumber) ? payment.Id : payment.PaymentNumber);
+                (string.IsNullOrWhiteSpace(payment.PaymentNumber) ? payment.Id : payment.PaymentNumber)
+                + (payment.ForeignMinor is { } received ? $": استلام {Money.FormatPlain(received, payment.CurrencyCode)}" : ""));
             AccountingPoster.PostSalePayment(conn, tx, payment);
             return payment;
     }
@@ -1272,7 +1291,8 @@ public sealed partial class SalesRepository
         cmd.CommandText = """
             SELECT p.Id, p.CustomerId, c.Name, p.AmountMinor, p.PaymentMethod, p.PaidAtUtc,
                    p.RecordedByUserId, u.FullName, p.Notes, p.ClientRequestId, p.CreatedAtUtc, p.FinancialAccountId,
-                   fa.NameAr, fa.IsActive, p.PaymentNumber, c.Code, fa.Code
+                   fa.NameAr, fa.IsActive, p.PaymentNumber, c.Code, fa.Code,
+                   p.CurrencyCode, p.ForeignMinor, p.ExchangeRate, p.ChangeMinor
             FROM SalePayments p
             LEFT JOIN Customers c ON c.Id = p.CustomerId
             INNER JOIN Users u ON u.Id = p.RecordedByUserId
@@ -1300,7 +1320,11 @@ public sealed partial class SalesRepository
             FinancialAccountIsActive = FinancialAccountLabelLookup.ReadIsActive(r, 13),
             PaymentNumber = r.FieldCount > 14 && !r.IsDBNull(14) ? r.GetString(14) : string.Empty,
             CustomerCode = r.FieldCount > 15 && !r.IsDBNull(15) ? r.GetString(15) : null,
-            FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(r, 16)
+            FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(r, 16),
+            CurrencyCode = r.IsDBNull(17) ? null : r.GetString(17),
+            ForeignMinor = r.IsDBNull(18) ? null : r.GetInt64(18),
+            ExchangeRate = r.IsDBNull(19) ? null : ExchangeRules.ParseRate(r.GetString(19)),
+            ChangeMinor = r.GetInt64(20)
         };
         r.Close();
         payment.Allocations = LoadAllocations(conn, payment.Id, tx);
@@ -1351,11 +1375,13 @@ public sealed partial class SalesRepository
         string? clientRequestId,
         string saleId,
         string now,
-        string? financialAccountId = null)
+        string? financialAccountId = null,
+        long? foreignMinor = null,
+        decimal exchangeRate = 0)
     {
         return InsertPaymentWithAllocations(
             conn, tx, customerId, amountMinor, paymentMethod, paidAtUtc, recordedByUserId, notes, clientRequestId,
-            [(saleId, amountMinor)], now, financialAccountId);
+            [(saleId, amountMinor)], now, financialAccountId, foreignMinor, exchangeRate);
     }
 
     private static SalePayment InsertPaymentWithAllocations(
@@ -1370,10 +1396,36 @@ public sealed partial class SalesRepository
         string? clientRequestId,
         IReadOnlyList<(string SaleId, long AmountMinor)> allocations,
         string now,
-        string? financialAccountId = null)
+        string? financialAccountId = null,
+        long? foreignMinor = null,
+        decimal exchangeRate = 0)
     {
         var resolved = FinancialAccountPaymentResolver.Resolve(
-            conn, tx, paymentMethod, financialAccountId, amountMinor, outgoing: false);
+            conn, tx, paymentMethod, financialAccountId, amountMinor, outgoing: false, allowForeign: true);
+        var changeMinor = 0L;
+        string? changeAccount = null;
+        if (resolved.CurrencyCode is null)
+        {
+            if (foreignMinor is not null)
+                throw new ArgumentException(SalePaymentRules.BaseAccountMessage);
+        }
+        else
+        {
+            if (foreignMinor is not > 0)
+                throw new ArgumentException(SalePaymentRules.ForeignAmountRequiredMessage);
+            exchangeRate = ExchangeRules.ValidateRate(exchangeRate);
+            SaleRateStore.RequireMatch(conn, tx, resolved.CurrencyCode, exchangeRate);
+            changeMinor = ExchangeRules.TenderValue(foreignMinor.Value, exchangeRate, amountMinor) - amountMinor;
+            if (changeMinor < 0)
+                throw new ArgumentException(SalePaymentRules.ForeignAmountShortMessage);
+            if (changeMinor > 0)
+            {
+                if (paymentMethod != PaymentMethods.Cash)
+                    throw new ArgumentException(SalePaymentRules.NonCashOverTenderMessage);
+                changeAccount = FinancialAccountPaymentResolver.Resolve(conn, tx, PaymentMethods.Cash, null, changeMinor, outgoing: true).AccountCode;
+            }
+            ForeignLedger.RememberRate(conn, tx, resolved.CurrencyCode, exchangeRate);
+        }
         var paymentId = Guid.NewGuid().ToString("D");
         var paymentNumber = EntityCodeAllocator.NextCustomerPayment(conn, tx);
         using (var ins = conn.CreateCommand())
@@ -1382,12 +1434,18 @@ public sealed partial class SalesRepository
             ins.CommandText = """
                 INSERT INTO SalePayments (
                     Id, PaymentNumber, CustomerId, AmountMinor, PaymentMethod, PaidAtUtc,
-                    RecordedByUserId, Notes, ClientRequestId, CreatedAtUtc, FinancialAccountId
+                    RecordedByUserId, Notes, ClientRequestId, CreatedAtUtc, FinancialAccountId,
+                    CurrencyCode, ForeignMinor, ExchangeRate, ChangeMinor
                 ) VALUES (
                     @Id, @PaymentNumber, @CustomerId, @Amount, @Method, @PaidAt,
-                    @UserId, @Notes, @ClientRequestId, @Now, @FinancialAccountId
+                    @UserId, @Notes, @ClientRequestId, @Now, @FinancialAccountId,
+                    @Currency, @Foreign, @Rate, @Change
                 );
                 """;
+            ins.Parameters.AddWithValue("@Currency", (object?)resolved.CurrencyCode ?? DBNull.Value);
+            ins.Parameters.AddWithValue("@Foreign", (object?)foreignMinor ?? DBNull.Value);
+            ins.Parameters.AddWithValue("@Rate", resolved.CurrencyCode is null ? DBNull.Value : ExchangeRules.RateText(exchangeRate));
+            ins.Parameters.AddWithValue("@Change", changeMinor);
             ins.Parameters.AddWithValue("@Id", paymentId);
             ins.Parameters.AddWithValue("@PaymentNumber", paymentNumber);
             ins.Parameters.AddWithValue("@CustomerId", (object?)customerId ?? DBNull.Value);
@@ -1459,6 +1517,11 @@ public sealed partial class SalesRepository
             CustomerCode = customerCode,
             CustomerName = customerName,
             AmountMinor = amountMinor,
+            CurrencyCode = resolved.CurrencyCode,
+            ForeignMinor = foreignMinor,
+            ExchangeRate = resolved.CurrencyCode is null ? null : exchangeRate,
+            ChangeMinor = changeMinor,
+            ChangeAccountCode = changeAccount,
             PaymentMethod = paymentMethod,
             FinancialAccountId = resolved.FinancialAccountId,
             LedgerAccountCode = resolved.AccountCode,

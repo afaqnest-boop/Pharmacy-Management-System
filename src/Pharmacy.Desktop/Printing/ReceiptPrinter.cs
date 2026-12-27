@@ -9,7 +9,8 @@ namespace Pharmacy.Desktop.Printing;
 
 public static class ReceiptPrinter
 {
-    public static void PrintOrPreview(Sale sale, PharmacySettings settings, bool previewOnly = false, IWin32Window? owner = null)
+    /// <returns>True when sent straight to the printer; false when only the preview was opened.</returns>
+    public static bool PrintOrPreview(Sale sale, PharmacySettings settings, bool previewOnly = false, IWin32Window? owner = null)
     {
         var doc = CreateDocument(sale, settings);
 
@@ -18,7 +19,7 @@ public static class ReceiptPrinter
             try
             {
                 doc.Print();
-                return;
+                return true;
             }
             catch
             {
@@ -37,6 +38,7 @@ public static class ReceiptPrinter
             Text = $"معاينة الفاتورة - {sale.InvoiceNumber}"
         };
         preview.ShowDialog(owner);
+        return false;
     }
 
     public static void PrintOrPreviewReturn(

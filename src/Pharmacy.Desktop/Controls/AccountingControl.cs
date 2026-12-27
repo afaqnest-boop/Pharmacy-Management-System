@@ -140,18 +140,19 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         _cmb.DropDownStyle = ComboBoxStyle.DropDownList;
         _cmb.Items.AddRange([
             "قائمة الدخل", "ميزان المراجعة", "كشف الصندوق", "المصروفات", "فحص السلامة",
-            "دفتر الأستاذ", "ملخص الصندوق اليومي", "القنوات غير النقدية", "مسؤولية الموظفين", "فحص الأرصدة التشغيلي"
+            "دفتر الأستاذ", "ملخص الصندوق اليومي", "القنوات غير النقدية", "مسؤولية الموظفين", "فحص الأرصدة التشغيلي",
+            "العملات وفروق الصرف"
         ]);
         _cmb.SelectedIndex = 0;
         _cmb.SelectedIndexChanged += (_, _) => RefreshReport();
-        _cmb.Width = 240;
+        _cmb.Width = 290;
         _cmb.Margin = new Padding(6, 4, 6, 4);
 
         AppTheme.StyleToolbarButton(_btnExportReport);
         AppTheme.StyleToolbarButton(_btnPrintReport);
         _btnExportReport.Margin = new Padding(6, 4, 6, 4);
         _btnPrintReport.Margin = new Padding(6, 4, 6, 4);
-        _btnExportReport.Click += (_, _) => ExportGrid(_grid, _pager, "accounting_report");
+        _btnExportReport.Click += (_, _) => ExportGrid(_grid, _pager, "accounting_report", "تقرير محاسبي");
         _btnPrintReport.Click += (_, _) => PrintGrid(_grid, _pager, _cmb.SelectedItem?.ToString() ?? "تقرير محاسبي", _reportSummaryLine);
 
         var actions = new FlowLayoutPanel
@@ -245,9 +246,9 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
             AppTheme.StyleToolbarButton(btn);
             btn.Margin = new Padding(6, 4, 6, 4);
         }
-        _btnExportLedger.Click += (_, _) => ExportGrid(_ledgerGrid, _ledgerPager, "unified_ledger");
+        _btnExportLedger.Click += (_, _) => ExportGrid(_ledgerGrid, _ledgerPager, "unified_ledger", "دفتر الحركة الموحد");
         _btnPrintLedger.Click += (_, _) => PrintGrid(_ledgerGrid, _ledgerPager, "السجل الموحد", _ledgerSummaryLine);
-        _btnExportPeriod.Click += (_, _) => ExportGrid(_periodGrid, _periodPager, "period_statement");
+        _btnExportPeriod.Click += (_, _) => ExportGrid(_periodGrid, _periodPager, "period_statement", "كشف الفترة");
         _btnPrintPeriod.Click += (_, _) => PrintGrid(_periodGrid, _periodPager, "كشف الفترة", _periodSummaryLine);
 
         var filters = CreateWrapBar();
@@ -575,6 +576,41 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         FitLedgerSections();
     }
 
+    /// <summary>Each foreign currency on its own: what is held, what is owed, and an estimate at the last used rate.</summary>
+    private void ShowCurrencies(DateTime from, DateTime to, string cur)
+    {
+        var user = _services.CurrentUser;
+        if (user is null)
+            return;
+        var accounts = _services.FinancialAccounts.List(user, includeInactive: true);
+        var overview = _services.SupplierAccounts.GetOverview();
+        // Without a usable rate the book value is the best estimate there is.
+        long Estimate(string currency, long foreign, long book) =>
+            foreign > 0 && _services.FinancialAccounts.LastRate(currency) is { } rate ? ExchangeRules.ToBase(foreign, rate) : book;
+        var rows = accounts.Where(a => a.IsForeign && a.ForeignBalanceMinor != 0)
+            .Select(a => (Name: a.NameAr, Currency: a.CurrencyCode!, Foreign: a.ForeignBalanceMinor, Book: a.BalanceMinor))
+            .Concat(overview.ForeignDebts.Select(d => (Name: "ديون الموردين", Currency: d.CurrencyCode, Foreign: d.ForeignMinor, Book: d.BaseMinor)))
+            .ToList();
+        BindGrid(_grid, rows.Select(r => new
+        {
+            البند = r.Name,
+            الرصيد = Money.Format(r.Foreign, r.Currency),
+            آخر_سعر_صرف = _services.FinancialAccounts.LastRate(r.Currency) is { } rate ? ExchangeRules.RateText(rate) : "—",
+            القيمة_الدفترية = Money.Format(r.Book, cur),
+            القيمة_التقديرية = Money.Format(Estimate(r.Currency, r.Foreign, r.Book), cur)
+        }).ToList());
+        foreach (DataGridViewColumn column in _grid.Columns)
+            column.HeaderText = column.HeaderText.Replace('_', ' ');
+
+        long Movement(string code) => _services.Cashbox.GetAccountLedger(code, from, to).Sum(l => l.CreditMinor - l.DebitMinor);
+        var held = accounts.Sum(a => a.IsForeign ? Estimate(a.CurrencyCode!, a.ForeignBalanceMinor, a.BalanceMinor) : a.BalanceMinor);
+        var owed = overview.TotalOutstandingMinor + overview.ForeignDebts.Sum(d => Estimate(d.CurrencyCode, d.ForeignMinor, d.BaseMinor) - d.BaseMinor);
+        _reportSummaryLine = "أرباح الصرف في الفترة: " + Money.Format(Movement(AccountCodes.ExchangeGain), cur)
+            + " · خسائر الصرف: " + Money.Format(-Movement(AccountCodes.ExchangeLoss), cur)
+            + " · إجمالي الأرصدة تقديراً: " + Money.Format(held, cur)
+            + " · ديون الموردين تقديراً: " + Money.Format(owed, cur);
+    }
+
     private void RefreshReport()
     {
         var cur = _services.CurrentSettings.CurrencySymbol;
@@ -676,6 +712,9 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                 BindGrid(_grid, health.Select(f => new { الرمز = f.Code, البيان = f.Message }).ToList());
                 _reportSummaryLine = "فحص تشغيلي للقراءة فقط دون تصحيح تلقائي";
                 break;
+            case 10:
+                ShowCurrencies(from, to, cur);
+                break;
             default:
                 var pl = _services.Cashbox.GetIncomeStatement(from, to);
                 BindGrid(_grid, new[]
@@ -693,7 +732,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                 break;
         }
 
-        _summary.Text = _reportSummaryLine;
+        _summary.Text = PopupStyle.Rtl(_reportSummaryLine);
         if (_pager is not null)
         {
             _pager.Capture(resetPage: true);
@@ -711,10 +750,14 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
 
     private string? SelectedLedgerAccountId() => (_cmbLedgerAccount.SelectedItem as AccountItem)?.Id;
 
-    private void ExportGrid(DataGridView grid, CapturedGridPager pager, string fileName)
+    private void ExportGrid(DataGridView grid, CapturedGridPager pager, string fileName, string listName)
     {
         pager.ShowAll();
-        try { ReportExportHelper.ExportGridToCsv(grid, fileName, FindForm()); }
+        try
+        {
+            if (ReportExportHelper.ExportGridToCsv(grid, fileName, FindForm()))
+                _services.LogExport(listName, grid.Rows.Count);
+        }
         finally { pager.ShowPage(); }
     }
 
@@ -757,6 +800,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
         grid.ScrollBars = ScrollBars.Both;
         grid.RowTemplate.Height = 54;
+        GridCopyHelper.Attach(grid, openOnDoubleClick: true);
     }
 
     private static void StabilizeGrid(KryptonDataGridView grid)

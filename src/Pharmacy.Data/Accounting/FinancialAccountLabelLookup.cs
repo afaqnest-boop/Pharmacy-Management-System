@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Accounting;
+using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Purchases;
 using Pharmacy.Core.Sales;
@@ -86,7 +87,8 @@ internal static class FinancialAccountLabelLookup
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT p.PaymentMethod, p.FinancialAccountId, fa.NameAr, fa.IsActive, fa.Code
+            SELECT p.PaymentMethod, p.FinancialAccountId, fa.NameAr, fa.IsActive, fa.Code,
+                   p.CurrencyCode, p.ForeignMinor, p.ExchangeRate
             FROM SalePaymentAllocations a
             INNER JOIN SalePayments p ON p.Id = a.PaymentId
             LEFT JOIN FinancialAccounts fa ON fa.Id = p.FinancialAccountId
@@ -103,6 +105,19 @@ internal static class FinancialAccountLabelLookup
             sale.FinancialAccountIsActive = active;
             sale.FinancialAccountCode = code;
         });
+        sale.ForeignPaidText = ReadForeignPaid(cmd);
+    }
+
+    private static string? ReadForeignPaid(SqliteCommand cmd)
+    {
+        var received = new List<string>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            if (!reader.IsDBNull(5) && !reader.IsDBNull(6))
+                received.Add($"{Money.FormatPlain(reader.GetInt64(6), reader.GetString(5))} (سعر الصرف {reader.GetString(7)})");
+        }
+        return received.Count == 0 ? null : string.Join("، ", received);
     }
 
     public static void AttachToPurchase(SqliteConnection conn, SqliteTransaction? tx, Purchase purchase)

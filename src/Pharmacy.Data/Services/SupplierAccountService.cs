@@ -44,6 +44,9 @@ public sealed class SupplierAccountService
         return _purchases.RecordSupplierPayment(request);
     }
 
+    /// <summary>All opening balances, at most one per currency.</summary>
+    public IReadOnlyList<SupplierOpeningBalance> GetOpeningBalances(string supplierId) => _suppliers.GetOpeningBalances(supplierId);
+
     public SupplierOpeningBalance? GetOpeningBalance(string supplierId) => _suppliers.GetOpeningBalance(supplierId);
 
     public PurchasePayment CollectPaymentForOpeningBalance(
@@ -54,7 +57,9 @@ public sealed class SupplierAccountService
         string recordedByUserId,
         string? notes = null,
         string? clientRequestId = null,
-        string? financialAccountId = null)
+        string? financialAccountId = null,
+        string? debtCurrencyCode = null,
+        long? paidMinor = null)
     {
         return CollectPayment(new SupplierPaymentRequest
         {
@@ -62,6 +67,8 @@ public sealed class SupplierAccountService
             AmountMinor = amountMinor,
             PaymentMethod = paymentMethod,
             FinancialAccountId = financialAccountId,
+            DebtCurrencyCode = debtCurrencyCode,
+            PaidMinor = paidMinor,
             RecordedByUserId = recordedByUserId,
             Notes = notes,
             ClientRequestId = clientRequestId,
@@ -80,7 +87,9 @@ public sealed class SupplierAccountService
         string recordedByUserId,
         string? notes = null,
         string? clientRequestId = null,
-        string? financialAccountId = null)
+        string? financialAccountId = null,
+        string? debtCurrencyCode = null,
+        long? paidMinor = null)
     {
         return CollectPayment(new SupplierPaymentRequest
         {
@@ -88,6 +97,8 @@ public sealed class SupplierAccountService
             AmountMinor = amountMinor,
             PaymentMethod = paymentMethod,
             FinancialAccountId = financialAccountId,
+            DebtCurrencyCode = debtCurrencyCode,
+            PaidMinor = paidMinor,
             RecordedByUserId = recordedByUserId,
             Notes = notes,
             ClientRequestId = clientRequestId,

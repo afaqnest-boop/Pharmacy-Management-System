@@ -19,10 +19,13 @@ public sealed class SidebarNavigationUiTests
             main.SetNavSearchForTests("abcdefghijklmnopqrstuvwxyz");
             Assert.Equal("abcdefghijklmnopqrst", search.Text);
             main.SetNavSearchForTests("");
-            Assert.False(main.IsNavSectionExpandedForTests("التشغيل اليومي"));
-            Assert.False(main.IsNavSectionExpandedForTests("المخزون والتوريد"));
+            Assert.True(main.IsNavSectionExpandedForTests("المبيعات والمرتجعات"));
+            Assert.False(main.IsNavSectionExpandedForTests("العملاء والصندوق"));
+            Assert.False(main.IsNavSectionExpandedForTests("المخزون"));
+            Assert.False(main.IsNavSectionExpandedForTests("المشتريات والموردون"));
             Assert.False(main.IsNavSectionExpandedForTests("الإدارة"));
-            Assert.False(Nav(main, "nav_dashboard").Visible);
+            Assert.True(Nav(main, "nav_dashboard").Visible);
+            Assert.True(Nav(main, "nav_pos").Visible);
             Assert.False(Nav(main, "nav_settings").Visible);
 
             main.SetNavSearchForTests("تحصيل");
@@ -31,10 +34,11 @@ public sealed class SidebarNavigationUiTests
             Assert.False(Nav(main, "nav_inventory").Visible);
             Assert.False(main.NavEmptyVisibleForTests);
 
-            main.SetNavSearchForTests("المخزون والتوريد");
+            main.SetNavSearchForTests("المشتريات والموردون");
             Application.DoEvents();
-            Assert.True(Nav(main, "nav_inventory").Visible);
+            Assert.True(Nav(main, "nav_suppliers").Visible);
             Assert.True(Nav(main, "nav_purchases").Visible);
+            Assert.False(Nav(main, "nav_inventory").Visible);
             Assert.False(Nav(main, "nav_pos").Visible);
 
             main.SetNavSearchForTests("شاشة غير موجودة");
@@ -45,9 +49,10 @@ public sealed class SidebarNavigationUiTests
             main.SetNavSearchForTests("");
             Application.DoEvents();
             Assert.False(main.NavEmptyVisibleForTests);
-            Assert.False(main.IsNavSectionExpandedForTests("التشغيل اليومي"));
+            Assert.True(main.IsNavSectionExpandedForTests("المبيعات والمرتجعات"));
             Assert.False(main.IsNavSectionExpandedForTests("الإدارة"));
-            Assert.False(Nav(main, "nav_dashboard").Visible);
+            Assert.True(Nav(main, "nav_dashboard").Visible);
+            Assert.True(Nav(main, "nav_pos").Visible);
             Assert.False(Nav(main, "nav_settings").Visible);
         });
     }
@@ -58,32 +63,30 @@ public sealed class SidebarNavigationUiTests
         Run(services =>
         {
             using var main = Show(services);
-            var stock = Section(main, "المخزون والتوريد");
+            var stock = Section(main, "المخزون");
             var inventory = Nav(main, "nav_inventory");
             Assert.False(inventory.Visible);
-            var collapsedTop = stock.Top;
-
-            main.ToggleNavSectionForTests("التشغيل اليومي");
-            main.ToggleNavSectionForTests("المخزون والتوريد");
-            Application.DoEvents();
-            var expandedTop = stock.Top;
-            Assert.True(inventory.Visible);
-            Assert.True(expandedTop > collapsedTop);
+            Assert.True(Nav(main, "nav_quick-return").Visible);
             Assert.True(Nav(main, "nav_quick-return").Top > Nav(main, "nav_pos").Top);
-            Assert.True(Nav(main, "nav_customer-debt-collection").Top > Nav(main, "nav_quick-return").Top);
+            var expandedTop = stock.Top;
 
-            main.ToggleNavSectionForTests("التشغيل اليومي");
+            main.ToggleNavSectionForTests("المبيعات والمرتجعات");
             Application.DoEvents();
-            Assert.False(Nav(main, "nav_pos").Visible);
+            Assert.False(Nav(main, "nav_quick-return").Visible);
+            Assert.True(Nav(main, "nav_pos").Visible);
             Assert.True(stock.Top < expandedTop);
-            Assert.True(inventory.Visible);
 
-            main.ToggleNavSectionForTests("المخزون والتوريد");
+            main.ToggleNavSectionForTests("المخزون");
+            Application.DoEvents();
+            Assert.True(inventory.Visible);
+            Assert.True(Nav(main, "nav_inventory-count").Top > inventory.Top);
+
+            main.ToggleNavSectionForTests("المخزون");
             Application.DoEvents();
             Assert.False(inventory.Visible);
             main.NavigateTo(AppNavKeys.Inventory);
             Application.DoEvents();
-            Assert.True(main.IsNavSectionExpandedForTests("المخزون والتوريد"));
+            Assert.True(main.IsNavSectionExpandedForTests("المخزون"));
             Assert.True(inventory.Visible);
             Assert.True(inventory.Active);
         });
@@ -105,14 +108,16 @@ public sealed class SidebarNavigationUiTests
             services.CurrentUser = cashier;
 
             using var main = Show(services);
-            Assert.True(Section(main, "المخزون والتوريد").Visible);
-            Assert.False(main.IsNavSectionExpandedForTests("المخزون والتوريد"));
-            main.ToggleNavSectionForTests("المخزون والتوريد");
+            Assert.True(Section(main, "المخزون").Visible);
+            Assert.False(main.IsNavSectionExpandedForTests("المخزون"));
+            main.ToggleNavSectionForTests("المخزون");
             Application.DoEvents();
             Assert.True(Nav(main, "nav_inventory").Visible);
             Assert.False(Nav(main, "nav_settings").Visible);
             Assert.False(Section(main, "الإدارة").Visible);
-            Assert.False(Section(main, "التشغيل اليومي").Visible);
+            Assert.False(Section(main, "المبيعات والمرتجعات").Visible);
+            Assert.False(Nav(main, "nav_pos").Visible);
+            Assert.False(Divider(main).Visible);
             Assert.False(Nav(main, "nav_quick-return").Visible);
 
             main.NavigateTo(AppNavKeys.Settings);
@@ -126,10 +131,11 @@ public sealed class SidebarNavigationUiTests
 
             // The Settings tab alone is not enough: the screen also requires the Admin role.
             Assert.False(Section(main, "الإدارة").Visible);
-            Assert.True(Section(main, "التشغيل اليومي").Visible);
+            Assert.True(Section(main, "المبيعات والمرتجعات").Visible);
+            Assert.True(Divider(main).Visible);
             Assert.False(Nav(main, "nav_settings").Visible);
             main.ToggleNavSectionForTests("الإدارة");
-            main.ToggleNavSectionForTests("التشغيل اليومي");
+            main.ToggleNavSectionForTests("العملاء والصندوق");
             Application.DoEvents();
             Assert.False(Nav(main, "nav_settings").Visible);
             Assert.False(Nav(main, "nav_users").Visible);
@@ -159,9 +165,9 @@ public sealed class SidebarNavigationUiTests
             services.CurrentUser = cashier;
 
             using var main = Show(services);
-            Assert.True(Section(main, "التشغيل اليومي").Visible);
+            Assert.True(Section(main, "العملاء والصندوق").Visible);
             Assert.False(Nav(main, "nav_customers").Visible);
-            main.ToggleNavSectionForTests("التشغيل اليومي");
+            main.ToggleNavSectionForTests("العملاء والصندوق");
             Application.DoEvents();
             Assert.True(Nav(main, "nav_customers").Visible);
             Assert.True(Nav(main, "nav_customer-debt-collection").Visible);
@@ -174,6 +180,49 @@ public sealed class SidebarNavigationUiTests
             Assert.False(Nav(main, "nav_settings").Visible);
         });
     }
+
+    [Fact]
+    public void ExpandedSections_AreRememberedPerUser_AndKeepTheHiddenSidebarPreference()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            ShellPreferences.SetSidebarHidden(admin.Id, true);
+            using (var first = Show(services))
+            {
+                first.ToggleNavSectionForTests("المبيعات والمرتجعات");
+                first.ToggleNavSectionForTests("المخزون");
+            }
+            Assert.True(ShellPreferences.IsSidebarHidden(admin.Id));
+
+            ShellPreferences.SetSidebarHidden(admin.Id, false);
+            using (var second = Show(services))
+            {
+                Assert.False(second.IsNavSectionExpandedForTests("المبيعات والمرتجعات"));
+                Assert.True(second.IsNavSectionExpandedForTests("المخزون"));
+                Assert.True(Nav(second, "nav_inventory-count").Visible);
+            }
+
+            services.CurrentUser = services.Users.Create(
+                "other-nav", "1234", "مستخدم آخر", UserRoles.Cashier, actingUserId: admin.Id);
+            using var other = Show(services);
+            Assert.True(other.IsNavSectionExpandedForTests("المبيعات والمرتجعات"));
+            Assert.False(other.IsNavSectionExpandedForTests("المخزون"));
+        });
+    }
+
+    [Fact]
+    public void Sections_CoverEveryScreenOnce_InTheCanonicalOrder()
+    {
+        string[] sections =
+        [
+            .. AppNavKeys.PinnedKeys, .. AppNavKeys.SalesKeys, .. AppNavKeys.CustomersCashKeys,
+            .. AppNavKeys.InventoryKeys, .. AppNavKeys.PurchasingKeys, .. AppNavKeys.AdminKeys
+        ];
+        Assert.Equal(AppNavKeys.All.Select(x => x.Key), sections);
+    }
+
+    private static Panel Divider(Control root) => Find<Panel>(root, "nav_pinned_divider");
 
     private static MainForm Show(AppServices services)
     {

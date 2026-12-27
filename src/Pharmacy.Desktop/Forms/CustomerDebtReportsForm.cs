@@ -13,8 +13,8 @@ namespace Pharmacy.Desktop.Forms;
 public sealed class CustomerDebtReportsForm : KryptonForm
 {
     private readonly AppServices _services;
-    private readonly KryptonDateTimePicker _dtFrom;
-    private readonly KryptonDateTimePicker _dtTo;
+    private readonly WesternDateField _dtFrom;
+    private readonly WesternDateField _dtTo;
     private readonly KryptonDataGridView _agingGrid;
     private readonly KryptonDataGridView _collectionGrid;
     private readonly Label _agingSummary;
@@ -35,7 +35,7 @@ public sealed class CustomerDebtReportsForm : KryptonForm
     {
         _services = services;
         Text = "أعمار الديون وسجل التحصيل";
-        Size = new Size(1100, 720);
+        Size = PopupStyle.FormSize(1160, 820);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
         AppTheme.ConfigureRtlForm(this);
@@ -43,39 +43,12 @@ public sealed class CustomerDebtReportsForm : KryptonForm
         AppTheme.ApplyFormHeader(this, lightChrome: true);
 
         var monthStart = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
-        _dtFrom = CreateDatePicker(monthStart);
-        _dtTo = CreateDatePicker(DateTime.Today);
+        _dtFrom = PopupStyle.DateField(monthStart);
+        _dtTo = PopupStyle.DateField(DateTime.Today);
 
-        var btnShow = new KryptonButton { Text = "عرض", Size = new Size(90, 36) };
-        AppTheme.StylePrimaryButton(btnShow, 10f);
-        btnShow.Click += (_, _) => Reload();
-        var btnExport = new KryptonButton { Text = "تصدير CSV", Size = new Size(120, 36) };
-        AppTheme.StyleSecondaryButton(btnExport, 10f);
-        btnExport.Click += (_, _) => Export();
-        var btnPrint = new KryptonButton { Text = "طباعة", Size = new Size(100, 36) };
-        AppTheme.StyleSecondaryButton(btnPrint, 10f);
-        btnPrint.Click += (_, _) => Print();
-        var btnClose = new KryptonButton { Text = "إغلاق", Size = new Size(90, 36) };
-        AppTheme.StyleSecondaryButton(btnClose, 10f);
-        btnClose.Click += (_, _) => Close();
-
-        var toolbar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 48,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false,
-            Padding = new Padding(12, 6, 12, 6),
-            BackColor = Color.White
-        };
-        toolbar.Controls.Add(btnClose);
-        toolbar.Controls.Add(btnPrint);
-        toolbar.Controls.Add(btnExport);
-        toolbar.Controls.Add(btnShow);
-        toolbar.Controls.Add(_dtTo);
-        toolbar.Controls.Add(Caption("إلى"));
-        toolbar.Controls.Add(_dtFrom);
-        toolbar.Controls.Add(Caption("من"));
+        var toolbar = PopupStyle.FilterBar(
+            start: [PopupStyle.Caption("من"), _dtFrom, PopupStyle.Caption("إلى"), _dtTo, PopupStyle.Button("عرض", Reload, primary: true)],
+            end: [PopupStyle.Button("إغلاق", Close), PopupStyle.Button("طباعة", Print), PopupStyle.Button("\u202Bتصدير CSV\u202C", Export)]);
 
         _agingSummary = SummaryLabel();
         _collectionSummary = SummaryLabel();
@@ -102,6 +75,7 @@ public sealed class CustomerDebtReportsForm : KryptonForm
         var host = AppTheme.ClientHost(this);
         host.Controls.Add(_tabs);
         host.Controls.Add(toolbar);
+        Shown += (_, _) => AppTheme.ApplyFormHeader(this, lightChrome: true);
         Reload();
     }
 
@@ -125,12 +99,12 @@ public sealed class CustomerDebtReportsForm : KryptonForm
     private void BindAging()
     {
         var cur = _services.CurrentSettings.CurrencySymbol;
-        _agingSummary.Text =
-            $"\u200Fحتى {_aging.AsOfLocalDate:yyyy/MM/dd}  ·  0-30: {Money.Format(_aging.TotalCurrentMinor, cur)}" +
+        _agingSummary.Text = PopupStyle.Rtl(
+            $"حتى {_aging.AsOfLocalDate:yyyy/MM/dd}  ·  0-30: {Money.Format(_aging.TotalCurrentMinor, cur)}" +
             $"  ·  31-60: {Money.Format(_aging.TotalDays31To60Minor, cur)}" +
             $"  ·  61-90: {Money.Format(_aging.TotalDays61To90Minor, cur)}" +
             $"  ·  +90: {Money.Format(_aging.TotalOver90Minor, cur)}" +
-            $"  ·  الإجمالي: {Money.Format(_aging.TotalMinor, cur)}";
+            $"  ·  الإجمالي: {Money.Format(_aging.TotalMinor, cur)}");
         _agingGrid.Rows.Clear();
         foreach (var row in _aging.Rows)
         {
@@ -145,14 +119,15 @@ public sealed class CustomerDebtReportsForm : KryptonForm
                 Money.Format(row.TotalMinor, cur));
         }
 
+        PopupStyle.FitColumns(_agingGrid, "Name");
         _agingPager.Capture(resetPage: true);
     }
 
     private void BindCollections()
     {
         var cur = _services.CurrentSettings.CurrencySymbol;
-        _collectionSummary.Text =
-            $"\u200Fعدد التحصيلات: {_collections.PaymentCount}  ·  الإجمالي: {Money.Format(_collections.TotalMinor, cur)}";
+        _collectionSummary.Text = PopupStyle.Rtl(
+            $"عدد التحصيلات: {_collections.PaymentCount}  ·  الإجمالي: {Money.Format(_collections.TotalMinor, cur)}");
         _collectionGrid.Rows.Clear();
         foreach (var row in _collections.Rows)
         {
@@ -169,6 +144,7 @@ public sealed class CustomerDebtReportsForm : KryptonForm
                 string.IsNullOrWhiteSpace(alloc) ? "—" : alloc);
         }
 
+        PopupStyle.FitColumns(_collectionGrid, "Customer", "Account", "Employee", "Alloc");
         _collectionPager.Capture(resetPage: true);
     }
 
@@ -178,7 +154,11 @@ public sealed class CustomerDebtReportsForm : KryptonForm
         var grid = aging ? _agingGrid : _collectionGrid;
         var pager = aging ? _agingPager : _collectionPager;
         pager.ShowAll();
-        try { ReportExportHelper.ExportGridToCsv(grid, aging ? "customer_aging" : "customer_collections", this); }
+        try
+        {
+            if (ReportExportHelper.ExportGridToCsv(grid, aging ? "customer_aging" : "customer_collections", this))
+                _services.LogExport(aging ? "أعمار ديون العملاء" : "سجل تحصيل ديون العملاء", grid.Rows.Count);
+        }
         finally { pager.ShowPage(); }
     }
 
@@ -188,7 +168,7 @@ public sealed class CustomerDebtReportsForm : KryptonForm
         var grid = aging ? _agingGrid : _collectionGrid;
         var pager = aging ? _agingPager : _collectionPager;
         var title = aging ? "أعمار ديون العملاء" : "سجل تحصيل ديون العملاء";
-        var summary = aging ? _agingSummary.Text.TrimStart('\u200F') : _collectionSummary.Text.TrimStart('\u200F');
+        var summary = aging ? PopupStyle.Plain(_agingSummary.Text) : PopupStyle.Plain(_collectionSummary.Text);
         var subtitle = $"من {_dtFrom.Value:yyyy/MM/dd} إلى {_dtTo.Value:yyyy/MM/dd} - {_services.CurrentSettings.PharmacyName}";
         pager.ShowAll();
         try { ReportExportHelper.PrintGridPreview(grid, title, subtitle, summary, this); }
@@ -201,39 +181,28 @@ public sealed class CustomerDebtReportsForm : KryptonForm
     {
         var host = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(8) };
         host.Controls.Add(grid);
-        pager = CapturedGridPager.Attach(host, grid);
+        pager = CapturedGridPager.Attach(host, grid, hideWhenSinglePage: true);
+        PopupStyle.PrepareGrid(grid, openOnDoubleClick: true);
+        GridPageScrollHost.Wrap(host, null, grid);
         host.Controls.Add(summary);
         return host;
     }
 
-    private static Label SummaryLabel() => new()
+    private static Label SummaryLabel()
     {
-        Dock = DockStyle.Top,
-        Height = 36,
-        Font = AppTheme.FontRegular(10f),
-        ForeColor = AppTheme.TextPrimary,
-        TextAlign = ContentAlignment.MiddleRight,
-        RightToLeft = RightToLeft.No,
-        BackColor = Color.White
-    };
-
-    private static Label Caption(string text) => new()
-    {
-        Text = "\u200F" + text,
-        AutoSize = true,
-        Padding = new Padding(8, 8, 4, 0),
-        Font = AppTheme.FontBold(10f),
-        ForeColor = AppTheme.TextMuted
-    };
-
-    private static KryptonDateTimePicker CreateDatePicker(DateTime value) => new()
-    {
-        Format = DateTimePickerFormat.Custom,
-        CustomFormat = "yyyy/MM/dd",
-        Value = value.Date,
-        Width = 140,
-        Height = 32
-    };
+        var label = new Label
+        {
+            Dock = DockStyle.Top,
+            Font = AppTheme.FontRegular(10.5f),
+            ForeColor = AppTheme.TextPrimary,
+            Padding = new Padding(8, 4, 8, 6),
+            TextAlign = ContentAlignment.MiddleRight,
+            RightToLeft = RightToLeft.No,
+            BackColor = Color.White
+        };
+        PopupStyle.AutoHeight(label);
+        return label;
+    }
 
     private static KryptonDataGridView CreateGrid(params (string Name, string Header)[] columns)
     {

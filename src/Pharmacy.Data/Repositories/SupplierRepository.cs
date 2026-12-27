@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Security;
@@ -34,6 +35,11 @@ public sealed class SupplierRepository
         r.Read();
         return new SupplierOverview
         {
+            ForeignDebts = LoadForeignDebts(conn).Values.SelectMany(d => d)
+                .GroupBy(d => d.CurrencyCode, StringComparer.OrdinalIgnoreCase)
+                .Select(g => new CurrencyDebt(g.First().CurrencyCode, g.Sum(d => d.ForeignMinor), g.Sum(d => d.BaseMinor)))
+                .OrderBy(d => d.CurrencyCode, StringComparer.Ordinal)
+                .ToList(),
             TotalSuppliers = r.GetInt32(0),
             SuppliersWithDebt = r.GetInt32(1),
             TotalOutstandingMinor = r.GetInt64(2)
@@ -80,6 +86,10 @@ public sealed class SupplierRepository
         var list = new List<Supplier>();
         using var r = cmd.ExecuteReader();
         while (r.Read()) list.Add(Map(r));
+        r.Close();
+        var debts = LoadForeignDebts(conn);
+        foreach (var supplier in list)
+            supplier.ForeignDebts = debts.GetValueOrDefault(supplier.Id) ?? [];
         return list;
     }
 
@@ -96,7 +106,12 @@ public sealed class SupplierRepository
             """;
         cmd.Parameters.AddWithValue("@Id", supplierId);
         using var r = cmd.ExecuteReader();
-        return r.Read() ? Map(r) : null;
+        if (!r.Read())
+            return null;
+        var supplier = Map(r);
+        r.Close();
+        supplier.ForeignDebts = LoadForeignDebts(conn, supplierId).GetValueOrDefault(supplierId) ?? [];
+        return supplier;
     }
 
     public Supplier Save(Supplier supplier, string? actingUserId = null)
@@ -105,26 +120,40 @@ public sealed class SupplierRepository
             throw new ArgumentException("اسم المورد مطلوب.");
         if (supplier.OpeningBalanceMinor < 0)
             throw new ArgumentException("الرصيد الافتتاحي للمورد لا يمكن أن يكون سالباً.");
+        foreach (var opening in supplier.ForeignOpenings)
+        {
+            opening.CurrencyCode = CurrencyCatalog.Clean(opening.CurrencyCode);
+            if (opening.CurrencyCode.Length == 0)
+                throw new ArgumentException("اختر عملة الرصيد الافتتاحي.");
+            if (opening.AmountMinor <= 0)
+                throw new ArgumentException("الرصيد الافتتاحي بالعملة الأجنبية يجب أن يكون أكبر من صفر.");
+            opening.ExchangeRate = ExchangeRules.ValidateRate(opening.ExchangeRate);
+        }
 
         return _uow.ExecuteImmediate((conn, tx) =>
         {
-            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.SupplierWrite);
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.SupplierWrite);
             var now = UtcClock.NowIso();
             if (string.IsNullOrWhiteSpace(supplier.Id))
                 supplier.Id = Guid.NewGuid().ToString("D");
 
             using var existsCmd = conn.CreateCommand();
             existsCmd.Transaction = tx;
-            existsCmd.CommandText = "SELECT RowVersion, Code FROM Suppliers WHERE Id = @Id;";
+            existsCmd.CommandText = "SELECT RowVersion, Code, Name, Phone, Address, Notes FROM Suppliers WHERE Id = @Id;";
             existsCmd.Parameters.AddWithValue("@Id", supplier.Id);
             long? existingVer = null;
             string? existingCode = null;
+            var changes = new ActivityChanges();
             using (var er = existsCmd.ExecuteReader())
             {
                 if (er.Read())
                 {
                     existingVer = er.GetInt64(0);
                     existingCode = er.IsDBNull(1) ? null : er.GetString(1);
+                    changes.Text("الاسم", er.GetString(2), supplier.Name)
+                        .Text("الهاتف", er.IsDBNull(3) ? null : er.GetString(3), supplier.Phone)
+                        .Touched("العنوان", er.IsDBNull(4) ? null : er.GetString(4), supplier.Address)
+                        .Touched("الملاحظات", er.IsDBNull(5) ? null : er.GetString(5), supplier.Notes);
                 }
             }
 
@@ -150,12 +179,15 @@ public sealed class SupplierRepository
                 ins.Parameters.AddWithValue("@Notes", (object?)supplier.Notes?.Trim() ?? DBNull.Value);
                 ins.Parameters.AddWithValue("@Now", now);
                 ins.ExecuteNonQuery();
+                UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.SupplierCreated,
+                    $"{HumanIdRules.FormatNameWithCode(supplier.Name, supplier.Code)} — مورد جديد");
 
                 if (supplier.OpeningBalanceMinor > 0)
                 {
-                    RecordOpeningBalance(conn, tx, supplier, actingUserId, now);
+                    RecordOpeningBalance(conn, tx, supplier, actingUserId, now, null);
                     supplier.BalanceMinor = supplier.OpeningBalanceMinor;
                 }
+                supplier.BalanceMinor += RecordForeignOpenings(conn, tx, supplier, actingUserId, now);
             }
             else
             {
@@ -179,10 +211,13 @@ public sealed class SupplierRepository
                 upd.Parameters.AddWithValue("@RowVersion", supplier.RowVersion);
                 upd.Parameters.AddWithValue("@Now", now);
                 upd.ExecuteNonQuery();
+                UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.SupplierUpdated,
+                    changes.Describe(HumanIdRules.FormatNameWithCode(supplier.Name, supplier.Code)));
 
                 var existingOpening = LoadOpeningBalanceAmount(conn, tx, supplier.Id);
                 if (existingOpening is null && supplier.OpeningBalanceMinor > 0)
-                    RecordOpeningBalance(conn, tx, supplier, actingUserId, now);
+                    RecordOpeningBalance(conn, tx, supplier, actingUserId, now, null);
+                RecordForeignOpenings(conn, tx, supplier, actingUserId, now);
                 supplier.OpeningBalanceMinor = existingOpening ?? Math.Max(0, supplier.OpeningBalanceMinor);
 
                 // Preserve BalanceMinor from DB (not overwritten by profile edits).
@@ -198,49 +233,111 @@ public sealed class SupplierRepository
         });
     }
 
-    public SupplierOpeningBalance? GetOpeningBalance(string supplierId)
+    public SupplierOpeningBalance? GetOpeningBalance(string supplierId) =>
+        GetOpeningBalances(supplierId).FirstOrDefault(o => o.CurrencyCode is null);
+
+    public List<SupplierOpeningBalance> GetOpeningBalances(string supplierId)
     {
         using var conn = _factory.OpenConnection();
-        return LoadOpeningBalance(conn, null, supplierId);
+        return LoadOpeningBalances(conn, null, supplierId);
     }
 
-    internal static SupplierOpeningBalance? LoadOpeningBalance(SqliteConnection conn, SqliteTransaction? tx, string supplierId)
+    internal static List<SupplierOpeningBalance> LoadOpeningBalances(SqliteConnection conn, SqliteTransaction? tx, string supplierId)
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            SELECT Id, SupplierId, AmountMinor, PaidAmountMinor, RecordedByUserId, CreatedAtUtc, UpdatedAtUtc
-            FROM SupplierOpeningBalances WHERE SupplierId = @Id LIMIT 1;
+            SELECT Id, SupplierId, AmountMinor, PaidAmountMinor, RecordedByUserId, CreatedAtUtc, UpdatedAtUtc,
+                   CurrencyCode, ExchangeRate, COALESCE(ForeignAmountMinor, 0), ForeignPaidMinor
+            FROM SupplierOpeningBalances WHERE SupplierId = @Id
+            ORDER BY CurrencyCode IS NOT NULL, CreatedAtUtc;
             """;
         cmd.Parameters.AddWithValue("@Id", supplierId);
+        var list = new List<SupplierOpeningBalance>();
         using var r = cmd.ExecuteReader();
-        if (!r.Read())
-            return null;
-        return new SupplierOpeningBalance
+        while (r.Read())
         {
-            Id = r.GetString(0),
-            SupplierId = r.GetString(1),
-            AmountMinor = r.GetInt64(2),
-            PaidAmountMinor = r.GetInt64(3),
-            RecordedByUserId = r.GetString(4),
-            CreatedAtUtc = r.GetString(5),
-            UpdatedAtUtc = r.GetString(6)
-        };
+            list.Add(new SupplierOpeningBalance
+            {
+                Id = r.GetString(0),
+                SupplierId = r.GetString(1),
+                AmountMinor = r.GetInt64(2),
+                PaidAmountMinor = r.GetInt64(3),
+                RecordedByUserId = r.GetString(4),
+                CreatedAtUtc = r.GetString(5),
+                UpdatedAtUtc = r.GetString(6),
+                CurrencyCode = r.IsDBNull(7) ? null : r.GetString(7),
+                ExchangeRate = r.IsDBNull(8) ? null : ExchangeRules.ParseRate(r.GetString(8)),
+                ForeignAmountMinor = r.GetInt64(9),
+                ForeignPaidMinor = r.GetInt64(10)
+            });
+        }
+        return list;
+    }
+
+    /// <summary>Unpaid foreign debts per supplier and currency, from invoices and opening balances.</summary>
+    internal static Dictionary<string, List<CurrencyDebt>> LoadForeignDebts(SqliteConnection conn, string? supplierId = null)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT SupplierId, CurrencyCode, SUM(ForeignLeft), SUM(BaseLeft)
+            FROM (
+                SELECT p.SupplierId, p.CurrencyCode,
+                       p.ForeignTotalMinor - p.ForeignPaidMinor - COALESCE((SELECT SUM(r.ForeignDebtCancelledMinor) FROM PurchaseReturns r WHERE r.PurchaseId = p.Id), 0) AS ForeignLeft,
+                       p.TotalCostMinor - p.PaidAmountMinor - COALESCE((SELECT SUM(r.DebtCancelledMinor) FROM PurchaseReturns r WHERE r.PurchaseId = p.Id), 0) AS BaseLeft
+                FROM Purchases p WHERE p.CurrencyCode IS NOT NULL AND p.SupplierId IS NOT NULL
+                UNION ALL
+                SELECT SupplierId, CurrencyCode, ForeignAmountMinor - ForeignPaidMinor, AmountMinor - PaidAmountMinor
+                FROM SupplierOpeningBalances WHERE CurrencyCode IS NOT NULL
+            )
+            WHERE @Id IS NULL OR SupplierId = @Id
+            GROUP BY SupplierId, CurrencyCode
+            HAVING SUM(ForeignLeft) > 0
+            ORDER BY CurrencyCode;
+            """;
+        cmd.Parameters.AddWithValue("@Id", (object?)supplierId ?? DBNull.Value);
+        var map = new Dictionary<string, List<CurrencyDebt>>(StringComparer.Ordinal);
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            if (!map.TryGetValue(r.GetString(0), out var debts))
+                map[r.GetString(0)] = debts = [];
+            debts.Add(new CurrencyDebt(r.GetString(1), r.GetInt64(2), r.GetInt64(3)));
+        }
+        return map;
+    }
+
+    /// <summary>Records each foreign opening once per currency and returns the base value added to the balance.</summary>
+    private static long RecordForeignOpenings(SqliteConnection conn, SqliteTransaction tx, Supplier supplier, string? actingUserId, string now)
+    {
+        if (supplier.ForeignOpenings.Count == 0)
+            return 0;
+        var baseSymbol = LedgerWriter.CurrencySymbol(conn, tx);
+        long added = 0;
+        foreach (var opening in supplier.ForeignOpenings)
+        {
+            if (CurrencyCatalog.Same(opening.CurrencyCode, baseSymbol))
+                throw new ArgumentException("أدخل الرصيد بالعملة الأساسية في خانته، لا كرصيد بعملة أجنبية.");
+            if (LoadOpeningBalances(conn, tx, supplier.Id).Any(o => o.CurrencyCode is not null && CurrencyCatalog.Same(o.CurrencyCode, opening.CurrencyCode)))
+                throw new InvalidOperationException($"سُجّل رصيد افتتاحي لهذا المورد بعملة {opening.CurrencyCode} من قبل.");
+            added += RecordOpeningBalance(conn, tx, supplier, actingUserId, now, opening);
+        }
+        return added;
     }
 
     private static long? LoadOpeningBalanceAmount(SqliteConnection conn, SqliteTransaction tx, string supplierId)
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "SELECT AmountMinor FROM SupplierOpeningBalances WHERE SupplierId = @Id LIMIT 1;";
+        cmd.CommandText = "SELECT AmountMinor FROM SupplierOpeningBalances WHERE SupplierId = @Id AND CurrencyCode IS NULL LIMIT 1;";
         cmd.Parameters.AddWithValue("@Id", supplierId);
         var value = cmd.ExecuteScalar();
         return value is null or DBNull ? null : Convert.ToInt64(value);
     }
 
     /// <summary>Inserts the opening balance, raises the cached balance and posts the journal in the caller's transaction.</summary>
-    private static void RecordOpeningBalance(
-        SqliteConnection conn, SqliteTransaction tx, Supplier supplier, string? actingUserId, string now)
+    private static long RecordOpeningBalance(
+        SqliteConnection conn, SqliteTransaction tx, Supplier supplier, string? actingUserId, string now, SupplierForeignOpening? foreign)
     {
         if (string.IsNullOrWhiteSpace(actingUserId))
             throw new InvalidOperationException("المستخدم غير محدد.");
@@ -248,7 +345,10 @@ public sealed class SupplierRepository
         var opening = new SupplierOpeningBalance
         {
             SupplierId = supplier.Id,
-            AmountMinor = supplier.OpeningBalanceMinor,
+            AmountMinor = foreign is null ? supplier.OpeningBalanceMinor : ExchangeRules.ToBase(foreign.AmountMinor, foreign.ExchangeRate),
+            CurrencyCode = foreign?.CurrencyCode,
+            ExchangeRate = foreign?.ExchangeRate,
+            ForeignAmountMinor = foreign?.AmountMinor ?? 0,
             PaidAmountMinor = 0,
             RecordedByUserId = actingUserId,
             CreatedAtUtc = now,
@@ -258,9 +358,14 @@ public sealed class SupplierRepository
         {
             ins.Transaction = tx;
             ins.CommandText = """
-                INSERT INTO SupplierOpeningBalances (Id, SupplierId, AmountMinor, PaidAmountMinor, RecordedByUserId, CreatedAtUtc, UpdatedAtUtc)
-                VALUES (@Id, @SupplierId, @Amount, 0, @UserId, @Now, @Now);
+                INSERT INTO SupplierOpeningBalances (
+                    Id, SupplierId, AmountMinor, PaidAmountMinor, RecordedByUserId, CreatedAtUtc, UpdatedAtUtc,
+                    CurrencyCode, ExchangeRate, ForeignAmountMinor)
+                VALUES (@Id, @SupplierId, @Amount, 0, @UserId, @Now, @Now, @Currency, @Rate, @Foreign);
                 """;
+            ins.Parameters.AddWithValue("@Currency", (object?)opening.CurrencyCode ?? DBNull.Value);
+            ins.Parameters.AddWithValue("@Rate", opening.ExchangeRate is { } rate ? ExchangeRules.RateText(rate) : DBNull.Value);
+            ins.Parameters.AddWithValue("@Foreign", foreign is null ? DBNull.Value : foreign.AmountMinor);
             ins.Parameters.AddWithValue("@Id", opening.Id);
             ins.Parameters.AddWithValue("@SupplierId", opening.SupplierId);
             ins.Parameters.AddWithValue("@Amount", opening.AmountMinor);
@@ -286,27 +391,32 @@ public sealed class SupplierRepository
 
         AccountingPoster.PostSupplierOpeningBalance(conn, tx, opening, actingUserId);
         UserActivityRepository.Insert(conn, tx, actingUserId, UserActivityActions.SupplierOpeningBalanceRecorded,
-            $"{supplier.Name}: {opening.AmountMinor}");
+            $"{supplier.Name}: {Money.FormatPlain(opening.NativeAmountMinor, opening.CurrencyCode ?? LedgerWriter.CurrencySymbol(conn, tx))}");
+        if (foreign is not null)
+            ForeignLedger.RememberRate(conn, tx, foreign.CurrencyCode, foreign.ExchangeRate);
         SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.SupplierOpeningBalance, opening.Id, SyncOperations.Append, opening);
+        return opening.AmountMinor;
     }
 
     public void SoftDelete(string supplierId, string? actingUserId = null)
     {
         _uow.ExecuteImmediate((conn, tx) =>
         {
-            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.SupplierWrite);
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.SupplierWrite);
             using var check = conn.CreateCommand();
             check.Transaction = tx;
-            check.CommandText = "SELECT BalanceMinor, Code FROM Suppliers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
+            check.CommandText = "SELECT BalanceMinor, Code, Name FROM Suppliers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
             check.Parameters.AddWithValue("@Id", supplierId);
             long? bal = null;
             string? code = null;
+            string? name = null;
             using (var r = check.ExecuteReader())
             {
                 if (r.Read())
                 {
                     bal = r.GetInt64(0);
                     code = r.IsDBNull(1) ? null : r.GetString(1);
+                    name = r.GetString(2);
                 }
             }
             if (bal is null)
@@ -333,6 +443,8 @@ public sealed class SupplierRepository
                 DeletedAtUtc = now,
                 UpdatedAtUtc = now
             });
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.SupplierDeleted,
+                HumanIdRules.FormatNameWithCode(name, code));
         });
     }
 

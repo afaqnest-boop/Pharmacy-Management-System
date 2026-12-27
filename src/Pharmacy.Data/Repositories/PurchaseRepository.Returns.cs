@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Purchases;
@@ -89,7 +90,7 @@ public sealed partial class PurchaseRepository
             }
 
             var resolved = FinancialAccountPaymentResolver.ResolveRefund(
-                conn, tx, calculation.RefundMethod, request.FinancialAccountId, calculation.RefundMinor, outgoing: false);
+                conn, tx, calculation.RefundMethod, request.FinancialAccountId, calculation.RefundMinor, outgoing: false, request.RefundForeignMinor);
             var record = new PurchaseReturnRecord
             {
                 Id = returnId,
@@ -102,7 +103,13 @@ public sealed partial class PurchaseRepository
                 ReturnReason = reason,
                 MerchandiseValueMinor = calculation.MerchandiseValueMinor,
                 DebtCancelledMinor = calculation.DebtReliefMinor,
+                ForeignDebtCancelledMinor = purchase.IsForeign
+                    ? ExchangeRules.ForeignShare(
+                        purchase.TotalCostMinor - purchase.PaidAmountMinor - prior.Debt, purchase.NativeRemainingMinor, calculation.DebtReliefMinor)
+                    : 0,
                 RefundMinor = calculation.RefundMinor,
+                RefundCurrencyCode = resolved?.CurrencyCode,
+                RefundForeignMinor = resolved?.CurrencyCode is null ? null : request.RefundForeignMinor,
                 RefundMethod = calculation.RefundMethod,
                 FinancialAccountId = resolved?.FinancialAccountId,
                 LedgerAccountCode = resolved?.AccountCode,
@@ -385,13 +392,18 @@ public sealed partial class PurchaseRepository
                 INSERT INTO PurchaseReturns (
                     Id, PurchaseId, ReturnNumber, ClientRequestId, ReturnDateUtc, CreatedAtUtc,
                     RecordedByUserId, ReturnReason, MerchandiseValueMinor, DebtCancelledMinor,
-                    RefundMinor, RefundMethod, FinancialAccountId
+                    RefundMinor, RefundMethod, FinancialAccountId,
+                    ForeignDebtCancelledMinor, RefundCurrencyCode, RefundForeignMinor
                 ) VALUES (
                     @Id, @PurchaseId, @ReturnNumber, @ClientRequestId, @ReturnDateUtc, @CreatedAtUtc,
                     @RecordedByUserId, @ReturnReason, @MerchandiseValueMinor, @DebtCancelledMinor,
-                    @RefundMinor, @RefundMethod, @FinancialAccountId
+                    @RefundMinor, @RefundMethod, @FinancialAccountId,
+                    @ForeignDebt, @RefundCurrency, @RefundForeign
                 );
                 """;
+            header.Parameters.AddWithValue("@ForeignDebt", record.ForeignDebtCancelledMinor);
+            header.Parameters.AddWithValue("@RefundCurrency", (object?)record.RefundCurrencyCode ?? DBNull.Value);
+            header.Parameters.AddWithValue("@RefundForeign", (object?)record.RefundForeignMinor ?? DBNull.Value);
             header.Parameters.AddWithValue("@Id", record.Id);
             header.Parameters.AddWithValue("@PurchaseId", record.PurchaseId);
             header.Parameters.AddWithValue("@ReturnNumber", record.ReturnNumber);
@@ -444,7 +456,8 @@ public sealed partial class PurchaseRepository
             SELECT r.Id, r.PurchaseId, r.ReturnNumber, r.ClientRequestId, r.ReturnDateUtc, r.CreatedAtUtc,
                    r.RecordedByUserId, r.ReturnReason, r.MerchandiseValueMinor, r.DebtCancelledMinor,
                    r.RefundMinor, r.RefundMethod, COALESCE(u.FullName, ''), r.FinancialAccountId,
-                   fa.NameAr, fa.IsActive, u.Code, fa.Code
+                   fa.NameAr, fa.IsActive, u.Code, fa.Code,
+                   r.ForeignDebtCancelledMinor, r.RefundCurrencyCode, r.RefundForeignMinor
             FROM PurchaseReturns r
             LEFT JOIN Users u ON u.Id = r.RecordedByUserId
             LEFT JOIN FinancialAccounts fa ON fa.Id = r.FinancialAccountId
@@ -472,7 +485,10 @@ public sealed partial class PurchaseRepository
             FinancialAccountNameAr = FinancialAccountLabelLookup.ReadName(reader, 14),
             FinancialAccountIsActive = FinancialAccountLabelLookup.ReadIsActive(reader, 15),
             RecordedByCode = reader.FieldCount > 16 && !reader.IsDBNull(16) ? reader.GetString(16) : null,
-            FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(reader, 17)
+            FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(reader, 17),
+            ForeignDebtCancelledMinor = reader.GetInt64(18),
+            RefundCurrencyCode = reader.IsDBNull(19) ? null : reader.GetString(19),
+            RefundForeignMinor = reader.IsDBNull(20) ? null : reader.GetInt64(20)
         };
         reader.Close();
         record.Items = LoadPurchaseReturnItems(conn, tx, record.Id);

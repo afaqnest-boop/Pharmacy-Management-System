@@ -228,7 +228,7 @@ public sealed class CashboxRepository
 
             LedgerWriter.WriteSetting(conn, tx, AccountingSettingKeys.CashboxOpened, "true");
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.CashboxOpened,
-                $"نقد معدود {request.CountedCashMinor}");
+                $"نقد معدود {Money.FormatPlain(request.CountedCashMinor, LedgerWriter.CurrencySymbol(conn, tx))}");
             preview.AlreadyOpened = true;
             return preview;
         });
@@ -405,8 +405,14 @@ public sealed class CashboxRepository
             var existing = FindReconciliationByClientRequest(conn, tx, request.ClientRequestId.Trim());
             if (existing is not null)
                 return existing;
-            if (!LedgerWriter.CashboxOpened(conn, tx))
+            var foreign = string.IsNullOrWhiteSpace(request.FinancialAccountId)
+                || request.FinancialAccountId == FinancialAccountPaymentRules.SharedCashboxAccountId
+                    ? null
+                    : LoadForeignCashAccount(conn, tx, request.FinancialAccountId.Trim());
+            if (foreign is null && !LedgerWriter.CashboxOpened(conn, tx))
                 throw new InvalidOperationException(NotOpenedMessage);
+            if (foreign is not null && request.IsDayClose)
+                throw new ArgumentException("إقفال اليوم يكون على الصندوق الرئيسي.");
 
             var now = UtcClock.NowIso();
             var businessDate = LedgerWriter.BusinessDate(now);
@@ -414,7 +420,9 @@ public sealed class CashboxRepository
                 throw new InvalidOperationException(DayCloseExistsMessage);
 
             var through = LedgerWriter.MaxJournalSeq(conn, tx);
-            var expected = LedgerWriter.CashBalanceThrough(conn, tx, through);
+            var expected = foreign is null
+                ? LedgerWriter.CashBalanceThrough(conn, tx, through)
+                : ForeignLedger.Balance(conn, tx, foreign.AccountCode, through).Foreign;
             var reconciliationNumber = EntityCodeAllocator.NextCashReconciliation(conn, tx);
             var record = new CashReconciliationRecord
             {
@@ -428,7 +436,9 @@ public sealed class CashboxRepository
                 CountedMinor = request.CountedMinor,
                 DifferenceMinor = CashReconciliationRules.Difference(request.CountedMinor, expected),
                 Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
-                IsDayClose = request.IsDayClose
+                IsDayClose = request.IsDayClose,
+                FinancialAccountId = foreign?.Id,
+                CurrencyCode = foreign?.CurrencyCode
             };
 
             using var ins = conn.CreateCommand();
@@ -437,14 +447,15 @@ public sealed class CashboxRepository
                 INSERT INTO CashReconciliations (
                     Id, ReconciliationNumber, CashboxId, BusinessDate, CountedAtUtc, CountedByUserId, ThroughJournalSeq,
                     ExpectedMinor, CountedMinor, DifferenceMinor, DenominationsJson, Notes,
-                    IsDayClose, ClientRequestId, CreatedAtUtc)
+                    IsDayClose, ClientRequestId, CreatedAtUtc, FinancialAccountId)
                 VALUES (
                     @Id, @ReconciliationNumber, @Cashbox, @Date, @Now, @UserId, @Seq,
                     @Expected, @Counted, @Diff, @Denom, @Notes,
-                    @Close, @Client, @Now);
+                    @Close, @Client, @Now, @FinancialAccountId);
                 """;
             ins.Parameters.AddWithValue("@Id", record.Id);
             ins.Parameters.AddWithValue("@ReconciliationNumber", record.ReconciliationNumber);
+            ins.Parameters.AddWithValue("@FinancialAccountId", (object?)record.FinancialAccountId ?? DBNull.Value);
             ins.Parameters.AddWithValue("@Cashbox", MainCashboxId);
             ins.Parameters.AddWithValue("@Date", record.BusinessDate);
             ins.Parameters.AddWithValue("@Now", now);
@@ -459,8 +470,9 @@ public sealed class CashboxRepository
             ins.Parameters.AddWithValue("@Client", request.ClientRequestId.Trim());
             ins.ExecuteNonQuery();
 
+            var currency = foreign?.CurrencyCode ?? LedgerWriter.CurrencySymbol(conn, tx);
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.CashCountRecorded,
-                $"{record.ReconciliationNumber}: متوقع {expected} معدود {request.CountedMinor}");
+                $"{record.ReconciliationNumber}: متوقع {Money.FormatPlain(expected, currency)} معدود {Money.FormatPlain(request.CountedMinor, currency)}");
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.CashReconciliation, record.Id, SyncOperations.Append, record);
             return record;
         });
@@ -487,7 +499,9 @@ public sealed class CashboxRepository
                     SourceId = record.Id,
                     Description = $"{baseDesc} ({recLabel})",
                     ResponsibleUserId = actor.Id,
-                    Lines = PostingRules.Reconciliation(record.DifferenceMinor)
+                    Lines = record.FinancialAccountId is null
+                        ? PostingRules.Reconciliation(record.DifferenceMinor)
+                        : ForeignDifferenceLines(conn, tx, record)
                 });
             }
 
@@ -522,6 +536,32 @@ public sealed class CashboxRepository
         });
     }
 
+    private static FinancialAccount LoadForeignCashAccount(SqliteConnection conn, SqliteTransaction tx, string id)
+    {
+        var account = FinancialAccountRepository.Load(conn, tx, id)
+            ?? throw new ArgumentException(FinancialAccountRules.NotFoundMessage);
+        return account is { IsForeign: true, IsActive: true, Kind: FinancialAccountKinds.Cash }
+            ? account
+            : throw new ArgumentException("الجرد متاح للصندوق الرئيسي والصناديق النشطة بعملة أجنبية.");
+    }
+
+    /// <summary>A shortage leaves at the average cost; a surplus enters at that cost, or at the last rate when the box is empty.</summary>
+    private static List<JournalLineDraft> ForeignDifferenceLines(SqliteConnection conn, SqliteTransaction tx, CashReconciliationRecord record)
+    {
+        var account = LoadForeignCashAccount(conn, tx, record.FinancialAccountId!);
+        var amount = Math.Abs(record.DifferenceMinor);
+        long value;
+        if (record.DifferenceMinor < 0)
+            value = ForeignLedger.CarryingValue(conn, tx, account.AccountCode, amount);
+        else if (account is { ForeignBalanceMinor: > 0, BalanceMinor: > 0 })
+            value = Math.Max(1, (long)Math.Round((decimal)account.BalanceMinor * amount / account.ForeignBalanceMinor, MidpointRounding.AwayFromZero));
+        else if (ForeignLedger.LoadRates(conn, tx).TryGetValue(account.CurrencyCode!, out var rate))
+            value = ExchangeRules.ToBase(amount, rate);
+        else
+            throw new InvalidOperationException("لا يوجد سعر صرف سابق لهذه العملة لتقييم الزيادة. سجّل تحويلاً إلى الصندوق أولاً.");
+        return PostingRules.ForeignReconciliation(account.AccountCode, record.DifferenceMinor, value);
+    }
+
     public List<CashReconciliationRecord> ListReconciliations(int limit = 40)
     {
         using var conn = _factory.OpenConnection();
@@ -529,7 +569,8 @@ public sealed class CashboxRepository
         cmd.CommandText = """
             SELECT Id, BusinessDate, CountedAtUtc, CountedByUserId, ThroughJournalSeq,
                    ExpectedMinor, CountedMinor, DifferenceMinor, Notes, IsDayClose,
-                   ApprovedByUserId, ApprovedAtUtc, AdjustmentEntryId, ReconciliationNumber
+                   ApprovedByUserId, ApprovedAtUtc, AdjustmentEntryId, ReconciliationNumber, FinancialAccountId,
+                   (SELECT f.CurrencyCode FROM FinancialAccounts f WHERE f.Id = FinancialAccountId)
             FROM CashReconciliations
             ORDER BY CountedAtUtc DESC
             LIMIT @Limit;
@@ -561,7 +602,8 @@ public sealed class CashboxRepository
             ReceivablesDerivedMinor = Scalar(conn, tx, "SELECT " + ReceivablesSql.Derived + ";"),
             ReceivablesCachedMinor = Scalar(conn, tx, "SELECT COALESCE(SUM(BalanceMinor), 0) FROM Customers WHERE DeletedAtUtc IS NULL;"),
             PayablesDerivedMinor = Scalar(conn, tx, """
-                SELECT COALESCE(SUM(
+                SELECT (SELECT COALESCE(SUM(AmountMinor - PaidAmountMinor), 0) FROM SupplierOpeningBalances)
+                    + COALESCE(SUM(
                     CASE WHEN p.TotalCostMinor - p.PaidAmountMinor - COALESCE((
                         SELECT SUM(r.DebtCancelledMinor) FROM PurchaseReturns r WHERE r.PurchaseId = p.Id), 0) > 0
                     THEN p.TotalCostMinor - p.PaidAmountMinor - COALESCE((
@@ -577,10 +619,11 @@ public sealed class CashboxRepository
         preview.OpeningPayablesMinor = preview.PayablesDerivedMinor - preview.LedgerPayablesMinor;
         preview.OpeningInventoryMinor = preview.InventoryMinor - preview.LedgerInventoryMinor;
         preview.EquityPlugMinor = preview.OpeningCashMinor + preview.OpeningReceivablesMinor + preview.OpeningInventoryMinor - preview.OpeningPayablesMinor;
+        var currency = LedgerWriter.CurrencySymbol(conn, tx);
         if (preview.ReceivablesDerivedMinor != preview.ReceivablesCachedMinor)
-            preview.Discrepancies.Add($"ذمم العملاء المشتقة {preview.ReceivablesDerivedMinor} تختلف عن الرصيد المخزّن {preview.ReceivablesCachedMinor}.");
+            preview.Discrepancies.Add($"ذمم العملاء المشتقة {Money.FormatPlain(preview.ReceivablesDerivedMinor, currency)} تختلف عن الرصيد المخزّن {Money.FormatPlain(preview.ReceivablesCachedMinor, currency)}.");
         if (preview.PayablesDerivedMinor != preview.PayablesCachedMinor)
-            preview.Discrepancies.Add($"ذمم الموردين المشتقة {preview.PayablesDerivedMinor} تختلف عن الرصيد المخزّن {preview.PayablesCachedMinor}.");
+            preview.Discrepancies.Add($"ذمم الموردين المشتقة {Money.FormatPlain(preview.PayablesDerivedMinor, currency)} تختلف عن الرصيد المخزّن {Money.FormatPlain(preview.PayablesCachedMinor, currency)}.");
         if (preview.OpeningCashMinor < 0)
             preview.Discrepancies.Add("النقد المعدود أقل من حركة الصندوق منذ القطع. لن يُختلق رصيد تاريخي.");
         preview.Discrepancies.Add("الأرصدة الافتتاحية تُحسب من المستندات الحالية ولا تُعاد بناء قيود تاريخية.");
@@ -719,7 +762,8 @@ public sealed class CashboxRepository
         cmd.CommandText = """
             SELECT Id, BusinessDate, CountedAtUtc, CountedByUserId, ThroughJournalSeq,
                    ExpectedMinor, CountedMinor, DifferenceMinor, Notes, IsDayClose,
-                   ApprovedByUserId, ApprovedAtUtc, AdjustmentEntryId, ReconciliationNumber
+                   ApprovedByUserId, ApprovedAtUtc, AdjustmentEntryId, ReconciliationNumber, FinancialAccountId,
+                   (SELECT f.CurrencyCode FROM FinancialAccounts f WHERE f.Id = FinancialAccountId)
             FROM CashReconciliations WHERE Id = @Id LIMIT 1;
             """;
         cmd.Parameters.AddWithValue("@Id", id);
@@ -768,6 +812,8 @@ public sealed class CashboxRepository
         ApprovedByUserId = reader.IsDBNull(10) ? null : reader.GetString(10),
         ApprovedAtUtc = reader.IsDBNull(11) ? null : reader.GetString(11),
         AdjustmentEntryId = reader.IsDBNull(12) ? null : reader.GetString(12),
-        ReconciliationNumber = reader.FieldCount > 13 && !reader.IsDBNull(13) ? reader.GetString(13) : string.Empty
+        ReconciliationNumber = reader.FieldCount > 13 && !reader.IsDBNull(13) ? reader.GetString(13) : string.Empty,
+        FinancialAccountId = reader.IsDBNull(14) ? null : reader.GetString(14),
+        CurrencyCode = reader.IsDBNull(15) ? null : reader.GetString(15)
     };
 }

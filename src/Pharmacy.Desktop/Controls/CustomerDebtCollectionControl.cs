@@ -22,6 +22,10 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
     private readonly Label _lblOutstanding = new();
     private readonly Label _lblRemaining = new();
     private readonly KryptonNumericUpDown _numAmount = new();
+    private readonly ForeignTender _tender;
+    private readonly Label _amountCaption;
+    private readonly Label _rateCaption;
+    private readonly Panel _rateRow;
     private readonly KryptonComboBox _cmbMethod = new();
     private readonly KryptonComboBox _cmbAccount = new();
     private readonly Label _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
@@ -58,6 +62,16 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public decimal AmountValue => _numAmount.Value;
+
+    /// <summary>Debt cleared in the base currency. Foreign money above the debt comes back as change.</summary>
+    private long AppliedMinor
+    {
+        get
+        {
+            var value = _tender.ValueOf(Money.FromDecimal(_numAmount.Value), OutstandingMinor);
+            return _tender.Active ? Math.Min(OutstandingMinor, value) : value;
+        }
+    }
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string? LastConfirmation { get; private set; }
@@ -176,6 +190,7 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         AddColumn("Name", "العميل", 38);
         AddColumn("Phone", "الهاتف", 21);
         AddColumn("Debt", "الدين المستحق", 21);
+        PopupStyle.PrepareGrid(_gridMatches, openOnDoubleClick: false);
         _gridMatches.CellClick += (_, e) =>
         {
             if (e.RowIndex >= 0)
@@ -189,7 +204,8 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         _summary = new SummaryCard(_lblCustomer, _lblOutstanding) { Dock = DockStyle.Top };
 
         // ---- payment: amount and method share one row (RTL table: column 0 is the right edge) ----
-        var amountCaption = MakeCaption($"المبلغ المستلم ({_services.CurrentSettings.CurrencySymbol})");
+        _tender = new ForeignTender(services);
+        var amountCaption = _amountCaption = MakeCaption($"المبلغ المستلم ({_services.CurrentSettings.CurrencySymbol})");
         var methodCaption = MakeCaption("طريقة الدفع");
         _numAmount.DecimalPlaces = 2;
         _numAmount.Minimum = 0;
@@ -252,6 +268,31 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         _accountRow.Controls.Add(_cmbAccount);
         _accountRow.Controls.Add(accountCaption);
 
+        _rateCaption = MakeCaption("سعر الصرف");
+        _rateCaption.Dock = DockStyle.Top;
+        _tender.Rate.Dock = DockStyle.Top;
+        _tender.Rate.MinimumSize = new Size(0, fieldH);
+        _tender.Rate.MaximumSize = new Size(4096, fieldH);
+        _rateRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = _rateCaption.Height + fieldH + 6 + SectionGap,
+            Padding = new Padding(0, SectionGap, 0, 0),
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No,
+            Visible = false
+        };
+        _rateRow.Controls.Add(_tender.Rate);
+        _rateRow.Controls.Add(_rateCaption);
+        _cmbAccount.SelectedIndexChanged += (_, _) => ApplyAccountCurrency();
+        _numAmount.ValueChanged += (_, _) => DescribeForeign();
+        _tender.Rate.ValueChanged += (_, _) =>
+        {
+            if (_numAmount.Value == 0)
+                ExchangeUi.Set(_numAmount, Money.ToDecimal(_tender.AmountFor(OutstandingMinor)));
+            DescribeForeign();
+        };
+
         // ---- action: sized to its label, at the reading start, not stretched over the card ----
         AppTheme.StyleSuccessButton(_btnCollect, 10.5f);
         _btnCollect.Click += (_, _) => Collect();
@@ -275,6 +316,7 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         _card.Controls.Add(_buttonRow);
         _card.Controls.Add(Spacer());
         _card.Controls.Add(_lblAccountIssue);
+        _card.Controls.Add(_rateRow);
         _card.Controls.Add(_accountRow);
         _card.Controls.Add(Spacer());
         _card.Controls.Add(_payment);
@@ -506,13 +548,41 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
             ? "\u200Fأدخل المبلغ المستلم ثم سجّل التحصيل."
             : "\u200Fلا يوجد دين مستحق على هذا العميل.";
         _lblRemaining.ForeColor = AppTheme.TextMuted;
-        _numAmount.Maximum = Math.Max(0.01m, Money.ToDecimal(Math.Max(OutstandingMinor, 1)));
-        _numAmount.Value = OutstandingMinor > 0 ? Money.ToDecimal(OutstandingMinor) : 0;
+        FillAmount();
         _btnCollect.Enabled = OutstandingMinor > 0;
         _matchesHost.Visible = false;
         _gridMatches.Visible = false;
         _summary.Selected = true;
     }
+
+    private void FillAmount()
+    {
+        _numAmount.Maximum = _tender.Active ? 9_999_999_999m : Math.Max(0.01m, Money.ToDecimal(Math.Max(OutstandingMinor, 1)));
+        ExchangeUi.Set(_numAmount, OutstandingMinor > 0 ? Money.ToDecimal(_tender.AmountFor(OutstandingMinor)) : 0);
+        DescribeForeign();
+    }
+
+    /// <summary>A foreign account asks for the rate and takes the amount in its own currency.</summary>
+    private void ApplyAccountCurrency()
+    {
+        if (!_tender.Bind(PaymentAccountUi.Selected(_cmbAccount, _accounts)))
+            return;
+        _rateRow.Visible = _tender.Active;
+        _rateCaption.Text = _tender.RateCaption;
+        _amountCaption.Text = _tender.AmountCaption("المبلغ المستلم");
+        FillAmount();
+        LayoutCard();
+    }
+
+    private void DescribeForeign()
+    {
+        if (!_tender.Active || _selected is null || OutstandingMinor <= 0)
+            return;
+        _lblRemaining.Text = _tender.Describe(Money.FromDecimal(_numAmount.Value), OutstandingMinor);
+        _lblRemaining.Height = 60;
+        _lblRemaining.ForeColor = AppTheme.PrimaryDark;
+    }
+
 
     private void ClearSelection()
     {
@@ -533,7 +603,18 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         if (_busy || _selected is null)
             return;
 
-        var amount = Money.FromDecimal(_numAmount.Value);
+        if (_tender.Active && _tender.Rate.Value <= 0)
+        {
+            Notify(_tender.RateMissing);
+            return;
+        }
+        var amount = AppliedMinor;
+        long? foreign = _tender.Active ? Money.FromDecimal(_numAmount.Value) : null;
+        // The amount box refills after posting, so the text is taken now.
+        var received = foreign is { } money
+            ? $"{Money.Format(money, _tender.Currency)} (سعر الصرف {ExchangeRules.RateText(_tender.ExchangeRate)})"
+            : Money.Format(amount, _services.CurrentSettings.CurrencySymbol);
+        var change = foreign is { } tendered ? _tender.ValueOf(tendered, OutstandingMinor) - amount : 0;
         if (amount <= 0)
         {
             Notify("مبلغ الدفعة يجب أن يكون أكبر من صفر.");
@@ -555,7 +636,9 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         LastProceedPrompt =
             $"هل تريد تسجيل التحصيل؟\n" +
             $"العميل: {HumanIdRules.FormatNameWithCode(_selected.Name, _selected.Code)}\n" +
-            $"المبلغ المستلم: {Money.Format(amount, cur)}\n" +
+            $"المبلغ المستلم: {received}\n" +
+            (foreign is null ? "" : $"يُخصم من الدين: {Money.Format(amount, cur)}\n") +
+            (change > 0 ? $"الباقي للعميل: {Money.Format(change, cur)}\n" : "") +
             $"طريقة الدفع: {SalePaymentRules.DescribePaymentMethod(MethodCode())}\n" +
             $"الدين المتبقي بعد التحصيل: {Money.Format(remainingAfter, cur)}";
         var accepted = ConfirmForTests?.Invoke(LastProceedPrompt)
@@ -584,7 +667,9 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
                 MethodCode(),
                 _services.RequireUserId(),
                 clientRequestId: _clientRequestId,
-                financialAccountId: accountId);
+                financialAccountId: accountId,
+                foreignMinor: foreign,
+                exchangeRate: _tender.ExchangeRate);
             _services.SyncCoordinator.NotifyLocalChange();
             _clientRequestId = Guid.NewGuid().ToString("D");
             SelectCustomer(_selected.Id);
@@ -594,7 +679,7 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
             _lblRemaining.Text = $"\u200Fالدين المتبقي: {Money.Format(RemainingMinor, cur)}";
             _lblRemaining.ForeColor = RemainingMinor > 0 ? AppTheme.TextPrimary : AppTheme.Success;
             LastConfirmation =
-                $"تم تسجيل التحصيل.\nالمبلغ المستلم: {Money.Format(amount, cur)}\nالدين المتبقي: {Money.Format(RemainingMinor, cur)}";
+                $"تم تسجيل التحصيل.\nالمبلغ المستلم: {received}\nالدين المتبقي: {Money.Format(RemainingMinor, cur)}";
             if (!SuppressDialogsForTests)
             {
                 AppTheme.ShowRtlMessage(
@@ -625,7 +710,7 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
     private void RefreshAccounts()
     {
         _accounts.Clear();
-        _accounts.AddRange(PaymentAccountUi.Load(_services, MethodCode()));
+        _accounts.AddRange(PaymentAccountUi.Load(_services, MethodCode(), allowForeign: true));
         PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, enabled: true);
         if (_accountRow is not null)
             _accountRow.Height = Math.Max(_accountRow.Height, _cmbAccount.Height + 36);

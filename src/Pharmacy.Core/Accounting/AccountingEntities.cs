@@ -50,7 +50,14 @@ public sealed class FinancialAccount
     public bool AllowNegativeBalance { get; set; }
     public bool IsSystem { get; set; }
     public bool IsActive { get; set; } = true;
+    /// <summary>Value in the base currency, also for a foreign account.</summary>
     public long BalanceMinor { get; set; }
+    /// <summary>Currency symbol of a foreign account, or null for the base currency.</summary>
+    public string? CurrencyCode { get; set; }
+    public long ForeignBalanceMinor { get; set; }
+    public bool IsForeign => CurrencyCode is not null;
+    /// <summary>What is really in the account, in its own currency.</summary>
+    public long NativeBalanceMinor => IsForeign ? ForeignBalanceMinor : BalanceMinor;
     public string? Notes { get; set; }
     public string? OpeningJournalEntryId { get; set; }
     public string? ClientRequestId { get; set; }
@@ -72,6 +79,12 @@ public sealed class PaymentAccountOption
     public string Kind { get; set; } = string.Empty;
     public string AccountCode { get; set; } = string.Empty;
     public bool IsDefault { get; set; }
+    /// <summary>Currency symbol of a foreign account, or null for the base currency.</summary>
+    public string? CurrencyCode { get; set; }
+    /// <summary>Available foreign amount; zero for the base currency.</summary>
+    public long ForeignBalanceMinor { get; set; }
+    /// <summary>Ledger value in the base currency.</summary>
+    public long BalanceMinor { get; set; }
 }
 
 public sealed class FinancialAccountCreateRequest
@@ -83,6 +96,10 @@ public sealed class FinancialAccountCreateRequest
     public string? Notes { get; set; }
     /// <summary>Signed: negative only when <see cref="AllowNegativeBalance"/> is set.</summary>
     public long OpeningBalanceMinor { get; set; }
+    /// <summary>Foreign currency symbol; null or the base symbol makes an ordinary account.</summary>
+    public string? CurrencyCode { get; set; }
+    /// <summary>Needed only for a foreign opening balance.</summary>
+    public decimal ExchangeRate { get; set; }
     public bool AllowNegativeBalance { get; set; }
     public string ClientRequestId { get; set; } = string.Empty;
     public string ActingUserId { get; set; } = string.Empty;
@@ -117,7 +134,15 @@ public sealed class FinancialTransfer
     public string ToFinancialAccountCode { get; set; } = string.Empty;
     public string FromAccountCode { get; set; } = string.Empty;
     public string ToAccountCode { get; set; } = string.Empty;
+    /// <summary>What left the source, in the source currency.</summary>
     public long AmountMinor { get; set; }
+    /// <summary>What reached the destination, in the destination currency.</summary>
+    public long ReceivedMinor { get; set; }
+    /// <summary>Base currency value that entered the destination.</summary>
+    public long BaseMinor { get; set; }
+    public decimal? ExchangeRate { get; set; }
+    public string? FromCurrencyCode { get; set; }
+    public string? ToCurrencyCode { get; set; }
     public string TransferDateUtc { get; set; } = string.Empty;
     public string BusinessDate { get; set; } = string.Empty;
     public string? Reference { get; set; }
@@ -141,7 +166,10 @@ public sealed class FinancialTransferRequest
 {
     public string FromFinancialAccountId { get; set; } = string.Empty;
     public string ToFinancialAccountId { get; set; } = string.Empty;
+    /// <summary>What leaves the source, in the source currency.</summary>
     public long AmountMinor { get; set; }
+    /// <summary>What reaches the destination, in the destination currency. Null when both sides share one currency.</summary>
+    public long? ReceivedMinor { get; set; }
     /// <summary>Local business date; null means today.</summary>
     public DateTime? TransferDate { get; set; }
     public string? Reference { get; set; }
@@ -181,6 +209,9 @@ public sealed class JournalLineDraft
     public string? PartyType { get; set; }
     public string? PartyId { get; set; }
     public string? Memo { get; set; }
+    public string? CurrencyCode { get; set; }
+    /// <summary>Signed amount in <see cref="CurrencyCode"/>: positive with a debit, negative with a credit.</summary>
+    public long? ForeignMinor { get; set; }
 }
 
 public sealed class JournalEntryDraft
@@ -339,6 +370,8 @@ public sealed class OpeningConfirmRequest
 public sealed class CashCountRequest
 {
     public long CountedMinor { get; set; }
+    /// <summary>A foreign cash account; null counts the main cashbox.</summary>
+    public string? FinancialAccountId { get; set; }
     public string? DenominationsJson { get; set; }
     public string? Notes { get; set; }
     public bool IsDayClose { get; set; }
@@ -362,6 +395,9 @@ public sealed class CashReconciliationRecord
     public string? ApprovedByUserId { get; set; }
     public string? ApprovedAtUtc { get; set; }
     public string? AdjustmentEntryId { get; set; }
+    public string? FinancialAccountId { get; set; }
+    /// <summary>Currency of the amounts; null is the base currency.</summary>
+    public string? CurrencyCode { get; set; }
 }
 
 public sealed class IntegrityFinding
@@ -411,6 +447,11 @@ public sealed class LedgerLineRow
     public long CreditMinor { get; set; }
     public long RunningBalanceMinor { get; set; }
     public string ResponsibleName { get; set; } = string.Empty;
+    /// <summary>Currency of the foreign amounts, or null for a line in the base currency.</summary>
+    public string? CurrencyCode { get; set; }
+    /// <summary>Signed: positive entered the account.</summary>
+    public long ForeignMinor { get; set; }
+    public long ForeignRunningMinor { get; set; }
 }
 
 public sealed class FinancialHealthFinding

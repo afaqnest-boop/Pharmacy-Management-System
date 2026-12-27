@@ -13,9 +13,9 @@ namespace Pharmacy.Desktop.Tests;
 public sealed class SalesLogNavigationTests
 {
     [Fact]
-    public void SalesLog_IsDailyOpsTabAndMenuItem_ListsSales_AndKeepsPosCart()
+    public void SalesLog_IsSalesTabAndMenuItem_ListsSales_AndKeepsPosCart()
     {
-        Assert.Contains(AppNavKeys.SalesLog, AppNavKeys.DailyOpsKeys);
+        Assert.Contains(AppNavKeys.SalesLog, AppNavKeys.SalesKeys);
         Assert.Contains(AppNavKeys.SalesLog, AppNavKeys.CashierDefaults);
         Assert.Contains(AppNavKeys.SalesLog, AppNavKeys.AdminDefaults);
         Assert.Equal("sales-log", AppNavKeys.SalesLog);
@@ -49,8 +49,6 @@ public sealed class SalesLogNavigationTests
             };
             main.Show();
             Application.DoEvents();
-            main.ToggleNavSectionForTests("التشغيل اليومي");
-            Application.DoEvents();
 
             var posNav = NavItem(main, "nav_pos");
             var logNav = NavItem(main, "nav_sales-log");
@@ -59,9 +57,9 @@ public sealed class SalesLogNavigationTests
             Assert.True(logNav.Top > posNav.Top);
 
             var menu = main.Controls.OfType<Control>().SelectMany(Flatten).OfType<MenuStrip>().Single(m => m.Name == "main_menu");
-            var daily = menu.Items.OfType<ToolStripMenuItem>().First(i => i.DropDownItems.OfType<ToolStripMenuItem>().Any(x => (string?)x.Tag == AppNavKeys.Pos));
-            Assert.Contains("التشغيل", daily.Text);
-            Assert.Contains(daily.DropDownItems.OfType<ToolStripMenuItem>(), i => i.Text!.Contains("سجل المبيعات") && (string?)i.Tag == AppNavKeys.SalesLog);
+            var sales = menu.Items.OfType<ToolStripMenuItem>().First(i => i.DropDownItems.OfType<ToolStripMenuItem>().Any(x => (string?)x.Tag == AppNavKeys.SalesLog));
+            Assert.Equal("المبيعات والمرتجعات", sales.Text);
+            Assert.Contains(sales.DropDownItems.OfType<ToolStripMenuItem>(), i => i.Text!.Contains("سجل المبيعات") && (string?)i.Tag == AppNavKeys.SalesLog);
 
             main.NavigateTo(AppNavKeys.Pos);
             Application.DoEvents();

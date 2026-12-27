@@ -28,6 +28,10 @@ public sealed class CheckoutDialog : KryptonForm
     private readonly Label _lblAccountIssue;
     private readonly List<PaymentAccountOption> _accounts = [];
     private readonly KryptonNumericUpDown _numPaid;
+    private readonly ForeignTender _tender;
+    private readonly Label _lblPaidCaption;
+    private readonly Label _lblRateCaption;
+    private readonly Panel _rateRow;
     private readonly Label _lblBalanceVal;
     private readonly Label _lblCreditWarning;
     private readonly KryptonCheckBox _chkPrintReceipt;
@@ -59,7 +63,19 @@ public sealed class CheckoutDialog : KryptonForm
         _ => PaymentMethods.Cash
     };
 
-    public long PaidAmountMinor => Money.FromDecimal(_numPaid.Value);
+    /// <summary>Amount received, valued in the base currency.</summary>
+    public long PaidAmountMinor => _tender.ValueOf(Money.FromDecimal(_numPaid.Value), _netTotalMinor);
+
+    /// <summary>Amount received in the account currency, when it is a foreign one.</summary>
+    public long? ForeignTenderedMinor => _tender.Active && PaidAmountMinor > 0 ? Money.FromDecimal(_numPaid.Value) : null;
+
+    public decimal ExchangeRate => _tender.ExchangeRate;
+
+    public decimal PaidValueForTests => _numPaid.Value;
+
+    public string BalanceTextForTests => _lblBalanceVal.Text;
+
+    public (decimal Rate, bool Editable) RateForTests => (_tender.Rate.Value, _tender.Rate.Enabled);
 
     public string? FinancialAccountId => AppliedPaidMinor() > 0
         ? PaymentAccountUi.SelectedId(_cmbAccount, _accounts)
@@ -137,6 +153,7 @@ public sealed class CheckoutDialog : KryptonForm
         _services = services;
         _netTotalMinor = netTotalMinor;
         _currency = currency;
+        _tender = new ForeignTender(services);
 
         Text = "إتمام عملية البيع";
         Size = new Size(540, 840);
@@ -282,6 +299,7 @@ public sealed class CheckoutDialog : KryptonForm
         AddCustomerResultColumn("Name", "العميل", 38);
         AddCustomerResultColumn("Phone", "الهاتف", 22);
         AddCustomerResultColumn("Balance", "الدين", 18);
+        PopupStyle.PrepareGrid(_gridCustomerResults, openOnDoubleClick: false);
         _gridCustomerResults.CellClick += (_, e) =>
         {
             if (e.RowIndex >= 0)
@@ -352,7 +370,10 @@ public sealed class CheckoutDialog : KryptonForm
         };
         AppTheme.StyleNumeric(_numPaid, 12f);
         _numPaid.StateCommon.Content.Font = AppTheme.FontBold(12f);
-        AddLabeledControl(body, $"\u200Fالمبلغ المستلم ({currency})", _numPaid, AppTheme.CaptionHeight() + AppTheme.InputHeight() + 18);
+        _tender.Rate.Dock = DockStyle.Top;
+        (_rateRow, _lblRateCaption) = AddLabeledControl(body, "", _tender.Rate, AppTheme.CaptionHeight() + AppTheme.InputHeight() + 18);
+        _rateRow.Visible = false;
+        (_, _lblPaidCaption) = AddLabeledControl(body, $"\u200Fالمبلغ المستلم ({currency})", _numPaid, AppTheme.CaptionHeight() + AppTheme.InputHeight() + 18);
 
         var balancePanel = new Panel
         {
@@ -459,6 +480,14 @@ public sealed class CheckoutDialog : KryptonForm
         host.Controls.Add(header);
 
         _numPaid.ValueChanged += (_, _) => UpdateBalance();
+        _cmbAccount.SelectedIndexChanged += (_, _) => ApplyAccountCurrency();
+        _tender.Rate.ValueChanged += (_, _) =>
+        {
+            // Nothing could be suggested before the rate was known.
+            if (_numPaid.Value == 0)
+                _numPaid.Value = Money.ToDecimal(_tender.AmountFor(_netTotalMinor));
+            UpdateBalance();
+        };
         UpdateBalance();
         RefreshAccounts();
 
@@ -581,7 +610,7 @@ public sealed class CheckoutDialog : KryptonForm
         UpdateBalance();
     }
 
-    private static void AddLabeledControl(Panel parent, string label, Control control, int height)
+    private static (Panel Row, Label Caption) AddLabeledControl(Panel parent, string label, Control control, int height)
     {
         var wrap = new Panel { Dock = DockStyle.Top, Height = height, Padding = new Padding(0, 0, 0, 8), RightToLeft = RightToLeft.No };
         var lbl = new Label
@@ -601,6 +630,19 @@ public sealed class CheckoutDialog : KryptonForm
         wrap.Controls.Add(lbl);
         parent.Controls.Add(wrap);
         wrap.BringToFront();
+        return (wrap, lbl);
+    }
+
+    /// <summary>A foreign account asks for the rate and takes the amount in its own currency.</summary>
+    private void ApplyAccountCurrency()
+    {
+        if (!_tender.Bind(PaymentAccountUi.Selected(_cmbAccount, _accounts)))
+            return;
+        _rateRow.Visible = _tender.Active;
+        _lblRateCaption.Text = _tender.RateCaption;
+        _lblPaidCaption.Text = _tender.AmountCaption("المبلغ المستلم");
+        _numPaid.Value = Money.ToDecimal(_tender.AmountFor(_netTotalMinor));
+        UpdateBalance();
     }
 
     private static void AddLabeledPanel(Panel parent, string label, Control control, int height)
@@ -708,6 +750,11 @@ public sealed class CheckoutDialog : KryptonForm
             _lblBalanceVal.Text = "\u200F" + ex.Message;
             _lblBalanceVal.ForeColor = AppTheme.Danger;
         }
+        if (_tender.Active && _tender.Rate.Value <= 0)
+        {
+            _lblBalanceVal.Text = PopupStyle.Rtl(_tender.RateMissing);
+            _lblBalanceVal.ForeColor = AppTheme.Danger;
+        }
 
         UpdateCreditWarning();
         UpdateAccountAvailability();
@@ -729,10 +776,10 @@ public sealed class CheckoutDialog : KryptonForm
     {
         if (_cmbAccount is null)
             return;
-        var needsAccount = AppliedPaidMinor() > 0;
+        var needsAccount = AppliedPaidMinor() > 0 || _tender.Active;
         _accounts.Clear();
         if (needsAccount)
-            _accounts.AddRange(PaymentAccountUi.Load(_services, PaymentMethod));
+            _accounts.AddRange(PaymentAccountUi.Load(_services, PaymentMethod, allowForeign: true));
         PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, needsAccount);
     }
 
@@ -740,7 +787,7 @@ public sealed class CheckoutDialog : KryptonForm
     {
         if (_cmbAccount is null)
             return;
-        var needsAccount = AppliedPaidMinor() > 0;
+        var needsAccount = AppliedPaidMinor() > 0 || _tender.Active;
         if (!needsAccount)
         {
             _cmbAccount.Enabled = false;
@@ -757,6 +804,11 @@ public sealed class CheckoutDialog : KryptonForm
 
     private void ConfirmCheckout()
     {
+        if (_tender.Active && _tender.Rate.Value <= 0 && (_numPaid.Value > 0 || CustomerId is null))
+        {
+            AppTheme.ShowRtlMessage(this, _tender.RateMissing, "تنبيه", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
         try
         {
             _ = SalePaymentRules.ComputeCheckoutPayment(_netTotalMinor, PaidAmountMinor, CustomerId is not null, PaymentMethod);

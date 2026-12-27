@@ -24,6 +24,9 @@ public sealed class SaleReturnForm : KryptonForm
     private readonly KryptonComboBox _cmbAccount;
     private readonly Label _lblAccountIssue;
     private readonly List<PaymentAccountOption> _accounts = [];
+    private readonly ExchangeFields _exchange;
+    private readonly ExchangeBar _exchangeBar;
+    private bool _fillingAccounts;
     private readonly KryptonButton _btnPost = new() { Text = "تسجيل المرتجع" };
     private readonly Label _lblHeader;
     private readonly string _clientRequestId = Guid.NewGuid().ToString("D");
@@ -188,6 +191,7 @@ public sealed class SaleReturnForm : KryptonForm
         reason.Items.AddRange("—", "منتهي", "تالف", "غير صالح");
         _grid.Columns.Add(reason);
         _grid.DataError += (_, e) => { e.ThrowException = false; };
+        PopupStyle.PrepareGrid(_grid, openOnDoubleClick: false);
         _grid.CellEndEdit += (_, e) =>
         {
             if (_loading || e.RowIndex < 0)
@@ -216,6 +220,10 @@ public sealed class SaleReturnForm : KryptonForm
 
         _cmbAccount = new KryptonComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.None, Margin = new Padding(0), Width = 220 };
         AppTheme.StyleCombo(_cmbAccount, 10.5f);
+        _exchange = new ExchangeFields(services.CurrentSettings.CurrencySymbol, services.FinancialAccounts.SaleRate);
+        _exchange.Lock();
+        _exchangeBar = new ExchangeBar(_exchange, "المبلغ المردود");
+        _cmbAccount.SelectedIndexChanged += (_, _) => UpdateExchange();
         _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
 
         _lblNotice = RtlLabel(AppTheme.FontBold(10f), Color.FromArgb(185, 28, 28));
@@ -258,7 +266,10 @@ public sealed class SaleReturnForm : KryptonForm
         _accountRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         _accountRow.Controls.Add(accountCaption, 0, 0);
         _accountRow.Controls.Add(_cmbAccount, 1, 0);
-        _accountRow.Controls.Add(_lblAccountIssue, 2, 0);
+        var accountNotes = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Color.White };
+        accountNotes.Controls.Add(_lblAccountIssue);
+        accountNotes.Controls.Add(_exchangeBar);
+        _accountRow.Controls.Add(accountNotes, 2, 0);
         _reasonStack = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -640,7 +651,14 @@ public sealed class SaleReturnForm : KryptonForm
             return;
         }
 
-        LastConfirmation = BuildSummary(calculation);
+        if (calculation.RefundMinor > 0 && _exchange.ConvertedMinor is <= 0)
+        {
+            Notify(Pharmacy.Data.Accounting.SaleRateStore.MissingMessage(_exchange.ToSymbol), "مرتجع المبيعات", MessageBoxIcon.Warning);
+            return;
+        }
+
+        LastConfirmation = BuildSummary(calculation)
+            + (calculation.RefundMinor > 0 && _exchange.ConvertedMinor is { } refund ? $"\nيُسلَّم للعميل: {Money.Format(refund, _exchange.ToSymbol)}" : "");
         var accepted = ConfirmForTests?.Invoke(LastConfirmation)
             ?? AppTheme.ShowRtlMessage(this, LastConfirmation, "تأكيد المرتجع",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
@@ -655,6 +673,7 @@ public sealed class SaleReturnForm : KryptonForm
             Reason = ReturnReason.Trim(),
             RefundMethod = calculation.RefundMinor > 0 ? calculation.RefundMethod : null,
             FinancialAccountId = accountId,
+            RefundForeignMinor = accountId is null ? null : _exchange.ConvertedMinor,
             Lines = requests
         };
 
@@ -852,13 +871,16 @@ public sealed class SaleReturnForm : KryptonForm
     private void RefreshAccounts()
     {
         var needsAccount = CanPost && PreviewRefundMinor > 0;
-        _accounts.Clear();
-        if (needsAccount)
-        {
-            var method = SelectedRefundMethodCode ?? PaymentMethods.Cash;
-            _accounts.AddRange(PaymentAccountUi.Load(_services, method));
-        }
-        PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, needsAccount);
+        _fillingAccounts = true;
+        PaymentAccountUi.Reload(_services, _cmbAccount, _accounts, _lblAccountIssue, SelectedRefundMethodCode ?? PaymentMethods.Cash, needsAccount);
+        _fillingAccounts = false;
+        UpdateExchange();
+    }
+
+    private void UpdateExchange()
+    {
+        if (!_fillingAccounts)
+            _exchangeBar.Update(null, PaymentAccountUi.Selected(_cmbAccount, _accounts)?.CurrencyCode, PreviewRefundMinor);
     }
 
     private bool TryReadGrid(out string? error)

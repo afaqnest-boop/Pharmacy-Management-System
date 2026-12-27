@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Krypton.Toolkit;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
+using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
 namespace Pharmacy.Desktop.Forms;
@@ -15,6 +16,10 @@ public sealed class FinancialTransferForm : KryptonForm
     private readonly KryptonComboBox _cmbSource = new();
     private readonly KryptonComboBox _cmbDestination = new();
     private readonly KryptonNumericUpDown _numAmount = new();
+    private readonly ExchangeFields _exchange;
+    private readonly Label _capAmount = Caption("المبلغ");
+    private readonly Label _capRate = Caption("سعر الصرف");
+    private readonly Label _capReceived = Caption("المبلغ الداخل");
     private readonly KryptonDateTimePicker _dtDate = new();
     private readonly KryptonTextBox _txtReference = new();
     private readonly KryptonTextBox _txtNotes = new();
@@ -79,8 +84,10 @@ public sealed class FinancialTransferForm : KryptonForm
         bool cashboxOpened,
         string currency,
         string actingUserId,
-        Func<FinancialTransferRequest, FinancialTransfer> submit)
+        Func<FinancialTransferRequest, FinancialTransfer> submit,
+        Func<string, decimal?>? lastRate = null)
     {
+        _exchange = new ExchangeFields(currency, lastRate ?? (_ => null));
         _sources = accounts.Where(a => a.IsActive).ToList();
         _bounds = bounds;
         _cashboxOpened = cashboxOpened;
@@ -140,13 +147,15 @@ public sealed class FinancialTransferForm : KryptonForm
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150f));
 
-        void AddField(string caption, Control input)
+        void AddField(string caption, Control input) => AddRow(Caption(caption), input);
+
+        void AddRow(Label caption, Control input)
         {
             body.RowCount++;
             body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             input.Margin = new Padding(0, 4, 8, 4);
             body.Controls.Add(input, 0, body.RowCount - 1);
-            body.Controls.Add(Caption(caption), 1, body.RowCount - 1);
+            body.Controls.Add(caption, 1, body.RowCount - 1);
         }
 
         void AddWide(Control c)
@@ -159,7 +168,10 @@ public sealed class FinancialTransferForm : KryptonForm
 
         AddField("من حساب", _cmbSource);
         AddField("إلى حساب", _cmbDestination);
-        AddField("المبلغ", _numAmount);
+        _exchange.Rate.Dock = _exchange.Converted.Dock = DockStyle.Fill;
+        AddRow(_capAmount, _numAmount);
+        AddRow(_capRate, _exchange.Rate);
+        AddRow(_capReceived, _exchange.Converted);
         AddField("التاريخ", _dtDate);
         AddField("المرجع", _txtReference);
         AddField("ملاحظات", _txtNotes);
@@ -172,6 +184,7 @@ public sealed class FinancialTransferForm : KryptonForm
         _cmbSource.SelectedIndexChanged += (_, _) => { FillDestinations(); UpdatePreview(); };
         _cmbDestination.SelectedIndexChanged += (_, _) => UpdatePreview();
         _numAmount.ValueChanged += (_, _) => UpdatePreview();
+        _exchange.Changed += (_, _) => UpdatePreview();
         _dtDate.ValueChanged += (_, _) => UpdatePreview();
 
         var initial = _sources.FindIndex(a => a.Id == preselectedSourceId);
@@ -198,6 +211,7 @@ public sealed class FinancialTransferForm : KryptonForm
         _btnSave.Location = new Point(footer.Padding.Left + 130, footer.Padding.Top);
         footer.Controls.Add(_btnCancel);
         footer.Controls.Add(_btnSave);
+        footer.Layout += (_, _) => _btnSave.Left = _btnCancel.Right + 10;
 
         var host = AppTheme.ClientHost(this);
         host.Controls.Add(body);
@@ -205,7 +219,7 @@ public sealed class FinancialTransferForm : KryptonForm
         CancelButton = _btnCancel;
         AcceptButton = null;
 
-        ClientSize = new Size(640, 640);
+        ClientSize = new Size(640, 720);
         Shown += (_, _) =>
         {
             AppTheme.ApplyFormHeader(this, lightChrome: true);
@@ -241,10 +255,11 @@ public sealed class FinancialTransferForm : KryptonForm
                 "تأكيد التحويل:",
                 $"من: {Source()!.NameAr}",
                 $"إلى: {Destination()!.NameAr}",
-                $"المبلغ: {Money.Format(request.AmountMinor, _currency)}",
+                $"المبلغ: {Money.Format(request.AmountMinor, SourceSymbol)}"
+                    + (request.ReceivedMinor is { } received ? $" ← {Money.Format(received, _exchange.ToSymbol)}" : ""),
                 $"التاريخ: {TransferDate:yyyy-MM-dd}",
                 string.Empty,
-                FinancialTransferRules.DescribeEntry(Source()!.NameAr, Destination()!.NameAr, request.AmountMinor, _currency),
+                EntryText(Source()!, Destination()!, request.AmountMinor),
                 string.Empty,
                 "لا يمكن تعديل التحويل بعد ترحيله، ويمكن عكسه فقط.");
             var answer = AppTheme.ShowRtlMessage(this, summary, "تأكيد", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
@@ -273,6 +288,7 @@ public sealed class FinancialTransferForm : KryptonForm
         FromFinancialAccountId = Source()?.Id ?? string.Empty,
         ToFinancialAccountId = Destination()?.Id ?? string.Empty,
         AmountMinor = AmountMinor,
+        ReceivedMinor = _exchange.ConvertedMinor,
         TransferDate = TransferDate,
         Reference = _txtReference.Text,
         Notes = _txtNotes.Text,
@@ -296,6 +312,7 @@ public sealed class FinancialTransferForm : KryptonForm
         var source = Source();
         var destination = Destination();
         var amount = AmountMinor;
+        BindExchange(source, destination, amount);
         string? warning;
         if (!_bounds.AccountingEnabled)
             warning = FinancialTransferRules.AccountingDisabledMessage;
@@ -305,6 +322,8 @@ public sealed class FinancialTransferForm : KryptonForm
             warning = FinancialTransferRules.AmountRequiredMessage;
         else if (!_cashboxOpened && (source.AccountCode == AccountCodes.Cash || destination.AccountCode == AccountCodes.Cash))
             warning = FinancialTransferRules.CashboxNotOpenedMessage;
+        else if (_exchange.ConvertedMinor is <= 0)
+            warning = ExchangeRules.RateRequiredMessage;
         else
             warning = FinancialTransferRules.NegativeBalanceError(source, amount, _currency);
 
@@ -316,14 +335,16 @@ public sealed class FinancialTransferForm : KryptonForm
         {
             var lines = new List<string>
             {
-                $"رصيد «{source.NameAr}» الحالي: {Money.Format(source.BalanceMinor, _currency)}",
-                $"الرصيد بعد التحويل: {Money.Format(source.BalanceMinor - amount, _currency)}"
+                $"رصيد «{source.NameAr}» الحالي: {Money.Format(source.NativeBalanceMinor, SourceSymbol)}",
+                $"الرصيد بعد التحويل: {Money.Format(source.NativeBalanceMinor - amount, SourceSymbol)}"
                     + (source.AllowNegativeBalance ? " (يسمح بالسالب)" : "")
             };
             if (destination is not null && amount > 0)
             {
                 lines.Add(string.Empty);
-                lines.Add(FinancialTransferRules.DescribeEntry(source.NameAr, destination.NameAr, amount, _currency));
+                lines.Add(EntryText(source, destination, amount));
+                if (ExchangeResult(source, destination, amount) is { Length: > 0 } result)
+                    lines.Add(result);
             }
             _lblPreview.Text = "\u200F" + string.Join(Environment.NewLine, lines);
         }
@@ -340,7 +361,43 @@ public sealed class FinancialTransferForm : KryptonForm
         _cmbDestination.SelectedIndex >= 0 && _cmbDestination.SelectedIndex < _destinations.Count ? _destinations[_cmbDestination.SelectedIndex] : null;
 
     private string Describe(FinancialAccount a) =>
-        $"{a.NameAr} ({FinancialAccountRules.DisplayCode(a.AccountCode)}) — {Money.Format(a.BalanceMinor, _currency)}";
+        // The code of an added account is long and would push its balance out of the list.
+        (a.IsForeign ? a.NameAr : $"{a.NameAr} ({FinancialAccountRules.DisplayCode(a.AccountCode)})")
+            + $" — {Money.Format(a.NativeBalanceMinor, a.CurrencyCode ?? _currency)}";
+
+    private string SourceSymbol => Source()?.CurrencyCode ?? _currency;
+
+    /// <summary>Shows the rate and the received amount only when the two accounts differ in currency.</summary>
+    private void BindExchange(FinancialAccount? source, FinancialAccount? destination, long amount)
+    {
+        _exchange.Bind(source?.CurrencyCode, destination is null ? source?.CurrencyCode : destination.CurrencyCode);
+        _exchange.SetAmount(amount);
+        var needed = _exchange.Needed;
+        foreach (var control in new Control[] { _capRate, _exchange.Rate, _capReceived, _exchange.Converted })
+            control.Visible = needed;
+        _capAmount.Text = needed || source?.IsForeign == true ? PopupStyle.Rtl($"الخارج ({SourceSymbol}):") : "\u200Fالمبلغ:";
+        if (!needed)
+            return;
+        _capRate.Text = PopupStyle.Rtl($"سعر 1 {_exchange.RateUnit}:");
+        _capReceived.Text = PopupStyle.Rtl($"الداخل ({_exchange.ToSymbol}):");
+    }
+
+    private string EntryText(FinancialAccount source, FinancialAccount destination, long amount) => _exchange.ConvertedMinor is { } received
+        ? $"مدين: {destination.NameAr} {Money.Format(received, _exchange.ToSymbol)}\nدائن: {source.NameAr} {Money.Format(amount, SourceSymbol)}"
+        : FinancialTransferRules.DescribeEntry(source.NameAr, destination.NameAr, amount, SourceSymbol);
+
+    /// <summary>Gain or loss against what the foreign money cost, known only when it turns into base money.</summary>
+    private string? ExchangeResult(FinancialAccount source, FinancialAccount destination, long amount)
+    {
+        if (!source.IsForeign || destination.IsForeign || amount <= 0 || amount > source.ForeignBalanceMinor
+            || _exchange.ConvertedMinor is not { } received || received <= 0)
+            return null;
+        var gain = received - ExchangeRules.CarryingValue(source.BalanceMinor, source.ForeignBalanceMinor, amount);
+        return gain == 0 ? "بدون فرق صرف" : $"{(gain > 0 ? "ربح" : "خسارة")} فرق الصرف: {Money.Format(Math.Abs(gain), _currency)}";
+    }
+
+    public void SetRateForTests(decimal rate) => _exchange.Rate.Value = rate;
+    public void SetReceivedForTests(decimal amount) => _exchange.Converted.Value = amount;
 
     private void ShowError(string message) => _lblError.Text = "\u200F" + message;
 

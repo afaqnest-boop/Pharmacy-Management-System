@@ -34,7 +34,7 @@ public sealed class CustomerDebtCollectionUiTests
             };
             main.Show();
             Application.DoEvents();
-            main.ToggleNavSectionForTests("التشغيل اليومي");
+            main.ToggleNavSectionForTests("العملاء والصندوق");
             Application.DoEvents();
             var quick = Nav(main, "nav_quick-return");
             var collect = Nav(main, "nav_customer-debt-collection");

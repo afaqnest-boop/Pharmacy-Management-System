@@ -26,6 +26,9 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
     private readonly KryptonComboBox _cmbAccount;
     private readonly Label _lblAccountIssue;
     private readonly List<PaymentAccountOption> _accounts = [];
+    private readonly ExchangeFields _exchange;
+    private readonly ExchangeBar _exchangeBar;
+    private bool _fillingAccounts;
     private readonly KryptonCheckBox _chkDebt;
     private readonly KryptonCheckBox _chkShowZero;
     private readonly KryptonTextBox _txtCustomerSearch;
@@ -57,6 +60,8 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
     private CapturedGridPager _resultsPager = null!;
     private CapturedGridPager _customerPager = null!;
     private GridPagerBar _linesPager = null!;
+    private GridPageScrollHost _linesScroll = null!;
+    private const int MinLinesGridHeight = 140;
     private static readonly Color ErrorStripText = Color.FromArgb(185, 28, 28);
     private static readonly Color ActionStripBack = Color.FromArgb(240, 253, 250);
     private readonly Dictionary<string, string> _invoiceNumbers = new(StringComparer.Ordinal);
@@ -544,6 +549,10 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
 
         _cmbAccount = new KryptonComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
         AppTheme.StyleCombo(_cmbAccount, 10.5f);
+        _exchange = new ExchangeFields(services.CurrentSettings.CurrencySymbol, services.FinancialAccounts.SaleRate);
+        _exchange.Lock();
+        _exchangeBar = new ExchangeBar(_exchange, "المبلغ المردود");
+        _cmbAccount.SelectedIndexChanged += (_, _) => UpdateExchange();
         _cmbAccount.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         _cmbAccount.Margin = new Padding(0);
         _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
@@ -685,7 +694,10 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         _optionsStack.Controls.Add(accountCaption, 0, 2);
         _optionsStack.Controls.Add(_cmbAccount, 1, 2);
         _optionsStack.SetColumnSpan(_cmbAccount, 2);
-        _optionsStack.Controls.Add(_lblAccountIssue, 3, 2);
+        var accountNotes = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Color.White };
+        accountNotes.Controls.Add(_lblAccountIssue);
+        accountNotes.Controls.Add(_exchangeBar);
+        _optionsStack.Controls.Add(accountNotes, 3, 2);
         _optionsStack.Controls.Add(_lblPreview, 4, 0);
         _optionsStack.SetRowSpan(_lblPreview, 3);
         _optionsStack.Controls.Add(_btnPost, 5, 0);
@@ -751,8 +763,8 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         _content.Controls.Add(_customerResultsHost);
         _content.Controls.Add(_suggestHost);
         // The post bar and its warning strip stay pinned; the lines page scrolls above them.
-        var linesScroll = GridPageScrollHost.Wrap(_content, [_optionsHost, _warningHost, _customerResultsHost, _suggestHost], _gridLines);
-        linesScroll.Scroll += (_, _) =>
+        _linesScroll = GridPageScrollHost.Wrap(_content, [_optionsHost, _warningHost, _customerResultsHost, _suggestHost], _gridLines);
+        _linesScroll.Scroll += (_, _) =>
         {
             PlaceSuggestions();
             PlaceCustomerResults();
@@ -900,11 +912,19 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             return;
         }
 
+        if (calculation.RefundMinor > 0 && _exchange.ConvertedMinor is <= 0)
+        {
+            Notify(Pharmacy.Data.Accounting.SaleRateStore.MissingMessage(_exchange.ToSymbol), "مرتجع سريع", MessageBoxIcon.Warning);
+            return;
+        }
+
         var confirmation =
             $"قيمة المرتجع: {Money.Format(calculation.MerchandiseValueMinor, _services.CurrentSettings.CurrencySymbol)}\n" +
             $"المبلغ المخصوم من الدين: {Money.Format(calculation.DebtReliefMinor, _services.CurrentSettings.CurrencySymbol)}\n" +
             $"المبلغ النقدي المسترد: {Money.Format(calculation.RefundMinor, _services.CurrentSettings.CurrencySymbol)}\n" +
             $"الدين المتبقي: {Money.Format(calculation.RemainingDebtMinor, _services.CurrentSettings.CurrencySymbol)}";
+        if (calculation.RefundMinor > 0 && _exchange.ConvertedMinor is { } refund)
+            confirmation += $"\nيُسلَّم للعميل: {Money.Format(refund, _exchange.ToSymbol)}";
         var (boundInvoices, autoInvoices) = AllocationInvoices(CalculatedPairs(calculation));
         var allocation = ReturnReceiptDocument.DescribeAllocation(boundInvoices, autoInvoices);
         if (allocation.Length > 0)
@@ -1055,6 +1075,13 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
             _optionsHost.Height = barH;
 
         LayoutWarning();
+
+        // Everything around the lines grid keeps its height, so short windows scroll instead of leaving only the grid header.
+        var linesHost = _gridLines.Parent!;
+        var aroundGrid = linesHost.Padding.Vertical + _linesPager.Height
+            + _linesScroll.Content.Controls.Cast<Control>().Where(c => c != linesHost).Sum(c => c.Height);
+        if (_linesScroll.MinimumContentHeight != aroundGrid + MinLinesGridHeight)
+            _linesScroll.MinimumContentHeight = aroundGrid + MinLinesGridHeight;
 
         PlaceCustomerResults();
         PlaceSuggestions();
@@ -1655,13 +1682,16 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
     private void RefreshAccounts()
     {
         var needsAccount = CanPost && PreviewRefundMinor > 0;
-        _accounts.Clear();
-        if (needsAccount)
-        {
-            var method = SelectedRefundMethodCode ?? PaymentMethods.Cash;
-            _accounts.AddRange(PaymentAccountUi.Load(_services, method));
-        }
-        PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, needsAccount);
+        _fillingAccounts = true;
+        PaymentAccountUi.Reload(_services, _cmbAccount, _accounts, _lblAccountIssue, SelectedRefundMethodCode ?? PaymentMethods.Cash, needsAccount);
+        _fillingAccounts = false;
+        UpdateExchange();
+    }
+
+    private void UpdateExchange()
+    {
+        if (!_fillingAccounts)
+            _exchangeBar.Update(null, PaymentAccountUi.Selected(_cmbAccount, _accounts)?.CurrencyCode, PreviewRefundMinor);
     }
 
     private void ReadLines()
@@ -1762,6 +1792,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         FinancialAccountId = !string.IsNullOrWhiteSpace(method) && PreviewRefundMinor > 0
             ? PaymentAccountUi.SelectedId(_cmbAccount, _accounts)
             : null,
+        RefundForeignMinor = !string.IsNullOrWhiteSpace(method) && PreviewRefundMinor > 0 ? _exchange.ConvertedMinor : null,
         ApplyDebtCancellation = ApplyDebtCancellation,
         CustomerId = ApplyDebtCancellation ? SelectedCustomerId : null,
         Lines = lines

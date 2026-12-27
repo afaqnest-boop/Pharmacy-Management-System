@@ -1,3 +1,4 @@
+using Pharmacy.Core.Common;
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
 
@@ -133,6 +134,17 @@ public sealed class SalesChartPanel : Control
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public IReadOnlyList<(string Label, long Value)> Points { get; set; } = [];
 
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string CurrencySymbol { get; set; } = Money.DefaultSymbol;
+
+    /// <summary>Short axis label with the currency, thousands written as a word.</summary>
+    public static string TickText(decimal minor, string? currencySymbol)
+    {
+        var amount = minor / Money.MinorUnitsPerMajor;
+        var text = amount >= 1000 ? $"{amount / 1000m:0.#} ألف" : amount.ToString("0");
+        return $"{text} {currencySymbol}".TrimEnd();
+    }
+
     public SalesChartPanel()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
@@ -166,8 +178,7 @@ public sealed class SalesChartPanel : Control
         {
             var y = plot.Bottom - (plot.Height * i / 3f);
             g.DrawLine(gridPen, plot.Left, y, plot.Right, y);
-            var tick = max * i / 3m / 100m;
-            var tickText = tick >= 1000 ? $"{tick / 1000m:0.#} ألف" : tick.ToString("0");
+            var tickText = TickText(max * i / 3m, CurrencySymbol);
             var tickRect = rtl
                 ? new RectangleF(plot.Right + 4, y - 8, 58, 16)
                 : new RectangleF(4, y - 8, 50, 16);

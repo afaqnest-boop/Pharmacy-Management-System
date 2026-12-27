@@ -98,7 +98,7 @@ public sealed class UnitPriceSelectionTests
                 form.Show();
                 Application.DoEvents();
                 Assert.Equal([("", ""), ("9.00", "18.00")], form.UnitPricesForTests);
-                Assert.Contains("فارغ = تلقائي: 0.20 لكل حبة × 10 = 2.00 لكل باكت", form.SalePriceTipForTests(0));
+                Assert.Contains("فارغ = تلقائي: 0.20 ر.ي لكل حبة × 10 = 2.00 ر.ي لكل باكت", form.SalePriceTipForTests(0));
 
                 form.SetUnitPriceForTests(0, null, 1.75m);
                 form.SetUnitPriceForTests(1, null, null);

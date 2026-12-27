@@ -1,3 +1,4 @@
+using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Purchases;
 using Pharmacy.Core.Reports;
@@ -139,7 +140,7 @@ public sealed class PartyStatementAndAgingTests
         Assert.Equal(first.Id, row.PaymentId);
         Assert.Equal(1_200, row.AmountMinor);
         Assert.Equal(fx.Admin.FullName, row.EmployeeName);
-        Assert.False(string.IsNullOrWhiteSpace(row.AllocationText));
+        Assert.Contains(Money.DefaultSymbol, row.AllocationText);
         Assert.Equal("تحصيل جزئي", row.Notes);
         Assert.Equal(1, log.PaymentCount);
         Assert.Equal(1_200, log.TotalMinor);

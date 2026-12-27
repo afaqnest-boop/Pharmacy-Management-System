@@ -23,6 +23,7 @@ public sealed class FinancialAccountsPanel : UserControl
     private readonly KryptonButton _btnEdit = new() { Text = "تعديل" };
     private readonly KryptonButton _btnDeactivate = new() { Text = "إيقاف" };
     private readonly KryptonButton _btnTransfer = new() { Text = "تحويل بين الحسابات" };
+    private readonly KryptonButton _btnRates = new() { Text = "أسعار الصرف" };
     private readonly KryptonCheckBox _chkInactive = new() { Text = "إظهار الموقوفة" };
     private readonly ToolTip _tips = new();
     private List<FinancialAccount> _accounts = [];
@@ -48,7 +49,7 @@ public sealed class FinancialAccountsPanel : UserControl
         _accountsGrid.CellFormatting += FormatInactiveRow;
         ConfigureGrid(_historyGrid);
 
-        foreach (var btn in new[] { _btnNew, _btnEdit, _btnDeactivate, _btnTransfer })
+        foreach (var btn in new[] { _btnNew, _btnEdit, _btnDeactivate, _btnTransfer, _btnRates })
             AppTheme.StyleToolbarButton(btn);
         AppTheme.StyleToolbarButton(_btnNew, emphasize: true);
         AppTheme.StyleCheck(_chkInactive, 10f);
@@ -58,6 +59,11 @@ public sealed class FinancialAccountsPanel : UserControl
         _btnEdit.Click += (_, _) => EditAccount();
         _btnDeactivate.Click += (_, _) => DeactivateAccount();
         _btnTransfer.Click += (_, _) => TransferFromSelected();
+        _btnRates.Click += (_, _) =>
+        {
+            using var form = new SaleRatesForm(_services);
+            form.ShowDialog(FindForm());
+        };
         _chkInactive.CheckedChanged += (_, _) => RefreshData();
 
         var toolbar = new FlowLayoutPanel
@@ -70,7 +76,7 @@ public sealed class FinancialAccountsPanel : UserControl
             Padding = new Padding(0, 2, 0, 4),
             RightToLeft = RightToLeft.No
         };
-        toolbar.Controls.AddRange([_btnNew, _btnEdit, _btnDeactivate, _btnTransfer, _chkInactive]);
+        toolbar.Controls.AddRange([_btnNew, _btnEdit, _btnDeactivate, _btnTransfer, _btnRates, _chkInactive]);
 
         var accountsCard = BuildSection(_accountsSummary, _accountsGrid, toolbar);
         var historyCard = BuildSection(_historyTitle, _historyGrid, null);
@@ -120,11 +126,14 @@ public sealed class FinancialAccountsPanel : UserControl
                 الحساب = a.NameAr,
                 النوع = FinancialAccountKinds.DisplayName(a.Kind),
                 رمز_الدفتر = FinancialAccountRules.DisplayCode(a.AccountCode),
-                الرصيد_الحالي = Money.Format(a.BalanceMinor, cur),
+                الرصيد_الحالي = Money.Format(a.NativeBalanceMinor, a.CurrencyCode ?? cur),
+                القيمة_الدفترية = Money.Format(a.BalanceMinor, cur),
                 الحالة = a.IsActive ? "نشط" : "موقوف",
                 الافتراضي_لطريقة = a.DefaultPaymentMethod is null ? "—" : SalePaymentRules.DescribePaymentMethod(a.DefaultPaymentMethod)
             }).ToList();
 
+            if (_accountsGrid.Columns["القيمة_الدفترية"] is { } book)
+                book.Visible = _accounts.Any(a => a.IsForeign);
             _accountsPager.Capture();
             var index = selectedId is null ? 0 : Math.Max(0, _accounts.FindIndex(a => a.Id == selectedId));
             if (index >= 0 && _accounts.Count > 0)
@@ -153,7 +162,7 @@ public sealed class FinancialAccountsPanel : UserControl
     {
         var canManage = FinancialAccountService.CanManage(_services.CurrentUser);
         var selected = SelectedAccount();
-        _btnNew.Enabled = canManage;
+        _btnNew.Enabled = _btnRates.Enabled = canManage;
         _btnEdit.Enabled = canManage && selected is not null;
         _btnDeactivate.Enabled = canManage && selected is { IsSystem: false, IsActive: true };
         _btnTransfer.Enabled = FinancialTransferService.CanTransfer(_services.CurrentUser);
@@ -175,7 +184,9 @@ public sealed class FinancialAccountsPanel : UserControl
             _accounts.Count == 0 ? _services.FinancialAccounts.List(user) : _accounts,
             _services.CurrentSettings.CurrencySymbol,
             user.Id,
-            _services.FinancialAccounts.Create);
+            _services.FinancialAccounts.Create,
+            ExchangeUi.Foreign(_services.CurrentSettings),
+            _services.FinancialAccounts.LastRate);
         if (form.ShowDialog(FindForm()) == DialogResult.OK)
             RefreshAndSelect(form.Result?.Id);
     }
@@ -255,6 +266,9 @@ public sealed class FinancialAccountsPanel : UserControl
             if (visible >= 0 && visible < _accountsGrid.Rows.Count)
                 _accountsGrid.CurrentCell = _accountsGrid.Rows[visible].Cells[0];
         }
+        // The grid can report the change before its current row is set.
+        UpdateButtons();
+        LoadHistory();
     }
 
     private void FormatInactiveRow(object? sender, DataGridViewCellFormattingEventArgs e)
@@ -283,16 +297,23 @@ public sealed class FinancialAccountsPanel : UserControl
 
         var cur = _services.CurrentSettings.CurrencySymbol;
         var lines = _services.FinancialAccounts.GetHistory(user, account.Id);
+        string Side(LedgerLineRow row, long baseMinor) => account.IsForeign
+            ? Money.Format(baseMinor > 0 ? Math.Abs(row.ForeignMinor) : 0, account.CurrencyCode)
+            : Money.Format(baseMinor, cur);
         _historyGrid.DataSource = lines.Select(r => new
         {
             التاريخ = UtcClock.FormatLocalDateTime(r.EntryDateUtc),
             القيد = r.EntryNumber,
             البيان = r.Description,
-            مدين = Money.Format(r.DebitMinor, cur),
-            دائن = Money.Format(r.CreditMinor, cur),
-            الرصيد = Money.Format(r.RunningBalanceMinor, cur),
+            مدين = Side(r, r.DebitMinor),
+            دائن = Side(r, r.CreditMinor),
+            الرصيد = account.IsForeign ? Money.Format(r.ForeignRunningMinor, account.CurrencyCode) : Money.Format(r.RunningBalanceMinor, cur),
+            القيمة_الدفترية = Money.Format(r.RunningBalanceMinor, cur),
             الموظف = r.ResponsibleName
         }).ToList();
+        // Only a foreign account has a book value that differs from its balance.
+        if (_historyGrid.Columns["القيمة_الدفترية"] is { } book)
+            book.Visible = account.IsForeign;
         _historyPager.Capture(resetPage: true);
         var shortCode = string.IsNullOrWhiteSpace(account.Code) ? "" : $"{account.Code} · ";
         _historyTitle.Text = "\u200Fكشف حساب: " + account.NameAr + " (" + shortCode + FinancialAccountRules.DisplayCode(account.AccountCode) + ")"
@@ -314,6 +335,7 @@ public sealed class FinancialAccountsPanel : UserControl
         grid.MultiSelect = false;
         grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        GridCopyHelper.Attach(grid, openOnDoubleClick: true);
     }
 
     private static Control BuildSection(Label title, Control body, Control? toolbar)

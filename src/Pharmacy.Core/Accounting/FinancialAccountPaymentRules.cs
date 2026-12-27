@@ -16,6 +16,7 @@ public static class FinancialAccountPaymentRules
     public const string LedgerInvalidMessage = "حساب دفتر اليومية المرتبط غير صالح للترحيل.";
     public const string DefaultMissingMessage = "لا يوجد حساب مالي افتراضي نشط لطريقة الدفع.";
     public const string NoEligibleAccountMessage = "لا يوجد حساب مالي نشط لطريقة الدفع";
+    public const string ForeignNotSupportedMessage = "هذه العملية تُسجَّل بالعملة الأساسية فقط. اختر حساباً بالعملة الأساسية.";
     public const string NotFoundMessage = FinancialAccountRules.NotFoundMessage;
 
     /// <summary>Same mapping used by financial transfers, so reports keep their method column.</summary>
@@ -25,9 +26,12 @@ public static class FinancialAccountPaymentRules
         string.Equals(MethodForKind(kind), paymentMethod, StringComparison.Ordinal);
 
     /// <summary>Active accounts a payment screen may offer for <paramref name="paymentMethod"/>.</summary>
-    public static bool EligibleForMethod(FinancialAccount account, string paymentMethod)
+    /// <param name="allowForeign">True only for operations that record a rate and a foreign amount.</param>
+    public static bool EligibleForMethod(FinancialAccount account, string paymentMethod, bool allowForeign = false)
     {
         ArgumentNullException.ThrowIfNull(account);
+        if (account.IsForeign)
+            return allowForeign && account.IsActive && IsCompatible(account.Kind, paymentMethod);
         if (!account.IsActive || !IsCompatible(account.Kind, paymentMethod))
             return false;
         if (string.Equals(paymentMethod, PaymentMethods.Cash, StringComparison.Ordinal) && !IsSharedCashbox(account))
@@ -63,7 +67,8 @@ public static class FinancialAccountPaymentRules
         string paymentMethod,
         long amountMinor,
         bool outgoing,
-        string? currencySymbol = null)
+        string? currencySymbol = null,
+        bool allowForeign = false)
     {
         ArgumentNullException.ThrowIfNull(account);
         if (!account.IsActive)
@@ -72,6 +77,13 @@ public static class FinancialAccountPaymentRules
             throw new InvalidOperationException(LedgerInvalidMessage);
         if (!IsCompatible(account.Kind, paymentMethod))
             throw new InvalidOperationException(KindMismatchMessage);
+        if (account.IsForeign)
+        {
+            // Its balance is checked in its own currency when the entry is posted.
+            if (!allowForeign)
+                throw new InvalidOperationException(ForeignNotSupportedMessage);
+            return;
+        }
         if (string.Equals(paymentMethod, PaymentMethods.Cash, StringComparison.Ordinal) && !IsSharedCashbox(account))
             throw new InvalidOperationException(CashboxOnlyMessage);
         if (string.Equals(account.Kind, FinancialAccountKinds.Cash, StringComparison.Ordinal) && !IsSharedCashbox(account))

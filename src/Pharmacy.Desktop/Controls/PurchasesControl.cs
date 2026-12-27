@@ -89,6 +89,15 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private int _compositeBaseQty;
     private readonly KryptonNumericUpDown _numUnitCost;
     private readonly KryptonNumericUpDown _numSalePrice;
+    /// <summary>Invoice currency: costs, discount and paid amount are in it; sale prices stay in the base currency.</summary>
+    private readonly KryptonComboBox _cmbCurrency = new();
+    private readonly KryptonNumericUpDown _numRate = ExchangeUi.RateBox();
+    private readonly ExchangeFields _exchange;
+    private readonly ExchangeBar _exchangeBar;
+    private readonly Panel _rateCell;
+    private readonly List<(Label Label, string Text)> _currencyCaptions = [];
+    private IReadOnlyList<CurrencyOption> _currencies = [];
+    private bool _fillingAccounts;
     private readonly KryptonNumericUpDown _numDiscount;
     private readonly KryptonNumericUpDown _numPaid;
     private readonly KryptonComboBox _cmbPaymentMethod;
@@ -122,12 +131,12 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         var tabs = new PharmacyTabHost { Dock = DockStyle.Fill };
 
         // === TAB 1: New Purchase Invoice ===
-        // Row0 = form cards (auto height). Row1 = draft grid (takes all remaining space).
+        // Follows the paper invoice: supplier, item entry, the items, then payment. Total and save stay pinned below.
         var tabNew = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 2,
+            RowCount = 3,
             BackColor = AppTheme.CanvasBg,
             Padding = new Padding(4),
             RightToLeft = RightToLeft.No
@@ -168,13 +177,33 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         AppTheme.StyleTextBox(_txtNotes);
         _txtNotes.RightToLeft = RightToLeft.Yes;
 
+        _exchange = new ExchangeFields(services.CurrentSettings.CurrencySymbol, currency =>
+            _numRate.Value > 0 && ExchangeRules.SameCurrency(currency, InvoiceCurrency) ? _numRate.Value : services.FinancialAccounts.LastRate(currency));
+        _exchangeBar = new ExchangeBar(_exchange, "الخارج من الحساب");
+        AppTheme.StyleCombo(_cmbCurrency);
+        StyleArabicCombo(_cmbCurrency);
+        FillCurrencyList();
+        _cmbCurrency.SelectedIndexChanged += (_, _) => ApplyInvoiceCurrency();
+        _numRate.ValueChanged += (_, _) =>
+        {
+            if (_numUnitCost.Value == 0)
+                SuggestUnitCost();
+            if (_exchange.Needed && _numRate.Value > 0)
+                _exchange.Rebind();
+            UpdatePaymentSummary();
+        };
+
         var headerGrid = CreateFieldGrid(1,
-            new ColumnStyle(SizeType.Percent, 40f),
-            new ColumnStyle(SizeType.Percent, 25f),
-            new ColumnStyle(SizeType.Percent, 35f));
+            new ColumnStyle(SizeType.Percent, 43f),
+            new ColumnStyle(SizeType.Percent, 19f),
+            new ColumnStyle(SizeType.Percent, 22f),
+            new ColumnStyle(SizeType.Percent, 16f));
         headerGrid.Controls.Add(FieldCell("المورد", _cmbSupplier, btnQuickSupplier), 0, 0);
         headerGrid.Controls.Add(FieldCell("رقم فاتورة المورد", _txtSupplierRef), 1, 0);
-        headerGrid.Controls.Add(FieldCell("ملاحظات", _txtNotes), 2, 0);
+        headerGrid.Controls.Add(FieldCell("عملة الفاتورة", _cmbCurrency), 2, 0);
+        _rateCell = FieldCell("سعر الصرف", _numRate);
+        _rateCell.Visible = false;
+        headerGrid.Controls.Add(_rateCell, 3, 0);
 
         _numQty = new KryptonNumericUpDown { Width = 90, Minimum = 1, Maximum = 100_000, Value = 10 };
         AppTheme.StyleNumeric(_numQty);
@@ -234,13 +263,13 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         }
         _btnComposite.Click += (_, _) => EditComposite();
 
-        // Six columns: five equal input columns, then a fixed one (leftmost in RTL) sized for the add button.
+        // Five input columns (the last also holds the wider date picker), then a fixed one (leftmost in RTL) for the add button.
         var itemGrid = CreateFieldGrid(3,
             new ColumnStyle(SizeType.Percent, 20f),
+            new ColumnStyle(SizeType.Percent, 18f),
+            new ColumnStyle(SizeType.Percent, 19f),
             new ColumnStyle(SizeType.Percent, 20f),
-            new ColumnStyle(SizeType.Percent, 20f),
-            new ColumnStyle(SizeType.Percent, 20f),
-            new ColumnStyle(SizeType.Percent, 20f),
+            new ColumnStyle(SizeType.Percent, 23f),
             new ColumnStyle(SizeType.Absolute, btnAddLine.MinimumSize.Width + 8));
         var medicineCell = FieldCell("الدواء", _cmbMedicine, btnQuickMedicine);
         itemGrid.Controls.Add(medicineCell, 0, 0);
@@ -250,7 +279,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         itemGrid.Controls.Add(FieldCell("العبوة", _cmbPackUnit), 0, 1);
         itemGrid.Controls.Add(FieldCell("الكمية", _numQty), 1, 1);
         itemGrid.Controls.Add(FieldCell("الكمية المركّبة", _btnComposite), 2, 1);
-        itemGrid.Controls.Add(FieldCell("تكلفة الوحدة", _numUnitCost), 3, 1);
+        itemGrid.Controls.Add(CurrencyCell("تكلفة الوحدة", _numUnitCost), 3, 1);
         itemGrid.Controls.Add(FieldCell("سعر البيع", _numSalePrice), 4, 1);
         itemGrid.Controls.Add(FieldCell("", btnAddLine), 5, 1);
         _lblEntryStatus = new Label
@@ -286,31 +315,35 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _cmbPaymentMethod.SelectedIndexChanged += (_, _) => RefreshAccounts();
         AppTheme.StyleCombo(_cmbAccount);
         StyleArabicCombo(_cmbAccount);
+        _cmbAccount.SelectedIndexChanged += (_, _) => UpdateExchange(Money.FromDecimal(_numPaid.Value));
         _lblRemaining = new Label
         {
-            Text = RtlLine("المتبقي للمورد: \u200E0.00"),
+            Text = RtlLine("المتبقي للمورد:"),
             Font = AppTheme.FontBold(10.5f),
             ForeColor = AppTheme.PrimaryDark,
             AutoSize = false,
             AutoEllipsis = false,
             BackColor = Color.White,
-            Height = AppTheme.InputHeight(),
+            Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleRight,
             RightToLeft = RightToLeft.No
         };
         var paymentGrid = CreateFieldGrid(2,
-            new ColumnStyle(SizeType.Absolute, 170f),
-            new ColumnStyle(SizeType.Absolute, 170f),
+            new ColumnStyle(SizeType.Absolute, 200f),
+            new ColumnStyle(SizeType.Absolute, 215f),
             new ColumnStyle(SizeType.Absolute, 180f),
             new ColumnStyle(SizeType.Percent, 100f));
-        paymentGrid.Controls.Add(FieldCell("خصم الفاتورة", _numDiscount), 0, 0);
-        paymentGrid.Controls.Add(FieldCell("المبلغ المدفوع", _numPaid), 1, 0);
+        paymentGrid.Controls.Add(CurrencyCell("خصم الفاتورة", _numDiscount), 0, 0);
+        paymentGrid.Controls.Add(CurrencyCell("المبلغ المدفوع", _numPaid), 1, 0);
         paymentGrid.Controls.Add(FieldCell("طريقة الدفع", _cmbPaymentMethod), 2, 0);
-        paymentGrid.Controls.Add(FieldCell("", _lblRemaining), 3, 0);
+        paymentGrid.Controls.Add(FieldCell("ملاحظات", _txtNotes), 3, 0);
         var accountCell = FieldCell("الحساب المالي", _cmbAccount);
         paymentGrid.Controls.Add(accountCell, 0, 1);
         paymentGrid.SetColumnSpan(accountCell, 2);
-        var accountIssueCell = FieldCell("", _lblAccountIssue);
+        var accountNotes = new Panel { Height = AppTheme.InputHeight(), BackColor = Color.White };
+        accountNotes.Controls.Add(_lblAccountIssue);
+        accountNotes.Controls.Add(_exchangeBar);
+        var accountIssueCell = FieldCell("", accountNotes);
         paymentGrid.Controls.Add(accountIssueCell, 2, 1);
         paymentGrid.SetColumnSpan(accountIssueCell, 2);
 
@@ -326,13 +359,14 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         var headerCard = CreateFieldCard(headerGrid);
         var itemEntryCard = CreateFieldCard(itemGrid);
         var paymentCard = CreateFieldCard(paymentGrid);
-        var formStackH = headerCard.Height + itemEntryCard.Height + paymentCard.Height + (formGap * 2);
+        var formStackH = headerCard.Height + itemEntryCard.Height + formGap;
         tabNew.RowStyles.Add(new RowStyle(SizeType.Absolute, formStackH));
         tabNew.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        tabNew.RowStyles.Add(new RowStyle(SizeType.Absolute, paymentCard.Height + formGap));
+        paymentCard.Dock = DockStyle.Fill;
+        paymentCard.Margin = new Padding(0, formGap, 0, 0);
 
         // Stack form cards top-to-bottom via Dock.Top (last added = topmost).
-        formStack.Controls.Add(paymentCard);
-        formStack.Controls.Add(MakeVGap(formGap));
         formStack.Controls.Add(itemEntryCard);
         formStack.Controls.Add(MakeVGap(formGap));
         formStack.Controls.Add(headerCard);
@@ -347,8 +381,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             Text = "\u200Fأصناف فاتورة المشتريات",
             Font = AppTheme.FontBold(11f),
             ForeColor = AppTheme.TextPrimary,
-            Dock = DockStyle.Top,
-            Height = 28,
+            Dock = DockStyle.Fill,
             AutoEllipsis = false,
             BackColor = Color.White,
             TextAlign = ContentAlignment.MiddleRight,
@@ -368,19 +401,20 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridDraft.Columns.Add("SalePrice", "سعر البيع");
         _gridDraft.Columns.Add("LineTotal", "الإجمالي");
         ApplyGridRtlAlignment(_gridDraft);
+        PopupStyle.PrepareGrid(_gridDraft, openOnDoubleClick: true);
 
         var draftFooter = new Panel
         {
             Dock = DockStyle.Bottom,
-            Height = 56,
+            Height = actionBtnH + 20,
             BackColor = Color.White,
-            Padding = new Padding(4, 8, 4, 4),
+            Padding = new Padding(12, 10, 12, 10),
             RightToLeft = RightToLeft.No
         };
 
         _lblDraftTotal = new Label
         {
-            Text = "\u200Fإجمالي فاتورة المشتريات: 0.00",
+            Text = RtlLine("إجمالي الفاتورة: 0.00"),
             Font = AppTheme.FontBold(12f),
             ForeColor = AppTheme.PrimaryDark,
             AutoSize = false,
@@ -423,19 +457,26 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             Margin = new Padding(0),
             RightToLeft = RightToLeft.No
         };
-        // RightToLeft flow: first added sits on the right (next to the total).
         footerActions.Controls.Add(_btnSavePurchase);
-        footerActions.Controls.Add(_btnRemoveDraft);
-        draftFooter.Controls.Add(_lblDraftTotal);
+        var totals = CreateFieldGrid(1, new ColumnStyle(SizeType.Percent, 50f), new ColumnStyle(SizeType.Percent, 50f));
+        totals.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        totals.Controls.Add(_lblDraftTotal, 0, 0);
+        totals.Controls.Add(_lblRemaining, 1, 0);
+        draftFooter.Controls.Add(totals);
         draftFooter.Controls.Add(footerActions);
+
+        var draftHeader = new Panel { Dock = DockStyle.Top, Height = actionBtnH + 6, Padding = new Padding(0, 0, 0, 6), BackColor = Color.White, RightToLeft = RightToLeft.No };
+        _btnRemoveDraft.Dock = DockStyle.Left;
+        draftHeader.Controls.Add(draftTitle);
+        draftHeader.Controls.Add(_btnRemoveDraft);
 
         draftCard.Controls.Add(_gridDraft);
         _draftPager = CapturedGridPager.Attach(draftCard, _gridDraft);
-        draftCard.Controls.Add(draftFooter);
-        draftCard.Controls.Add(draftTitle);
+        draftCard.Controls.Add(draftHeader);
 
         tabNew.Controls.Add(formStack, 0, 0);
         tabNew.Controls.Add(draftCard, 0, 1);
+        tabNew.Controls.Add(paymentCard, 0, 2);
 
         // === TAB 2: Recent Purchases & Suppliers ===
         var tabHistory = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(4), RightToLeft = RightToLeft.No };
@@ -481,6 +522,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridRecentPurchases.Columns.Add("Status", "حالة الدفع");
         ApplyGridRtlAlignment(_gridRecentPurchases);
         _gridRecentPurchases.CellDoubleClick += (_, _) => OpenSelectedPurchase();
+        PopupStyle.PrepareGrid(_gridRecentPurchases, openOnDoubleClick: false);
         purchasesCard.Controls.Add(_gridRecentPurchases);
         _recentPager = CapturedGridPager.Attach(purchasesCard, _gridRecentPurchases);
         _gridRecentPurchases.BringToFront();
@@ -551,6 +593,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _gridSuppliers.Columns.Add("Address", "العنوان");
         _gridSuppliers.Columns.Add("Balance", "الرصيد المستحق");
         ApplyGridRtlAlignment(_gridSuppliers);
+        PopupStyle.PrepareGrid(_gridSuppliers, openOnDoubleClick: true);
         _gridSuppliers.SelectionChanged += (_, _) => UpdateSupplierActionButtons();
 
         suppliersCard.Controls.Add(_gridSuppliers);
@@ -565,7 +608,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
         // On shorter windows the form cards + draft grid do not fit: let the whole tab scroll
         // vertically instead of squeezing the grid and footer to nothing.
-        const int draftMinH = 360;
+        const int draftMinH = 280;
         var tabNewPage = new Panel
         {
             Dock = DockStyle.Fill,
@@ -573,8 +616,9 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             RightToLeft = RightToLeft.No
         };
         tabNewPage.Controls.Add(tabNew);
-        var tabNewScroll = GridPageScrollHost.Wrap(tabNewPage, null, _gridDraft);
-        tabNewScroll.MinimumContentHeight = formStackH + draftMinH + tabNew.Padding.Vertical + 8;
+        tabNewPage.Controls.Add(draftFooter);
+        var tabNewScroll = GridPageScrollHost.Wrap(tabNewPage, [draftFooter], _gridDraft);
+        tabNewScroll.MinimumContentHeight = formStackH + draftMinH + paymentCard.Height + formGap + tabNew.Padding.Vertical + 8;
         tabs.AddPage("فاتورة جديدة", tabNewPage);
         tabs.AddPage("السجل والموردون", tabHistory);
         Controls.Add(tabs);
@@ -733,6 +777,16 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private static Panel MakeVGap(int height) =>
         new() { Dock = DockStyle.Top, Height = height, BackColor = AppTheme.CanvasBg };
 
+    private readonly List<Panel> _waitingRows = [];
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        foreach (var row in _waitingRows)
+            row.ResumeLayout(true);
+        _waitingRows.Clear();
+    }
+
     private static int MeasureCaption(string text)
     {
         using var font = AppTheme.FontBold(10.5f);
@@ -741,7 +795,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     }
 
     /// <summary>Caption right-aligned directly above an input that fills the cell width; <paramref name="trailing"/> sits at the input's left end.</summary>
-    private static Panel FieldCell(string label, Control ctrl, Control? trailing = null)
+    private Panel FieldCell(string label, Control ctrl, Control? trailing = null)
     {
         var captionText = label.StartsWith('\u200F') ? label : "\u200F" + label;
         var cell = new Panel
@@ -779,6 +833,11 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             Margin = Padding.Empty
         };
 
+        // Resizing a Krypton input is slow, so inputs wait for the real cell size instead of following every step of the assembly.
+        inputRow.SuspendLayout();
+        _waitingRows.Add(inputRow);
+        // The cell decides the width; a wider minimum would only push the right edge out of sight.
+        ctrl.MinimumSize = new Size(0, ctrl.MinimumSize.Height);
         ctrl.Dock = DockStyle.Fill;
         ctrl.Margin = Padding.Empty;
         inputRow.Controls.Add(ctrl);
@@ -880,6 +939,9 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         _cmbSupplier.SelectedIndex = 0;
 
         var cur = _services.CurrentSettings.CurrencySymbol;
+        // Settings may have added a currency; an invoice being entered keeps its own.
+        if (_draftItems.Count == 0 && InvoiceCurrency is null)
+            FillCurrencyList();
         _recentPurchases = _services.PurchaseReceiving.GetRecent(60).ToList();
         _gridRecentPurchases.Rows.Clear();
         foreach (var p in _recentPurchases)
@@ -892,9 +954,9 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 UtcClock.FormatLocalDateTime(p.PurchaseDateUtc),
                 supplierCell,
                 p.SupplierInvoiceRef ?? "-",
-                Money.Format(p.TotalCostMinor, cur),
-                Money.Format(p.PaidAmountMinor, cur),
-                Money.Format(p.CollectibleRemainingMinor, cur),
+                Money.Format(p.NativeTotalMinor, p.CurrencyCode ?? cur),
+                Money.Format(p.NativePaidMinor, p.CurrencyCode ?? cur),
+                Money.Format(p.NativeRemainingMinor, p.CurrencyCode ?? cur),
                 PurchaseReceivingRules.DescribePaymentStatus(p.PaymentStatus));
             _gridRecentPurchases.Rows[^1].Tag = p.Id;
         }
@@ -908,7 +970,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 s.Name,
                 s.Phone ?? "-",
                 s.Address ?? "-",
-                Money.Format(s.BalanceMinor, cur));
+                ExchangeUi.DebtText(s, cur));
         }
 
         AppTheme.FitArabicGridColumns(_gridRecentPurchases, maxColWidth: 280);
@@ -1325,6 +1387,79 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private static string CompositeSummary(IReadOnlyList<PackagingBreakdownPart> parts, int baseQty, string baseName) =>
         $"{PackagingUnitRules.FormatComposite(parts)} = {baseQty} {baseName}";
 
+    private string? InvoiceCurrency => ExchangeUi.Selected(_cmbCurrency, _currencies);
+
+    private string InvoiceSymbol => InvoiceCurrency ?? _services.CurrentSettings.CurrencySymbol;
+
+    private Panel CurrencyCell(string text, Control input)
+    {
+        var cell = FieldCell(text, input);
+        _currencyCaptions.Add((cell.Controls.OfType<Label>().First(), text));
+        return cell;
+    }
+
+    private void FillCurrencyList()
+    {
+        _currencies = ExchangeUi.Foreign(_services.CurrentSettings);
+        ExchangeUi.FillCurrencies(_cmbCurrency, _currencies, _services.CurrentSettings.CurrencySymbol);
+    }
+
+    private void ApplyInvoiceCurrency()
+    {
+        var foreign = InvoiceCurrency;
+        ExchangeUi.Set(_numRate, foreign is null ? 0 : _services.FinancialAccounts.LastRate(foreign) ?? 0);
+        _rateCell.Visible = foreign is not null;
+        foreach (var (label, text) in _currencyCaptions)
+            label.Text = "\u200F" + (foreign is null ? text : $"{text} ({foreign})");
+        SuggestUnitCost();
+        RenderDraft();
+    }
+
+    /// <summary>Catalog cost of the chosen unit, shown in the invoice currency.</summary>
+    private void SuggestUnitCost()
+    {
+        if (SelectedMedicine() is not { } med)
+            return;
+        var cost = PackagingUnitRules.UnitPrice(med.DefaultPurchasePriceMinor, SelectedPackUnit().Item2, SelectedPackUnitRow()?.PurchasePriceMinor);
+        if (InvoiceCurrency is not null)
+            cost = _numRate.Value > 0 ? ExchangeRules.FromBase(cost, _numRate.Value) : 0;
+        _numUnitCost.Value = ClampTo(_numUnitCost, Money.ToDecimal(cost));
+    }
+
+    /// <summary>Shows the amount leaving the account when its currency differs from the invoice currency.</summary>
+    private void UpdateExchange(long paidMinor)
+    {
+        if (_fillingAccounts || _exchangeBar is null)
+            return;
+        var account = PaymentAccountUi.Selected(_cmbAccount, _accounts);
+        _exchangeBar.Update(InvoiceCurrency, account is null ? InvoiceCurrency : account.CurrencyCode, paidMinor);
+    }
+
+    /// <summary>Reloads the accounts; a foreign invoice first suggests an account in its own currency.</summary>
+    private void FillAccounts(bool needed)
+    {
+        var chosen = PaymentAccountUi.SelectedId(_cmbAccount, _accounts);
+        _fillingAccounts = true;
+        PaymentAccountUi.Reload(_services, _cmbAccount, _accounts, _lblAccountIssue, PaymentMethodCode(), needed);
+        if (InvoiceCurrency is { } foreign && !_accounts.Any(a => a.Id == chosen))
+        {
+            var same = _accounts.FindIndex(a => ExchangeRules.SameCurrency(a.CurrencyCode, foreign));
+            if (same >= 0)
+                _cmbAccount.SelectedIndex = same;
+        }
+        _fillingAccounts = false;
+    }
+
+    public void SetCurrencyForTests(string currency, decimal rate)
+    {
+        _cmbCurrency.SelectedIndex = _currencies.ToList().FindIndex(c => CurrencyCatalog.Same(c.Symbol, currency)) + 1;
+        _numRate.Value = rate;
+    }
+
+    public string UnitCostCaptionForTests => _currencyCaptions[0].Label.Text;
+
+    public long? PaidFromAccountForTests => _exchange.ConvertedMinor;
+
     private void OnMedicineOrPackChanged(bool reloadUnits)
     {
         var med = SelectedMedicine();
@@ -1340,8 +1475,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         var (_, factor) = SelectedPackUnit();
         var unit = SelectedPackUnitRow();
         // Prices in UI are per chosen packaging unit: the unit's own price when set, else catalog per-base × factor.
-        _numUnitCost.Value = ClampTo(_numUnitCost,
-            Money.ToDecimal(PackagingUnitRules.UnitPrice(med.DefaultPurchasePriceMinor, factor, unit?.PurchasePriceMinor)));
+        SuggestUnitCost();
         _numSalePrice.Value = ClampTo(_numSalePrice,
             Money.ToDecimal(PackagingUnitRules.UnitPrice(med.SalePriceMinor, factor, unit?.SalePriceMinor)));
         OnEntryInputChanged();
@@ -1388,6 +1522,9 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private void RenderDraft()
     {
         var cur = _services.CurrentSettings.CurrencySymbol;
+        var own = InvoiceSymbol;
+        // The costs already entered are in this currency.
+        _cmbCurrency.Enabled = _draftItems.Count == 0;
         _gridDraft.Rows.Clear();
         foreach (var item in _draftItems)
         {
@@ -1398,13 +1535,13 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 item.ExpiryDate,
                 mixed ? "\u200F" + CompositeSummary(item.Breakdown!, item.Quantity, item.PackagingUnitNameAr) : item.Quantity,
                 mixed ? "\u200Fمركّبة" : item.PackagingUnitNameAr,
-                mixed ? $"\u200F{Money.Format(item.UnitCostMinor, cur)} / {item.PriceUnitName}" : Money.Format(item.UnitCostMinor, cur),
+                mixed ? $"\u200F{Money.Format(item.UnitCostMinor, own)} / {item.PriceUnitName}" : Money.Format(item.UnitCostMinor, own),
                 mixed ? $"\u200F{Money.Format(item.UnitSalePriceMinor, cur)} / {item.PriceUnitName}" : Money.Format(item.UnitSalePriceMinor, cur),
-                Money.Format(item.LineTotalMinor, cur));
+                Money.Format(item.LineTotalMinor, own));
             if (mixed)
                 _gridDraft.Rows[index].Cells["Qty"].ToolTipText = "\u200F" + CompositeSummary(item.Breakdown!, item.Quantity, item.PackagingUnitNameAr);
         }
-        _lblDraftTotal.Text = $"\u200Fإجمالي فاتورة المشتريات: {Money.Format(DraftSubtotal(), cur)}";
+        _lblDraftTotal.Text = RtlLine($"إجمالي الفاتورة: \u200E{Money.FormatPlain(DraftSubtotal(), own).Replace(' ', '\u00A0')}");
         AppTheme.FitArabicGridColumns(_gridDraft, maxColWidth: 300);
         _draftPager.Capture();
         UpdatePaymentSummary();
@@ -1413,7 +1550,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
     private void UpdatePaymentSummary()
     {
-        var cur = _services.CurrentSettings.CurrencySymbol;
+        var cur = InvoiceSymbol;
         var subtotal = DraftSubtotal();
         try
         {
@@ -1421,12 +1558,11 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 subtotal,
                 Money.FromDecimal(_numDiscount.Value),
                 Money.FromDecimal(_numPaid.Value));
-            // Money.Format isolates the symbol left-to-right, which places it before the amount in an RTL line.
+            // FormatPlain: Money.Format isolates the symbol left-to-right, which places it before the amount in an RTL line.
             // In an RTL run Cairo draws the bare dash flush against the next word; LRMs around it keep both gaps.
-            var amount = Money.Format(totals.RemainingMinor);
-            var symbol = string.IsNullOrWhiteSpace(cur) ? "" : "\u00A0" + cur.Trim();
+            var amount = "\u200E" + Money.FormatPlain(totals.RemainingMinor, cur).Replace(' ', '\u00A0');
             _lblRemaining.Text = RtlLine(
-                $"المتبقي للمورد: {amount}{symbol} \u200E—\u200E {PurchaseReceivingRules.DescribePaymentStatus(totals.PaymentStatus)}");
+                $"المتبقي للمورد: {amount} \u200E—\u200E {PurchaseReceivingRules.DescribePaymentStatus(totals.PaymentStatus)}");
             _lblRemaining.ForeColor = AppTheme.PrimaryDark;
         }
         catch (ArgumentException ex)
@@ -1479,10 +1615,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
     private void RefreshAccounts()
     {
         var needsAccount = NeedsPaymentAccount;
-        _accounts.Clear();
-        if (needsAccount)
-            _accounts.AddRange(PaymentAccountUi.Load(_services, PaymentMethodCode()));
-        PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, needsAccount);
+        FillAccounts(needsAccount);
+        UpdateExchange(Money.FromDecimal(_numPaid.Value));
         AppTheme.FitCombo(_cmbPaymentMethod);
     }
 
@@ -1532,11 +1666,18 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             return;
         }
 
+        if (InvoiceCurrency is not null && _numRate.Value <= 0)
+        {
+            AppTheme.ShowRtlMessage(this, ExchangeUi.RateMissing, "تنبيه", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            _numRate.Focus();
+            return;
+        }
+
         PurchasePaymentMode paymentMode;
         using (var decision = new PurchasePaymentDecisionForm(
                    subtotal, discount, manualPaid, supplier?.Name,
                    _cmbPaymentMethod.SelectedItem?.ToString() ?? "نقدي",
-                   _services.CurrentSettings.CurrencySymbol))
+                   InvoiceSymbol))
         {
             AppTheme.PolishText(decision);
             // Cancel / Esc: nothing saved and the idempotency key stays the same.
@@ -1563,10 +1704,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             if (resolvedPaid > 0)
             {
                 if (_accounts.Count == 0)
-                {
-                    _accounts.AddRange(PaymentAccountUi.Load(_services, paymentMethod));
-                    PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, enabled: true);
-                }
+                    FillAccounts(needed: true);
+                UpdateExchange(resolvedPaid);
 
                 accountId = PaymentAccountUi.SelectedId(_cmbAccount, _accounts);
                 if (string.IsNullOrWhiteSpace(accountId))
@@ -1577,8 +1716,24 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
                 }
             }
 
+            var paidFromAccount = accountId is null ? null : _exchange.ConvertedMinor;
+            if (paidFromAccount is { } outgoing)
+            {
+                if (outgoing <= 0)
+                    throw new InvalidOperationException(ExchangeUi.RateMissing);
+                // The amount may follow from the payment choice, so the user sees it before it leaves the account.
+                var account = PaymentAccountUi.Selected(_cmbAccount, _accounts)!;
+                if (AppTheme.ShowRtlMessage(this,
+                        $"سيخرج من «{account.NameAr}» مبلغ {Money.Format(outgoing, _exchange.ToSymbol)}\nمقابل {Money.Format(resolvedPaid, InvoiceSymbol)} من الفاتورة.\nهل تريد المتابعة؟",
+                        "تأكيد الدفع بعملة مختلفة", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    return;
+            }
+
             var purchase = _services.PurchaseReceiving.Receive(new PurchaseCreateRequest
             {
+                CurrencyCode = InvoiceCurrency,
+                ExchangeRate = _numRate.Value,
+                PaidFromAccountMinor = paidFromAccount,
                 SupplierId = supplierId,
                 SupplierInvoiceRef = _txtSupplierRef.Text.Trim(),
                 Notes = _txtNotes.Text.Trim(),
@@ -1594,12 +1749,12 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
 
             _services.SyncCoordinator.NotifyLocalChange();
 
-            var cur = _services.CurrentSettings.CurrencySymbol;
+            var cur = InvoiceSymbol;
             AppTheme.ShowRtlMessage(this,
                 $"تم حفظ فاتورة المشتريات رقم {purchase.InvoiceNumber}.\n" +
-                $"الصافي: {Money.Format(purchase.TotalCostMinor, cur)}\n" +
-                $"المدفوع: {Money.Format(purchase.PaidAmountMinor, cur)}\n" +
-                $"المتبقي: {Money.Format(purchase.RemainingMinor, cur)} ({PurchaseReceivingRules.DescribePaymentStatus(purchase.PaymentStatus)})\n" +
+                $"الصافي: {Money.Format(purchase.NativeTotalMinor, cur)}\n" +
+                $"المدفوع: {Money.Format(purchase.NativePaidMinor, cur)}\n" +
+                $"المتبقي: {Money.Format(purchase.NativeRemainingMinor, cur)} ({PurchaseReceivingRules.DescribePaymentStatus(purchase.PaymentStatus)})\n" +
                 "تم تحديث أرصدة المخزون بنجاح.",
                 "تم الحفظ", MessageBoxButtons.OK, MessageBoxIcon.Information);
 
@@ -1608,6 +1763,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
             _txtNotes.Clear();
             _numDiscount.Value = 0;
             _numPaid.Value = 0;
+            _cmbCurrency.SelectedIndex = 0;
             _clientRequestId = Guid.NewGuid().ToString("D");
             RefreshData();
         }
