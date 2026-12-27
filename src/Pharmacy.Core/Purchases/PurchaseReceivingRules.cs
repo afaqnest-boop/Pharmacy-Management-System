@@ -1,3 +1,4 @@
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Inventory;
 
@@ -130,6 +131,22 @@ public static class PurchaseReceivingRules
             subtotal = checked(subtotal + LineTotalOf(item));
         return subtotal;
     }
+
+    /// <summary>The same lines with their cost in the base currency. Quantities and sale prices stay as entered.</summary>
+    public static List<PurchaseCreateItemRequest> ToBaseCurrency(IEnumerable<PurchaseCreateItemRequest> items, decimal rate) =>
+        items.Select(i => new PurchaseCreateItemRequest
+        {
+            MedicineId = i.MedicineId,
+            BatchNumber = i.BatchNumber,
+            ExpiryDate = i.ExpiryDate,
+            Quantity = i.Quantity,
+            UnitCostMinor = i.UnitCostMinor < 0 ? i.UnitCostMinor : ExchangeRules.ToBase(i.UnitCostMinor, rate),
+            UnitSalePriceMinor = i.UnitSalePriceMinor,
+            PackagingUnitNameAr = i.PackagingUnitNameAr,
+            PackagingFactor = i.PackagingFactor,
+            PriceUnitFactor = i.PriceUnitFactor,
+            PackagingBreakdown = i.PackagingBreakdown
+        }).ToList();
 
     private static int QuantityFactor(PurchaseCreateItemRequest item) => item.PackagingFactor < 1 ? 1 : item.PackagingFactor;
 

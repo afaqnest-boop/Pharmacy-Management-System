@@ -102,7 +102,7 @@ public sealed class UsersControl : UserControl, IRefreshableScreen
         FitUsersActionButton(_btnResetUserPass, actionBtnH);
         _btnResetUserPass.Click += (_, _) => ResetSelectedUserPassword();
 
-        _btnUserActivity = new KryptonButton { Text = "سجل النشاط", Margin = btnMargin, Enabled = false };
+        _btnUserActivity = new KryptonButton { Text = "سجل النشاط", Margin = btnMargin };
         AppTheme.StyleSecondaryButton(_btnUserActivity, 10f);
         FitUsersActionButton(_btnUserActivity, actionBtnH);
         _btnUserActivity.Click += (_, _) => OpenSelectedUserActivity();
@@ -179,6 +179,7 @@ public sealed class UsersControl : UserControl, IRefreshableScreen
         _gridUsers.SelectionChanged += (_, _) => UpdateUserActionButtons();
         _gridUsers.CellFormatting += GridUsersOnCellFormatting;
         _gridUsers.CellDoubleClick += (_, _) => OpenEditUserDialog();
+        GridCopyHelper.Attach(_gridUsers);
 
         card.Controls.Add(_gridUsers);
         _pager = CapturedGridPager.Attach(card, _gridUsers);
@@ -303,7 +304,6 @@ public sealed class UsersControl : UserControl, IRefreshableScreen
         _btnEditUser.Enabled = hasSelection;
         _btnToggleUser.Enabled = hasSelection;
         _btnResetUserPass.Enabled = hasSelection;
-        _btnUserActivity.Enabled = hasSelection;
     }
 
     private bool TryGetSelectedUser(out User? user)
@@ -455,13 +455,8 @@ public sealed class UsersControl : UserControl, IRefreshableScreen
 
     private void OpenSelectedUserActivity()
     {
-        if (!TryGetSelectedUser(out var user) || user is null)
-        {
-            AppTheme.ShowRtlMessage(this, "يرجى تحديد مستخدم من الجدول أولاً.", "تنبيه",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
+        // No selection opens the log of all users.
+        TryGetSelectedUser(out var user);
         using var dlg = new UserActivityForm(_services, user);
         AppTheme.PolishText(dlg);
         dlg.ShowDialog(FindForm());

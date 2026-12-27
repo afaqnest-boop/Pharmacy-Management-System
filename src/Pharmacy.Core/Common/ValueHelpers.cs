@@ -21,6 +21,15 @@ public static class Money
         // Isolate the digits and the Arabic abbreviation so "ر.ي" does not split or flip.
         return "\u200E" + value + "\u00A0\u202A" + currencySymbol + "\u202C";
     }
+
+    /// <summary>
+    /// The same amount without invisible direction marks, for text that is stored, searched, printed or exported.
+    /// </summary>
+    public static string FormatPlain(long minorUnits, string? currencySymbol)
+    {
+        var value = ToDecimal(minorUnits).ToString("N2", CultureInfo.InvariantCulture);
+        return string.IsNullOrWhiteSpace(currencySymbol) ? value : $"{value} {currencySymbol.Trim()}";
+    }
 }
 
 public static class UtcClock

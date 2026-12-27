@@ -12,16 +12,18 @@ public sealed class PartyStatementPanel : UserControl
     private readonly AppServices _services;
     private readonly bool _supplier;
     private readonly string _partyId;
-    private readonly KryptonDateTimePicker _dtFrom;
-    private readonly KryptonDateTimePicker _dtTo;
+    private readonly WesternDateField _dtFrom;
+    private readonly WesternDateField _dtTo;
     private readonly KryptonDataGridView _grid;
     private readonly Label _lblSummary;
     private readonly CapturedGridPager _pager;
+    private readonly KryptonComboBox _cmbCurrency = new() { Width = 130, DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly IReadOnlyList<string> _currencies;
     private PartyStatement _statement = new();
 
     public PartyStatement Statement => _statement;
     public int LineCount => _statement.Lines.Count;
-    public string SummaryText => _lblSummary.Text.TrimStart('\u200F');
+    public string SummaryText => PopupStyle.Plain(_lblSummary.Text);
 
     public PartyStatementPanel(AppServices services, bool supplier, string partyId)
     {
@@ -34,51 +36,34 @@ public sealed class PartyStatementPanel : UserControl
         Padding = new Padding(8);
 
         var monthStart = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
-        _dtFrom = CreateDatePicker(monthStart);
-        _dtTo = CreateDatePicker(DateTime.Today);
+        _dtFrom = PopupStyle.DateField(monthStart);
+        _dtTo = PopupStyle.DateField(DateTime.Today);
 
-        var btnShow = new KryptonButton { Text = "عرض الكشف" };
-        AppTheme.StylePrimaryButton(btnShow, 10f);
-        btnShow.Size = new Size(120, 36);
-        btnShow.Click += (_, _) => Reload();
+        // Debts in different currencies never share one running balance.
+        _currencies = supplier ? services.PartyStatements.GetSupplierForeignCurrencies(partyId) : [];
+        AppTheme.StyleCombo(_cmbCurrency);
+        _cmbCurrency.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
+        _cmbCurrency.Items.Add(services.CurrentSettings.CurrencySymbol);
+        foreach (var currency in _currencies)
+            _cmbCurrency.Items.Add(currency);
+        _cmbCurrency.SelectedIndex = 0;
+        Control[] currencyFilter = _currencies.Count == 0 ? [] : [PopupStyle.Caption("العملة"), _cmbCurrency];
 
-        var btnExport = new KryptonButton { Text = "تصدير CSV" };
-        AppTheme.StyleSecondaryButton(btnExport, 10f);
-        btnExport.Size = new Size(120, 36);
-        btnExport.Click += (_, _) => Export();
-
-        var btnPrint = new KryptonButton { Text = "طباعة الكشف" };
-        AppTheme.StyleSecondaryButton(btnPrint, 10f);
-        btnPrint.Size = new Size(130, 36);
-        btnPrint.Click += (_, _) => Print();
-
-        var toolbar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 44,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false,
-            BackColor = Color.White,
-            RightToLeft = RightToLeft.No
-        };
-        toolbar.Controls.Add(btnPrint);
-        toolbar.Controls.Add(btnExport);
-        toolbar.Controls.Add(btnShow);
-        toolbar.Controls.Add(_dtTo);
-        toolbar.Controls.Add(MakeCaption("إلى"));
-        toolbar.Controls.Add(_dtFrom);
-        toolbar.Controls.Add(MakeCaption("من"));
+        var toolbar = PopupStyle.FilterBar(
+            start: [PopupStyle.Caption("من"), _dtFrom, PopupStyle.Caption("إلى"), _dtTo, .. currencyFilter, PopupStyle.Button("عرض الكشف", Reload, primary: true)],
+            end: [PopupStyle.Button("طباعة الكشف", Print), PopupStyle.Button("\u202Bتصدير CSV\u202C", Export)]);
 
         _lblSummary = new Label
         {
             Dock = DockStyle.Top,
-            Height = 48,
-            Font = AppTheme.FontRegular(10f),
+            Padding = new Padding(8, 4, 8, 6),
+            Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextPrimary,
             TextAlign = ContentAlignment.MiddleRight,
             RightToLeft = RightToLeft.No,
             BackColor = Color.White
         };
+        PopupStyle.AutoHeight(_lblSummary);
 
         _grid = new KryptonDataGridView { Dock = DockStyle.Fill, ReadOnly = true };
         AppTheme.StyleDataGrid(_grid);
@@ -99,11 +84,14 @@ public sealed class PartyStatementPanel : UserControl
 
         var host = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
         host.Controls.Add(_grid);
-        _pager = CapturedGridPager.Attach(host, _grid);
+        _pager = CapturedGridPager.Attach(host, _grid, hideWhenSinglePage: true);
+        PopupStyle.PrepareGrid(_grid, openOnDoubleClick: true);
 
         Controls.Add(host);
         Controls.Add(_lblSummary);
         Controls.Add(toolbar);
+        GridPageScrollHost.Wrap(host, null, _grid);
+        _cmbCurrency.SelectedIndexChanged += (_, _) => Reload();
         Reload();
     }
 
@@ -112,16 +100,16 @@ public sealed class PartyStatementPanel : UserControl
         var from = _dtFrom.Value.Date;
         var to = _dtTo.Value.Date;
         _statement = _supplier
-            ? _services.PartyStatements.GetSupplierStatement(_partyId, from, to)
+            ? _services.PartyStatements.GetSupplierStatement(_partyId, from, to, Currency)
             : _services.PartyStatements.GetCustomerStatement(_partyId, from, to);
 
-        var cur = _services.CurrentSettings.CurrencySymbol;
-        _lblSummary.Text =
-            $"\u200Fرصيد أول المدة: {Money.Format(_statement.OpeningBalanceMinor, cur)}" +
+        var cur = Currency ?? _services.CurrentSettings.CurrencySymbol;
+        _lblSummary.Text = PopupStyle.Rtl(
+            $"رصيد أول المدة: {Money.Format(_statement.OpeningBalanceMinor, cur)}" +
             $"  ·  مدين الفترة: {Money.Format(_statement.PeriodDebitMinor, cur)}" +
             $"  ·  دائن الفترة: {Money.Format(_statement.PeriodCreditMinor, cur)}" +
             $"  ·  الرد: {Money.Format(_statement.PeriodRefundMinor, cur)}" +
-            $"  ·  رصيد آخر المدة: {Money.Format(_statement.ClosingBalanceMinor, cur)}";
+            $"  ·  رصيد آخر المدة: {Money.Format(_statement.ClosingBalanceMinor, cur)}");
 
         _grid.Rows.Clear();
         foreach (var line in _statement.Lines)
@@ -140,8 +128,13 @@ public sealed class PartyStatementPanel : UserControl
                 Money.Format(line.RunningBalanceMinor, cur));
         }
 
+        PopupStyle.FitColumns(_grid, "Kind", "Desc");
         _pager.Capture(resetPage: true);
     }
+
+    private string? Currency => _cmbCurrency.SelectedIndex > 0 ? _currencies[_cmbCurrency.SelectedIndex - 1] : null;
+
+    public void SelectCurrencyForTests(string currency) => _cmbCurrency.SelectedIndex = _currencies.ToList().IndexOf(currency) + 1;
 
     public void SetPeriodForTests(DateTime from, DateTime to)
     {
@@ -155,10 +148,13 @@ public sealed class PartyStatementPanel : UserControl
         _pager.ShowAll();
         try
         {
-            ReportExportHelper.ExportGridToCsv(
+            if (ReportExportHelper.ExportGridToCsv(
                 _grid,
                 _supplier ? "supplier_statement" : "customer_statement",
-                FindForm());
+                FindForm()))
+                _services.LogExport(
+                    $"{(_supplier ? "كشف حساب المورد" : "كشف حساب العميل")} {HumanIdRules.FormatNameWithCode(_statement.PartyName, _statement.PartyCode)}",
+                    _grid.Rows.Count);
         }
         finally
         {
@@ -175,25 +171,4 @@ public sealed class PartyStatementPanel : UserControl
         try { ReportExportHelper.PrintGridPreview(_grid, title, subtitle, SummaryText, FindForm()); }
         finally { _pager.ShowPage(); }
     }
-
-    private static Label MakeCaption(string text) => new()
-    {
-        Text = "\u200F" + text,
-        AutoSize = true,
-        Font = AppTheme.FontBold(10f),
-        ForeColor = AppTheme.TextMuted,
-        TextAlign = ContentAlignment.MiddleRight,
-        Padding = new Padding(8, 8, 4, 0),
-        RightToLeft = RightToLeft.No
-    };
-
-    private static KryptonDateTimePicker CreateDatePicker(DateTime value) => new()
-    {
-        Format = DateTimePickerFormat.Custom,
-        CustomFormat = "yyyy/MM/dd",
-        Value = value.Date,
-        Width = 140,
-        Height = 32,
-        ShowUpDown = false
-    };
 }

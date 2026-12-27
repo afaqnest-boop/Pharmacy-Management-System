@@ -9,6 +9,7 @@ public sealed class CapturedGridPager
     private readonly List<CapturedRow> _rows = [];
     private readonly List<CapturedColumn> _columns = [];
     private bool _rendering;
+    private bool _hideWhenSinglePage;
 
     public GridPagerBar Bar { get; }
     public int TotalCount => _rows.Count;
@@ -27,12 +28,16 @@ public sealed class CapturedGridPager
         };
     }
 
-    public static CapturedGridPager Attach(Control host, DataGridView grid)
+    /// <param name="hideWhenSinglePage">Drops the bar while every row fits on one page.</param>
+    public static CapturedGridPager Attach(Control host, DataGridView grid, bool hideWhenSinglePage = false)
     {
         var bar = new GridPagerBar();
         host.Controls.Add(bar);
-        return new CapturedGridPager(grid, bar);
+        return new CapturedGridPager(grid, bar) { _hideWhenSinglePage = hideWhenSinglePage };
     }
+
+    /// <summary>Height the bar takes, 0 while it is hidden for a single page.</summary>
+    public int BarHeight => _hideWhenSinglePage && _rows.Count <= Bar.PageSize ? 0 : Bar.Height;
 
     public int AbsoluteIndex(int visibleIndex) => Bar.AbsoluteIndex(visibleIndex);
 
@@ -54,6 +59,8 @@ public sealed class CapturedGridPager
         }
 
         Bar.Bind(_rows.Count, resetPage);
+        if (_hideWhenSinglePage)
+            Bar.Visible = _rows.Count > Bar.PageSize;
         RenderPage();
     }
 

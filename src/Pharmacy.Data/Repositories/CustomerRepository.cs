@@ -122,7 +122,7 @@ public sealed class CustomerRepository
 
         return _uow.ExecuteImmediate((conn, tx) =>
         {
-            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.CustomerWrite);
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.CustomerWrite);
             var clientRequestId = string.IsNullOrWhiteSpace(customer.ClientRequestId)
                 ? null
                 : customer.ClientRequestId.Trim();
@@ -172,6 +172,11 @@ public sealed class CustomerRepository
                 ins.Parameters.AddWithValue("@ClientRequestId", (object?)clientRequestId ?? DBNull.Value);
                 ins.ExecuteNonQuery();
                 customer.ClientRequestId = clientRequestId;
+                var added = new ActivityChanges().Add("عميل جديد");
+                if (customer.CreditLimitMinor > 0)
+                    added.Add($"حد الائتمان: {ActivityChanges.Amount(customer.CreditLimitMinor, LedgerWriter.CurrencySymbol(conn, tx))}");
+                UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.CustomerCreated,
+                    added.Describe(HumanIdRules.FormatNameWithCode(customer.Name, customer.Code)));
 
                 if (customer.OpeningDebtMinor > 0)
                 {
@@ -182,6 +187,7 @@ public sealed class CustomerRepository
             }
             else
             {
+                var before = LoadForSave(conn, tx, customer.Id);
                 customer.Code = existingCode ?? customer.Code;
                 customer.RowVersion = existingVer.Value + 1;
                 customer.UpdatedAtUtc = now;
@@ -203,6 +209,14 @@ public sealed class CustomerRepository
                 upd.Parameters.AddWithValue("@RowVersion", customer.RowVersion);
                 if (upd.ExecuteNonQuery() != 1)
                     throw new InvalidOperationException("تعذر تحديث بيانات العميل.");
+                UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.CustomerUpdated,
+                    new ActivityChanges()
+                        .Text("الاسم", before.Name, customer.Name)
+                        .Price("حد الائتمان", before.CreditLimitMinor, customer.CreditLimitMinor, LedgerWriter.CurrencySymbol(conn, tx))
+                        .Text("الهاتف", before.Phone, customer.Phone)
+                        .Touched("العنوان", before.Address, customer.Address)
+                        .Touched("الملاحظات", before.Notes, customer.Notes)
+                        .Describe(HumanIdRules.FormatNameWithCode(customer.Name, customer.Code)));
 
                 var existingOpening = LoadOpeningDebtAmount(conn, tx, customer.Id);
                 if (existingOpening is null && customer.OpeningDebtMinor > 0)
@@ -302,7 +316,7 @@ public sealed class CustomerRepository
         var debt = InsertOpeningDebt(conn, tx, customer, actingUserId, clientRequestId, now);
         AccountingPoster.PostCustomerOpeningDebt(conn, tx, debt, actingUserId);
         UserActivityRepository.Insert(conn, tx, actingUserId, UserActivityActions.CustomerOpeningDebtRecorded,
-            $"{customer.Name}: {customer.OpeningDebtMinor}");
+            $"{customer.Name}: {Money.FormatPlain(customer.OpeningDebtMinor, LedgerWriter.CurrencySymbol(conn, tx))}");
         SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.CustomerOpeningDebt, debt.Id, SyncOperations.Append, debt);
     }
 
@@ -349,19 +363,21 @@ public sealed class CustomerRepository
     {
         _uow.ExecuteImmediate((conn, tx) =>
         {
-            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.CustomerWrite);
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.CustomerWrite);
             using var check = conn.CreateCommand();
             check.Transaction = tx;
-            check.CommandText = "SELECT BalanceMinor, Code FROM Customers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
+            check.CommandText = "SELECT BalanceMinor, Code, Name FROM Customers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
             check.Parameters.AddWithValue("@Id", customerId);
             long? bal = null;
             string? code = null;
+            string? name = null;
             using (var r = check.ExecuteReader())
             {
                 if (r.Read())
                 {
                     bal = r.GetInt64(0);
                     code = r.IsDBNull(1) ? null : r.GetString(1);
+                    name = r.GetString(2);
                 }
             }
             if (bal is null)
@@ -382,6 +398,8 @@ public sealed class CustomerRepository
             upd.ExecuteNonQuery();
 
             SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Customer, customerId, SyncOperations.Delete, new { Id = customerId, Code = code, DeletedAtUtc = now });
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.CustomerDeleted,
+                HumanIdRules.FormatNameWithCode(name, code));
         });
     }
 

@@ -10,6 +10,8 @@ public sealed class PurchaseReturnRequest
     public string Reason { get; set; } = string.Empty;
     public string? RefundMethod { get; set; }
     public string? FinancialAccountId { get; set; }
+    /// <summary>What the supplier handed back in the account currency, when the account is a foreign one.</summary>
+    public long? RefundForeignMinor { get; set; }
     public List<PurchaseReturnQuantityRequest> Lines { get; set; } = [];
 }
 
@@ -27,7 +29,11 @@ public sealed class PurchaseReturnRecord
     public string ReturnReason { get; set; } = string.Empty;
     public long MerchandiseValueMinor { get; set; }
     public long DebtCancelledMinor { get; set; }
+    /// <summary>Debt cancelled in the invoice currency, for a foreign invoice.</summary>
+    public long ForeignDebtCancelledMinor { get; set; }
     public long RefundMinor { get; set; }
+    public string? RefundCurrencyCode { get; set; }
+    public long? RefundForeignMinor { get; set; }
     public string? RefundMethod { get; set; }
     public string? FinancialAccountId { get; set; }
     public string? FinancialAccountCode { get; set; }

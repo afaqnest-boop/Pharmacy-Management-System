@@ -200,16 +200,21 @@ public sealed class MedicineRepository
 
                 using var check = conn.CreateCommand();
                 check.Transaction = tx;
-                check.CommandText = "SELECT RowVersion, Code FROM Medicines WHERE Id = @Id;";
+                check.CommandText = "SELECT RowVersion, Code, ArabicName, DefaultPurchasePriceMinor, SalePriceMinor FROM Medicines WHERE Id = @Id;";
                 check.Parameters.AddWithValue("@Id", medicine.Id);
                 long? existingVer = null;
                 string? existingCode = null;
+                var changes = new ActivityChanges();
+                var currency = LedgerWriter.CurrencySymbol(conn, tx);
                 using (var cr = check.ExecuteReader())
                 {
                     if (cr.Read())
                     {
                         existingVer = cr.GetInt64(0);
                         existingCode = cr.IsDBNull(1) ? null : cr.GetString(1);
+                        changes.Text("الاسم", cr.GetString(2), medicine.ArabicName)
+                            .Price("سعر الشراء", cr.GetInt64(3), medicine.DefaultPurchasePriceMinor, currency)
+                            .Price("سعر البيع", cr.GetInt64(4), medicine.SalePriceMinor, currency);
                     }
                 }
 
@@ -272,7 +277,7 @@ public sealed class MedicineRepository
                 SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.Medicine, medicine.Id, SyncOperations.Upsert, medicine, schemaVersion: 2);
                 MedicineUnitRepository.EnqueuePackaging(conn, tx, medicine.Id, medicine.PackagingUnits);
                 UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.MedicineSaved,
-                    HumanIdRules.FormatNameWithCode(medicine.ArabicName, medicine.Code));
+                    DescribeSave(medicine, isNew: existingVer is null, changes, currency));
                 return medicine;
             });
         }
@@ -285,6 +290,14 @@ public sealed class MedicineRepository
                     : MedicineRegistrationRules.DuplicateBarcodeMessage(code),
                 ex);
         }
+    }
+
+    private static string DescribeSave(Medicine medicine, bool isNew, ActivityChanges changes, string currency)
+    {
+        var subject = HumanIdRules.FormatNameWithCode(medicine.ArabicName, medicine.Code);
+        if (isNew)
+            return $"{subject} — دواء جديد، سعر الشراء: {ActivityChanges.Amount(medicine.DefaultPurchasePriceMinor, currency)}، سعر البيع: {ActivityChanges.Amount(medicine.SalePriceMinor, currency)}";
+        return changes.Any ? changes.Describe(subject) : $"{subject} — تعديل بيانات دون تغيير السعر";
     }
 
     private static List<MedicineUnit> LoadPackagingUnitsInTx(SqliteConnection conn, SqliteTransaction tx, string medicineId)
@@ -357,8 +370,8 @@ public sealed class MedicineRepository
                 DeletedAtUtc = now,
                 UpdatedAtUtc = now
             });
-            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.MedicineSaved,
-                HumanIdRules.FormatNameWithCode(medName, medCode, medCode ?? "دواء محذوف"));
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.MedicineDeleted,
+                HumanIdRules.FormatNameWithCode(medName, medCode, "دواء محذوف"));
         });
     }
 

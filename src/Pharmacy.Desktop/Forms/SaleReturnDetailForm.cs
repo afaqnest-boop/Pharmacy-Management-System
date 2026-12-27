@@ -19,7 +19,7 @@ public sealed class SaleReturnDetailForm : KryptonForm
     private readonly PharmacySettings? _settings;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public string SummaryText => _lblHeader.Text;
+    public string SummaryText => PopupStyle.Plain(_lblHeader.Text);
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public IReadOnlyList<string> LineTexts { get; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -50,19 +50,19 @@ public sealed class SaleReturnDetailForm : KryptonForm
         _lblHeader = new Label
         {
             Dock = DockStyle.Top,
-            Height = 88,
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextPrimary,
             Padding = new Padding(16, 8, 16, 4),
             TextAlign = ContentAlignment.TopRight,
             BackColor = Color.White,
             RightToLeft = RightToLeft.No,
-            Text = "\u200F" +
+            Text = PopupStyle.Rtl(
                 $"مرتجع {record.ReturnNumber} · {UtcClock.FormatLocalDateTime(record.ReturnDateUtc)}\n" +
                 $"قيمة البضاعة: {Money.Format(record.MerchandiseValueMinor, currencySymbol)} · " +
                 $"إلغاء الدين: {Money.Format(record.DebtCancelledMinor, currencySymbol)} · " +
-                $"المرتجع: {Money.Format(record.RefundMinor, currencySymbol)}{method}"
+                $"المرتجع: {Money.Format(record.RefundMinor, currencySymbol)}{method}")
         };
+        PopupStyle.AutoHeight(_lblHeader);
 
         _grid = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_grid);
@@ -129,7 +129,9 @@ public sealed class SaleReturnDetailForm : KryptonForm
         var host = AppTheme.ClientHost(this);
         var gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 8), BackColor = Color.White };
         gridHost.Controls.Add(_grid);
-        var pager = CapturedGridPager.Attach(gridHost, _grid);
+        var pager = CapturedGridPager.Attach(gridHost, _grid, hideWhenSinglePage: true);
+        PopupStyle.PrepareGrid(_grid, openOnDoubleClick: true);
+        PopupStyle.FitColumns(_grid, "Name", "Reason");
         pager.Capture(resetPage: true);
         host.Controls.Add(gridHost);
         host.Controls.Add(footer);

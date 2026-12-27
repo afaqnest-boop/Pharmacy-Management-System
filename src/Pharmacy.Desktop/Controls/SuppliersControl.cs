@@ -246,6 +246,7 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
             if (s is not null)
                 OpenDetails(s);
         };
+        GridCopyHelper.Attach(_grid);
         gridCard.Controls.Add(_grid);
         _pager = CapturedGridPager.Attach(gridCard, _grid);
         _pager.PageChanged += (_, _) => ReselectSupplier();
@@ -284,7 +285,7 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
                 s.Phone ?? "-",
                 Money.Format(s.TotalPurchasesMinor, cur),
                 Money.Format(s.TotalPaidMinor, cur),
-                Money.Format(s.BalanceMinor, cur),
+                ExchangeUi.DebtText(s, cur),
                 s.BalanceMinor > 0 ? "عليه مستحقات" : "مسدد");
         }
 
@@ -325,7 +326,11 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
     private void ExportCurrentList()
     {
         _pager.ShowAll();
-        try { ReportExportHelper.ExportGridToCsv(_grid, "suppliers", FindForm()); }
+        try
+        {
+            if (ReportExportHelper.ExportGridToCsv(_grid, "suppliers", FindForm()))
+                _services.LogExport("قائمة الموردين", _grid.Rows.Count);
+        }
         finally { _pager.ShowPage(); }
     }
 

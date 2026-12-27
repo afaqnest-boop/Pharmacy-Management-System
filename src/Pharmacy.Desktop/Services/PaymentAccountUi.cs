@@ -8,13 +8,14 @@ namespace Pharmacy.Desktop.Services;
 /// <summary>Binds the payment account combo. Changing the account never changes method or amount.</summary>
 internal static class PaymentAccountUi
 {
-    public static List<PaymentAccountOption> Load(AppServices services, string paymentMethod)
+    /// <param name="allowForeign">Only screens that ask for the foreign amount may offer foreign accounts.</param>
+    public static List<PaymentAccountOption> Load(AppServices services, string paymentMethod, bool allowForeign = false)
     {
         if (services.CurrentUser is null)
             return [];
         try
         {
-            return services.FinancialAccounts.ListForPayment(services.CurrentUser, paymentMethod);
+            return services.FinancialAccounts.ListForPayment(services.CurrentUser, paymentMethod, allowForeign);
         }
         catch (InvalidOperationException)
         {
@@ -26,7 +27,9 @@ internal static class PaymentAccountUi
     {
         combo.Items.Clear();
         foreach (var account in accounts)
-            combo.Items.Add(account.NameAr);
+            combo.Items.Add(account.CurrencyCode is null || account.NameAr.Contains(account.CurrencyCode, StringComparison.Ordinal)
+                ? account.NameAr
+                : $"{account.NameAr} ({account.CurrencyCode})");
 
         var index = FinancialAccountPaymentRules.PreferredIndex(accounts);
         combo.SelectedIndex = accounts.Count == 0 ? -1 : index;
@@ -41,10 +44,29 @@ internal static class PaymentAccountUi
         issue.Height = missing ? 28 : 0;
     }
 
-    public static string? SelectedId(KryptonComboBox combo, IReadOnlyList<PaymentAccountOption> accounts)
+    /// <summary>Reloads the list and puts the earlier choice back when it is still offered.</summary>
+    public static void Reload(
+        AppServices services, KryptonComboBox combo, List<PaymentAccountOption> accounts, Label? issue, string paymentMethod, bool enabled)
+    {
+        var chosen = SelectedId(combo, accounts);
+        accounts.Clear();
+        if (enabled)
+            accounts.AddRange(Load(services, paymentMethod, allowForeign: true));
+        Fill(combo, accounts, issue, enabled);
+        var index = accounts.FindIndex(a => a.Id == chosen);
+        if (index >= 0)
+            combo.SelectedIndex = index;
+    }
+
+    public static PaymentAccountOption? Selected(KryptonComboBox combo, IReadOnlyList<PaymentAccountOption> accounts)
     {
         var index = combo.SelectedIndex;
-        return index >= 0 && index < accounts.Count ? accounts[index].Id : null;
+        return index >= 0 && index < accounts.Count ? accounts[index] : null;
+    }
+
+    public static string? SelectedId(KryptonComboBox combo, IReadOnlyList<PaymentAccountOption> accounts)
+    {
+        return Selected(combo, accounts)?.Id;
     }
 
     public static Label CreateIssueLabel()

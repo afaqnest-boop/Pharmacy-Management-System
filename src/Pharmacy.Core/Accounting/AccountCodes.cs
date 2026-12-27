@@ -22,6 +22,7 @@ public static class AccountCodes
     public const string PurchaseDiscount = "4400";
     public const string OtherIncome = "4900";
     public const string CashOver = "4950";
+    public const string ExchangeGain = "4960";
     public const string Cogs = "5100";
     public const string UnsellableLoss = "5150";
     public const string InventoryShortage = "5160";
@@ -35,6 +36,7 @@ public static class AccountCodes
     public const string Transport = "5280";
     public const string OtherExpense = "5290";
     public const string CashShort = "5900";
+    public const string ExchangeLoss = "5910";
 
     public static string ForPaymentMethod(string? method) => method switch
     {

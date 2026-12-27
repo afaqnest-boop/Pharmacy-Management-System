@@ -311,7 +311,7 @@ public static class AppTheme
                     ?? bar.Controls.OfType<Label>().First();
         }
 
-        title.Text = "\u200F" + (form.Text ?? string.Empty);
+        title.Text = PopupStyle.Rtl(form.Text ?? string.Empty);
         // Dock.Top: أسفل ترتيب z يُرسى أولاً على الحافة العليا.
         // BringToFront كان يدفع العنوان تحت حقول Top المضافة بعده.
         bar.SendToBack();
@@ -565,8 +565,7 @@ public static class AppTheme
             }
             finally
             {
-                txt.ResumeLayout(false);
-            }
+                    }
         }
 
         void Schedule()
@@ -618,8 +617,7 @@ public static class AppTheme
             }
             finally
             {
-                txt.ResumeLayout(false);
-            }
+                    }
         }
 
         void Schedule()

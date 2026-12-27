@@ -55,6 +55,8 @@ public sealed class Sale
     public string? FinancialAccountCode { get; set; }
     public string? FinancialAccountNameAr { get; set; }
     public bool FinancialAccountIsActive { get; set; } = true;
+    /// <summary>What was received in foreign currencies, for receipts and details. Null when all payments were in the base currency.</summary>
+    public string? ForeignPaidText { get; set; }
     public string? ClientRequestId { get; set; }
     public string Status { get; set; } = SaleStatuses.Completed;
     public string CashierUserId { get; set; } = string.Empty;
@@ -98,6 +100,9 @@ public sealed class SaleCheckoutRequest
     public long PaidAmountMinor { get; set; }
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
     public string? FinancialAccountId { get; set; }
+    /// <summary>Amount received in the account currency, when it is a foreign one. Replaces <see cref="PaidAmountMinor"/>.</summary>
+    public long? ForeignTenderedMinor { get; set; }
+    public decimal ExchangeRate { get; set; }
     public string CashierUserId { get; set; } = string.Empty;
     public string? ClientRequestId { get; set; }
     public DateTime? SaleDateUtcOverride { get; set; }

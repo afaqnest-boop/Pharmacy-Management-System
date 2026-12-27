@@ -208,6 +208,13 @@ public sealed partial class DatabaseInitializer
             ApplyMigration34(conn);
         }
 
+        if (GetCurrentVersion(conn) < ForeignCurrencyMigrationVersion)
+        {
+            if (currentVersion > 0)
+                BackupBeforeForeignCurrency();
+            ApplyMigration35(conn);
+        }
+
         SeedDefaultsIfNeeded(conn);
 
         if (!string.IsNullOrWhiteSpace(bundledCloudConfigPath) && File.Exists(bundledCloudConfigPath))
@@ -2030,11 +2037,12 @@ public sealed partial class DatabaseInitializer
             ins.ExecuteNonQuery();
         }
 
+        // Only a blank symbol is repaired; any currency the user chose stays.
         using var currency = conn.CreateCommand();
         currency.CommandText = """
             UPDATE AppSettings
             SET Value = @Value, UpdatedAtUtc = @Now
-            WHERE Key = 'CurrencySymbol' AND Value IN ('ج.م', '');
+            WHERE Key = 'CurrencySymbol' AND TRIM(Value) = '';
             """;
         currency.Parameters.AddWithValue("@Value", Money.DefaultSymbol);
         currency.Parameters.AddWithValue("@Now", now);

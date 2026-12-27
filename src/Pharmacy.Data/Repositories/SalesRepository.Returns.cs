@@ -113,7 +113,8 @@ public sealed partial class SalesRepository
             }
 
             var resolved = FinancialAccountPaymentResolver.ResolveRefund(
-                conn, tx, calculation.RefundMethod, request.FinancialAccountId, calculation.RefundMinor, outgoing: true);
+                conn, tx, calculation.RefundMethod, request.FinancialAccountId, calculation.RefundMinor, outgoing: true, request.RefundForeignMinor);
+            SaleRateStore.RequireRefund(conn, tx, resolved?.CurrencyCode, calculation.RefundMinor, request.RefundForeignMinor);
             var record = new SaleReturnRecord
             {
                 Id = returnId,
@@ -127,6 +128,8 @@ public sealed partial class SalesRepository
                 MerchandiseValueMinor = calculation.MerchandiseValueMinor,
                 DebtCancelledMinor = calculation.DebtReliefMinor,
                 RefundMinor = calculation.RefundMinor,
+                RefundCurrencyCode = resolved?.CurrencyCode,
+                RefundForeignMinor = resolved?.CurrencyCode is null ? null : request.RefundForeignMinor,
                 RefundMethod = calculation.RefundMethod,
                 FinancialAccountId = resolved?.FinancialAccountId,
                 LedgerAccountCode = resolved?.AccountCode,
@@ -318,11 +321,13 @@ public sealed partial class SalesRepository
                 INSERT INTO SaleReturns (
                     Id, SaleId, ReturnNumber, ClientRequestId, ReturnDateUtc, CreatedAtUtc,
                     RecordedByUserId, ReturnReason, MerchandiseValueMinor, DebtCancelledMinor,
-                    RefundMinor, RefundMethod, FinancialAccountId)
+                    RefundMinor, RefundMethod, FinancialAccountId, RefundCurrencyCode, RefundForeignMinor)
                 VALUES (
                     @Id, @SaleId, @ReturnNumber, @ClientRequestId, @ReturnDateUtc, @CreatedAtUtc,
-                    @UserId, @Reason, @Merchandise, @Debt, @Refund, @Method, @FinancialAccountId);
+                    @UserId, @Reason, @Merchandise, @Debt, @Refund, @Method, @FinancialAccountId, @RefundCurrency, @RefundForeign);
                 """;
+            header.Parameters.AddWithValue("@RefundCurrency", (object?)record.RefundCurrencyCode ?? DBNull.Value);
+            header.Parameters.AddWithValue("@RefundForeign", (object?)record.RefundForeignMinor ?? DBNull.Value);
             header.Parameters.AddWithValue("@Id", record.Id);
             header.Parameters.AddWithValue("@SaleId", record.SaleId);
             header.Parameters.AddWithValue("@ReturnNumber", record.ReturnNumber);
@@ -513,7 +518,8 @@ public sealed partial class SalesRepository
             cmd.CommandText = """
                 SELECT r.Id, r.SaleId, r.ReturnNumber, r.ClientRequestId, r.ReturnDateUtc, r.CreatedAtUtc,
                        r.RecordedByUserId, r.ReturnReason, r.MerchandiseValueMinor, r.DebtCancelledMinor,
-                       r.RefundMinor, r.RefundMethod, r.FinancialAccountId, fa.NameAr, fa.IsActive, fa.Code
+                       r.RefundMinor, r.RefundMethod, r.FinancialAccountId, fa.NameAr, fa.IsActive, fa.Code,
+                       r.RefundCurrencyCode, r.RefundForeignMinor
                 FROM SaleReturns r
                 LEFT JOIN FinancialAccounts fa ON fa.Id = r.FinancialAccountId
                 WHERE r.Id = @Id;
@@ -539,7 +545,9 @@ public sealed partial class SalesRepository
                 FinancialAccountId = headerReader.IsDBNull(12) ? null : headerReader.GetString(12),
                 FinancialAccountNameAr = FinancialAccountLabelLookup.ReadName(headerReader, 13),
                 FinancialAccountIsActive = FinancialAccountLabelLookup.ReadIsActive(headerReader, 14),
-                FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(headerReader, 15)
+                FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(headerReader, 15),
+                RefundCurrencyCode = headerReader.IsDBNull(16) ? null : headerReader.GetString(16),
+                RefundForeignMinor = headerReader.IsDBNull(17) ? null : headerReader.GetInt64(17)
             };
         }
 

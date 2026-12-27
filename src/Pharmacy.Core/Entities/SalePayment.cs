@@ -7,7 +7,16 @@ public sealed class SalePayment
     public string? CustomerId { get; set; }
     public string? CustomerCode { get; set; }
     public string? CustomerName { get; set; }
+    /// <summary>Applied to the customer's debt or invoice, in the base currency.</summary>
     public long AmountMinor { get; set; }
+    /// <summary>Currency received, or null for the base currency.</summary>
+    public string? CurrencyCode { get; set; }
+    public long? ForeignMinor { get; set; }
+    public decimal? ExchangeRate { get; set; }
+    /// <summary>Change handed back from the base cash drawer against foreign money.</summary>
+    public long ChangeMinor { get; set; }
+    /// <summary>Ledger code the change left from. Not stored on the payment row.</summary>
+    public string? ChangeAccountCode { get; set; }
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
     /// <summary>Selected financial account. Historical rows stay null and keep using the method fallback.</summary>
     public string? FinancialAccountId { get; set; }
@@ -42,6 +51,9 @@ public sealed class CustomerPaymentRequest
     public long AmountMinor { get; set; }
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
     public string? FinancialAccountId { get; set; }
+    /// <summary>Amount received in the account currency, when the account is a foreign one. Anything above AmountMinor is change.</summary>
+    public long? ForeignMinor { get; set; }
+    public decimal ExchangeRate { get; set; }
     public string RecordedByUserId { get; set; } = string.Empty;
     public string? Notes { get; set; }
     public string? ClientRequestId { get; set; }

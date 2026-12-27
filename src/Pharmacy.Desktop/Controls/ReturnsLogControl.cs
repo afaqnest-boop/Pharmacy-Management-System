@@ -235,6 +235,7 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
 
         _grid.SelectionChanged += (_, _) => _btnDetails.Enabled = SelectedRow() is not null;
         _grid.CellDoubleClick += (_, _) => OpenSelected();
+        GridCopyHelper.Attach(_grid);
         gridCard.Controls.Add(_grid);
         gridCard.Controls.Add(_lblSummary);
         _pager = CapturedGridPager.Attach(gridCard, _grid);
@@ -389,7 +390,11 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
     private void ExportCurrentList()
     {
         _pager.ShowAll();
-        try { ReportExportHelper.ExportGridToCsv(_grid, "returns-log", FindForm()); }
+        try
+        {
+            if (ReportExportHelper.ExportGridToCsv(_grid, "returns-log", FindForm()))
+                _services.LogExport("سجل المرتجعات", _grid.Rows.Count);
+        }
         finally { _pager.ShowPage(); }
     }
 

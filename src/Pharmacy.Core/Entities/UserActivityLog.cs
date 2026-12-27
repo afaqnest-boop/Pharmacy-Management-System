@@ -37,6 +37,24 @@ public static class UserActivityActions
     public const string FinancialAccountDeactivated = "FinancialAccountDeactivated";
     public const string FinancialTransferRecorded = "FinancialTransferRecorded";
     public const string FinancialTransferReversed = "FinancialTransferReversed";
+    public const string LoginFailed = "LoginFailed";
+    public const string Logout = "Logout";
+    public const string MedicineDeleted = "MedicineDeleted";
+    public const string MedicinePriceChangedByPurchase = "MedicinePriceChangedByPurchase";
+    public const string MedicineUnitsUpdated = "MedicineUnitsUpdated";
+    public const string CustomerCreated = "CustomerCreated";
+    public const string CustomerUpdated = "CustomerUpdated";
+    public const string CustomerDeleted = "CustomerDeleted";
+    public const string SupplierCreated = "SupplierCreated";
+    public const string SupplierUpdated = "SupplierUpdated";
+    public const string SupplierDeleted = "SupplierDeleted";
+    public const string CountLineCleared = "CountLineCleared";
+    public const string SettingsUpdated = "SettingsUpdated";
+    public const string CloudPairingApplied = "CloudPairingApplied";
+    public const string BackupCreated = "BackupCreated";
+    public const string BackupRestored = "BackupRestored";
+    public const string ReceiptReprinted = "ReceiptReprinted";
+    public const string DataExported = "DataExported";
 }
 
 public sealed class UserActivityLog
@@ -47,4 +65,19 @@ public sealed class UserActivityLog
     public string? Details { get; set; }
     public string Result { get; set; } = "نجاح";
     public string OccurredAtUtc { get; set; } = string.Empty;
+
+    /// <summary>Filled by <c>UserActivityRepository.Search</c> only; not stored with the entry.</summary>
+    public string UserFullName { get; set; } = string.Empty;
+    public string UserCode { get; set; } = string.Empty;
+}
+
+/// <summary>Filters of the activity log. Every null or blank filter means "all".</summary>
+public sealed class UserActivityQuery
+{
+    public string? UserId { get; set; }
+    public string? Action { get; set; }
+    public DateTime? LocalFrom { get; set; }
+    /// <summary>Inclusive local day.</summary>
+    public DateTime? LocalTo { get; set; }
+    public string? Search { get; set; }
 }

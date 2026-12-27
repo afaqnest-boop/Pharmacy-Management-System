@@ -53,7 +53,7 @@ public sealed class InvoiceDetailForm : KryptonForm
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string CopyNoticeText => _copyNote.Text.TrimStart('\u200F');
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public string HeaderText => _lblHeader.Text;
+    public string HeaderText => PopupStyle.Plain(_lblHeader.Text);
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string StatusNoticeText => _lblNotice.Visible ? _lblNotice.Text.TrimStart('\u200F') : "";
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -73,7 +73,7 @@ public sealed class InvoiceDetailForm : KryptonForm
         _saleId = saleId;
 
         Text = "تفاصيل الفاتورة";
-        Size = new Size(920, Math.Min(760, Math.Max(620, Screen.PrimaryScreen?.WorkingArea.Height - 60 ?? 760)));
+        Size = new Size(Math.Min(1000, (Screen.PrimaryScreen?.WorkingArea.Width ?? 1000) - 20), Math.Min(760, Math.Max(620, Screen.PrimaryScreen?.WorkingArea.Height - 60 ?? 760)));
         MinimumSize = new Size(760, 560);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
@@ -212,14 +212,16 @@ public sealed class InvoiceDetailForm : KryptonForm
             Padding = new Padding(12, 0, 12, 8)
         };
         _returnsHost.Controls.Add(_returnsGrid);
-        _returnsPager = CapturedGridPager.Attach(_returnsHost, _returnsGrid);
+        _returnsPager = CapturedGridPager.Attach(_returnsHost, _returnsGrid, hideWhenSinglePage: true);
+        PopupStyle.PrepareGrid(_returnsGrid, openOnDoubleClick: false);
         _returnsHost.Controls.Add(returnsCaption);
 
         var host = AppTheme.ClientHost(this);
         _host = host;
         _gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 8), BackColor = Color.White };
         _gridHost.Controls.Add(_grid);
-        _linesPager = CapturedGridPager.Attach(_gridHost, _grid);
+        _linesPager = CapturedGridPager.Attach(_gridHost, _grid, hideWhenSinglePage: true);
+        PopupStyle.PrepareGrid(_grid, openOnDoubleClick: true);
         host.Controls.Add(_gridHost);
         host.Controls.Add(_returnsHost);
         host.Controls.Add(_footer);
@@ -313,7 +315,7 @@ public sealed class InvoiceDetailForm : KryptonForm
             : HumanIdRules.FormatNameWithCode(_sale.CashierFullName, _sale.CashierCode);
         _lblHeader.Text =
             "\u200F" + $"فاتورة {_sale.InvoiceNumber} · {SaleStatuses.Describe(_sale.Status)}\n" +
-            $"{UtcClock.FormatLocalDateTime(_sale.SaleDateUtc)} · {customerLabel} · الصيدلي: {cashierLabel}\n" +
+            $"{PopupStyle.Ltr(UtcClock.FormatLocalDateTime(_sale.SaleDateUtc))} · {customerLabel} · الصيدلي: {cashierLabel}\n" +
             $"الصافي: {Money.Format(_sale.NetTotalMinor, cur)} · المدفوع: {Money.Format(_sale.PaidAmountMinor, cur)} · المتبقي: {Money.Format(_sale.CollectibleRemainingMinor, cur)} · {SalePaymentRules.DescribePaymentStatus(_sale.PaymentStatus)}" +
             PaymentDetailsSuffix(_sale) +
             voidBlock;
@@ -371,7 +373,7 @@ public sealed class InvoiceDetailForm : KryptonForm
         // Caption + header + every return on the current page (up to ten); the dialog body scrolls when that is too tall.
         _returnsHost.Height = show
             ? ReturnsCaptionHeight + _returnsHost.Padding.Vertical + 4
-              + AppTheme.GridHeightForRows(_returnsGrid, _returnsGrid.Rows.GetRowCount(DataGridViewElementStates.Visible), _returnsPager.Bar.Height)
+              + AppTheme.GridHeightForRows(_returnsGrid, _returnsGrid.Rows.GetRowCount(DataGridViewElementStates.Visible), _returnsPager.BarHeight)
             : 0;
     }
 
@@ -381,20 +383,7 @@ public sealed class InvoiceDetailForm : KryptonForm
 
     private void FitReturnColumns()
     {
-        var cellFont = _returnsGrid.StateCommon.DataCell.Content.Font ?? AppTheme.FontRegular(10.5f);
-        var headerFont = _returnsGrid.StateCommon.HeaderColumn.Content.Font ?? AppTheme.FontBold(10.5f);
-        foreach (DataGridViewColumn column in _returnsGrid.Columns)
-        {
-            var widest = TextRenderer.MeasureText(column.HeaderText, headerFont).Width + 28;
-            foreach (DataGridViewRow row in _returnsGrid.Rows)
-            {
-                var text = Convert.ToString(row.Cells[column.Index].Value) ?? "";
-                widest = Math.Max(widest, TextRenderer.MeasureText(text, cellFont).Width + 36);
-            }
-
-            column.MinimumWidth = widest;
-            column.FillWeight = column.Name is "Number" or "Date" ? widest * 1.4f : widest;
-        }
+        PopupStyle.FitColumns(_returnsGrid, "Account");
     }
 
     /// <summary>
@@ -406,7 +395,7 @@ public sealed class InvoiceDetailForm : KryptonForm
         for (var pass = 0; pass < 3; pass++)
         {
             FitWrappedLabels();
-            var itemsMin = AppTheme.GridHeightForContent(_grid) + _linesPager.Bar.Height + _gridHost.Padding.Vertical;
+            var itemsMin = AppTheme.GridHeightForContent(_grid) + _linesPager.BarHeight + _gridHost.Padding.Vertical;
             var required = _lblHeader.Height + _numberRow.Height
                 + (_lblNotice.Visible ? _lblNotice.Height : 0)
                 + itemsMin
@@ -475,13 +464,16 @@ public sealed class InvoiceDetailForm : KryptonForm
     {
         if (_sale is null) return;
         var fresh = _services.SalesCheckout.GetById(_sale.Id) ?? _sale;
-        ReceiptPrinter.PrintOrPreview(fresh, _services.CurrentSettings, previewOnly: false, owner: this);
+        var printed = ReceiptPrinter.PrintOrPreview(fresh, _services.CurrentSettings, previewOnly: false, owner: this);
+        _services.LogReprint(fresh.InvoiceNumber, printed);
     }
 
     private static string PaymentDetailsSuffix(Sale sale)
     {
         var line = FinancialAccountDisplay.PaymentDetailsLine(
             sale.PaymentMethod, sale.FinancialAccountId, sale.FinancialAccountNameAr, sale.FinancialAccountIsActive, sale.PaidAmountMinor);
+        if (!string.IsNullOrWhiteSpace(sale.ForeignPaidText))
+            line += $" · استُلم بعملة أجنبية: {sale.ForeignPaidText}";
         return string.IsNullOrWhiteSpace(line) ? "" : "\n" + line;
     }
 
@@ -743,7 +735,8 @@ public sealed class InvoiceDetailForm : KryptonForm
                 ForeColor = color,
                 Font = font,
                 RightToLeft = RightToLeft.Yes,
-                TextAlign = HorizontalAlignment.Right,
+                // Mirrored by RightToLeft: Left is the right edge, where Arabic lines start.
+                TextAlign = HorizontalAlignment.Left,
                 TabStop = false,
                 ShortcutsEnabled = true
             };

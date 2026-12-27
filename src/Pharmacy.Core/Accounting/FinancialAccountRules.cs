@@ -20,7 +20,7 @@ public static class FinancialAccountRules
     public const string NotFoundMessage = "الحساب المالي غير موجود.";
     public const string OpeningNotPostedMessage = "تعذر ترحيل القيد الافتتاحي في دفتر اليومية (المحاسبة غير مفعّلة). لم يُنشأ الحساب.";
     public const string DuplicateNameMessage = "يوجد حساب مالي نشط بنفس الاسم.";
-    public const string ExtraCashAccountMessage = "الصندوق الرئيسي هو الحساب النقدي الوحيد. لا يمكن إنشاء حساب نقدي إضافي.";
+    public const string ExtraCashAccountMessage = "الصندوق الرئيسي هو الحساب النقدي الوحيد بالعملة الأساسية. الصندوق الإضافي يكون بعملة أجنبية فقط.";
 
     public static IReadOnlyList<string> Kinds { get; } =
     [
@@ -30,6 +30,10 @@ public static class FinancialAccountRules
         FinancialAccountKinds.Wallet,
         FinancialAccountKinds.Other
     ];
+
+    /// <summary>A foreign account can also be a cashbox of its own.</summary>
+    public static IReadOnlyList<string> ForeignCreatableKinds { get; } =
+        [FinancialAccountKinds.Cash, .. new[] { FinancialAccountKinds.Bank, FinancialAccountKinds.Wallet, FinancialAccountKinds.Other }];
 
     /// <summary>Kinds offered when creating a new account. Cash stays reserved for the shared cashbox.</summary>
     public static IReadOnlyList<string> CreatableKinds { get; } =
@@ -54,6 +58,16 @@ public static class FinancialAccountRules
         request.NameAr = ValidateName(request.NameAr);
         (request.BankName, request.AccountNumber) = NormalizeBankDetails(request.Kind, request.BankName, request.AccountNumber);
         request.Notes = NormalizeNotes(request.Notes);
+        request.CurrencyCode = CurrencyCatalog.Clean(request.CurrencyCode) is { Length: > 0 } symbol ? symbol : null;
+        if (request.CurrencyCode is not null)
+        {
+            if (!ForeignCreatableKinds.Contains(request.Kind))
+                throw new ArgumentException("هذا النوع غير متاح لحساب بعملة أجنبية.");
+            if (request.AllowNegativeBalance || request.OpeningBalanceMinor < 0)
+                throw new ArgumentException("لا يُسمح برصيد سالب في حساب بعملة أجنبية.");
+            if (request.OpeningBalanceMinor > 0)
+                request.ExchangeRate = ExchangeRules.ValidateRate(request.ExchangeRate);
+        }
         ValidateOpening(request.OpeningBalanceMinor, request.AllowNegativeBalance);
         if (string.IsNullOrWhiteSpace(request.ClientRequestId))
             throw new ArgumentException("معرف الطلب مفقود.");
@@ -118,8 +132,8 @@ public static class FinancialAccountRules
             return $"الحساب هو الحساب الافتراضي لطريقة الدفع «{SalePaymentRules.DescribePaymentMethod(account.DefaultPaymentMethod)}». لا يمكن إيقافه.";
         if (account.IsLinkedToCashbox)
             return "الحساب مرتبط بصندوق. لا يمكن إيقافه.";
-        if (account.BalanceMinor != 0)
-            return $"رصيد الحساب في دفتر اليومية {Money.Format(account.BalanceMinor, currencySymbol)} وليس صفراً. يجب أن يكون الرصيد صفراً قبل الإيقاف.";
+        if (account.NativeBalanceMinor != 0 || account.BalanceMinor != 0)
+            return $"رصيد الحساب في دفتر اليومية {Money.Format(account.NativeBalanceMinor, account.CurrencyCode ?? currencySymbol)} وليس صفراً. يجب أن يكون الرصيد صفراً قبل الإيقاف.";
         return null;
     }
 

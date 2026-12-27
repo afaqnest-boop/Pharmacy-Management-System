@@ -11,6 +11,10 @@ public sealed class CashCountForm : KryptonForm
 {
     private readonly AppServices _services;
     private readonly bool _dayClose;
+    private readonly KryptonComboBox _box = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly Label _boxCap = new();
+    /// <summary>Foreign cash boxes; the main cashbox comes before them in the list.</summary>
+    private readonly List<PaymentAccountOption> _foreignBoxes;
     private readonly KryptonNumericUpDown _counted = new();
     private readonly KryptonNumericUpDown _n1000 = Num();
     private readonly KryptonNumericUpDown _n500 = Num();
@@ -38,6 +42,10 @@ public sealed class CashCountForm : KryptonForm
     {
         _services = services;
         _dayClose = dayClose;
+        // The day is closed on the main cashbox only.
+        _foreignBoxes = dayClose
+            ? []
+            : PaymentAccountUi.Load(services, PaymentMethods.Cash, allowForeign: true).Where(a => a.CurrencyCode is not null).ToList();
         Text = dayClose ? "إقفال اليوم" : "مطابقة النقد";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -54,6 +62,15 @@ public sealed class CashCountForm : KryptonForm
         StyleCaption(_expected, AppTheme.FontBold(11.5f));
         StyleCaption(_denomCap, AppTheme.FontBold(11f));
         StyleCaption(_countedCap, AppTheme.FontBold(11f));
+        StyleCaption(_boxCap, AppTheme.FontBold(11f));
+        _boxCap.Text = "\u200Fالصندوق";
+        AppTheme.StyleCombo(_box, 11f);
+        _box.Items.Add("الصندوق الرئيسي");
+        foreach (var box in _foreignBoxes)
+            _box.Items.Add($"{box.NameAr} ({box.CurrencyCode})");
+        _box.SelectedIndex = 0;
+        _box.Visible = _boxCap.Visible = _foreignBoxes.Count > 0;
+        _box.SelectedIndexChanged += (_, _) => ShowBox();
         _denomCap.Text = "\u200Fفئات النقد";
         _countedCap.Text = "\u200Fالمبلغ المعدود";
 
@@ -77,6 +94,8 @@ public sealed class CashCountForm : KryptonForm
         _body.BackColor = Color.White;
         _body.Padding = new Padding(24, 16, 24, 12);
         _body.RightToLeft = RightToLeft.No;
+        _body.Controls.Add(_boxCap);
+        _body.Controls.Add(_box);
         _body.Controls.Add(_expected);
         _body.Controls.Add(_denomCap);
         _body.Controls.Add(_cap1000);
@@ -117,16 +136,16 @@ public sealed class CashCountForm : KryptonForm
         host.Controls.Add(_body);
         host.Controls.Add(_footer);
 
-        var snap = _services.Cashbox.GetSnapshot();
-        _expected.Text = "\u200Fالرصيد الدفتري الحالي: " + Money.Format(snap.CurrentBalanceMinor, _services.CurrentSettings.CurrencySymbol);
+        ShowBox();
 
-        var needed = 16 + (_capH * 2) + 16 + _capH + 8 + _capH + 6 + _inputH + 18 + _capH + 6 + _inputH + 16 + _footer.Height + 56;
+        var needed = 16 + (_capH * 2) + 16 + _capH + 8 + _capH + 6 + _inputH + 18 + _capH + 6 + _inputH + 16 + _footer.Height + 56
+            + (_foreignBoxes.Count > 0 ? _capH + 6 + _inputH + 14 : 0);
         ClientSize = new Size(560, Math.Max(460, needed));
 
         Shown += (_, _) =>
         {
             AppTheme.ApplyFormHeader(this, lightChrome: true);
-            foreach (var label in new[] { _expected, _denomCap, _countedCap, _cap1000, _cap500, _cap200, _cap100 })
+            foreach (var label in new[] { _boxCap, _expected, _denomCap, _countedCap, _cap1000, _cap500, _cap200, _cap100 })
                 label.UseCompatibleTextRendering = true;
             SizeButton(_save, btnH, 140);
             SizeButton(_approve, btnH, 160);
@@ -136,6 +155,28 @@ public sealed class CashCountForm : KryptonForm
         };
     }
 
+    private PaymentAccountOption? ForeignBox => _box.SelectedIndex > 0 ? _foreignBoxes[_box.SelectedIndex - 1] : null;
+    private string Symbol => ForeignBox?.CurrencyCode ?? _services.CurrentSettings.CurrencySymbol;
+
+    /// <summary>Shows the chosen box in its own currency and starts a new count.</summary>
+    private void ShowBox()
+    {
+        var foreign = ForeignBox;
+        // Denominations are those of the base currency.
+        foreach (Control control in new Control[] { _denomCap, _cap1000, _cap500, _cap200, _cap100, _n1000, _n500, _n200, _n100 })
+            control.Visible = foreign is null;
+        _n1000.Value = _n500.Value = _n200.Value = _n100.Value = 0;
+        _counted.Value = 0;
+        _countedCap.Text = PopupStyle.Rtl($"المبلغ المعدود ({Symbol})");
+        _reconciliationId = null;
+        _approve.Enabled = false;
+        _expected.Text = PopupStyle.Rtl("الرصيد الدفتري الحالي: "
+            + Money.Format(foreign?.ForeignBalanceMinor ?? _services.Cashbox.GetSnapshot().CurrentBalanceMinor, Symbol));
+        LayoutBody();
+    }
+
+    public void SelectBoxForTests(string financialAccountId) => _box.SelectedIndex = _foreignBoxes.FindIndex(b => b.Id == financialAccountId) + 1;
+    public string ExpectedTextForTests => _expected.Text;
     public void SetCountedForTests(decimal amount) => _counted.Value = amount;
     public void SaveForTests() => Save();
 
@@ -146,8 +187,22 @@ public sealed class CashCountForm : KryptonForm
         var w = Math.Max(200, _body.ClientSize.Width - pad.Horizontal);
         var y = pad.Top;
 
+        if (_foreignBoxes.Count > 0)
+        {
+            _boxCap.SetBounds(x, y, w, _capH);
+            y += _capH + 6;
+            _box.SetBounds(x, y, w, _inputH);
+            y += _inputH + 14;
+        }
+
         _expected.SetBounds(x, y, w, _capH * 2);
         y += (_capH * 2) + 12;
+
+        if (ForeignBox is not null)
+        {
+            PlaceCounted(x, y, w);
+            return;
+        }
 
         _denomCap.SetBounds(x, y, w, _capH);
         y += _capH + 8;
@@ -159,10 +214,13 @@ public sealed class CashCountForm : KryptonForm
         PlaceDenom(2, _cap200, _n200, x, y, w, colW, gap);
         PlaceDenom(3, _cap100, _n100, x, y, w, colW, gap);
         y += _capH + 6 + _inputH + 18;
+        PlaceCounted(x, y, w);
+    }
 
+    private void PlaceCounted(int x, int y, int w)
+    {
         _countedCap.SetBounds(x, y, w, _capH);
-        y += _capH + 6;
-        _counted.SetBounds(x, y, w, _inputH);
+        _counted.SetBounds(x, y + _capH + 6, w, _inputH);
     }
 
     private void PlaceDenom(int indexFromRight, Label caption, KryptonNumericUpDown input, int x, int y, int width, int colW, int gap)
@@ -219,7 +277,8 @@ public sealed class CashCountForm : KryptonForm
             var record = _services.Cashbox.RecordCount(new CashCountRequest
             {
                 CountedMinor = Money.FromDecimal(_counted.Value),
-                DenominationsJson = $"{{\"1000\":{_n1000.Value},\"500\":{_n500.Value},\"200\":{_n200.Value},\"100\":{_n100.Value}}}",
+                FinancialAccountId = ForeignBox?.Id,
+                DenominationsJson = ForeignBox is not null ? null : $"{{\"1000\":{_n1000.Value},\"500\":{_n500.Value},\"200\":{_n200.Value},\"100\":{_n100.Value}}}",
                 IsDayClose = _dayClose,
                 ActingUserId = _services.RequireUserId(),
                 ClientRequestId = Guid.NewGuid().ToString("D"),
@@ -231,8 +290,8 @@ public sealed class CashCountForm : KryptonForm
                 ? ""
                 : $"سند المطابقة: {record.ReconciliationNumber} · ";
             _expected.Text = "\u200F" + rcPrefix
-                + "المتوقع: " + Money.Format(record.ExpectedMinor, _services.CurrentSettings.CurrencySymbol)
-                + " · الفرق: " + Money.Format(record.DifferenceMinor, _services.CurrentSettings.CurrencySymbol);
+                + "المتوقع: " + Money.Format(record.ExpectedMinor, Symbol)
+                + " · الفرق: " + Money.Format(record.DifferenceMinor, Symbol);
             _approve.Enabled = _services.CurrentUser?.Role == UserRoles.Admin;
         }
         catch (Exception ex)

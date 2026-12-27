@@ -1069,6 +1069,7 @@ public sealed class MedicineEditorForm : KryptonForm
         RefreshUnitPriceTips();
     }
 
+    /// <summary>Editable text, so a bare number: the currency is shown in the cell's tooltip.</summary>
     private static string FormatUnitPrice(long? minor) =>
         minor is > 0 ? Money.ToDecimal(minor.Value).ToString("0.00", CultureInfo.InvariantCulture) : "";
 
@@ -1106,6 +1107,7 @@ public sealed class MedicineEditorForm : KryptonForm
         var baseName = BaseName;
         var purchase = Money.FromDecimal(_numPurchasePrice.Value);
         var sale = Money.FromDecimal(_numSalePrice.Value);
+        var currency = _services.CurrentSettings.CurrencySymbol;
         foreach (var row in UnitRows())
         {
             var name = NameOf(row);
@@ -1113,8 +1115,8 @@ public sealed class MedicineEditorForm : KryptonForm
             foreach (var (column, basePrice) in new[] { (PurchasePriceColumn, purchase), (SalePriceColumn, sale) })
             {
                 row.Cells[column].ToolTipText = factor is int f && name.Length > 0
-                    ? $"\u200Fاختياري. فارغ = تلقائي: {Money.ToDecimal(basePrice):0.00} لكل {baseName} × {f} = " +
-                      $"{Money.ToDecimal(PackagingUnitRules.UnitPrice(basePrice, f, null)):0.00} لكل {name}."
+                    ? $"\u200Fاختياري. فارغ = تلقائي: {Money.FormatPlain(basePrice, currency)} لكل {baseName} × {f} = " +
+                      $"{Money.FormatPlain(PackagingUnitRules.UnitPrice(basePrice, f, null), currency)} لكل {name}."
                     : "\u200Fاختياري. اتركه فارغاً ليُحسب تلقائياً من سعر الوحدة الأساسية × المعادل.";
             }
         }

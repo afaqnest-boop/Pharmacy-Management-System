@@ -24,6 +24,10 @@ public sealed class PurchaseReturnForm : KryptonForm
     private readonly Label _lblAccountIssue;
     private readonly List<PaymentAccountOption> _accounts = [];
     private long _previewRefundMinor;
+    private readonly ExchangeFields _exchange;
+    private readonly ExchangeBar _exchangeBar;
+    private TableLayoutPanel _fields = null!;
+    private bool _fillingAccounts;
     private readonly KryptonButton _btnPost = new() { Text = "تسجيل مرتجع المشتريات" };
     private readonly Label _lblHeader;
     private readonly Label _lblPreview;
@@ -49,7 +53,7 @@ public sealed class PurchaseReturnForm : KryptonForm
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Func<string, bool>? ConfirmForTests { get; set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public string PreviewText => _lblPreview.Text;
+    public string PreviewText => PopupStyle.Plain(_lblPreview.Text);
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string StatusMessage { get; private set; } = string.Empty;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -88,7 +92,7 @@ public sealed class PurchaseReturnForm : KryptonForm
         _workspace = services.SupplierAccounts.GetReturnWorkspace(purchaseId);
 
         Text = "مرتجع مشتريات";
-        Size = new Size(980, 680);
+        Size = PopupStyle.FormSize(1080, 700);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
         AppTheme.ConfigureRtlForm(this);
@@ -96,23 +100,29 @@ public sealed class PurchaseReturnForm : KryptonForm
         AppTheme.ApplyFormHeader(this, lightChrome: true);
 
         var purchase = _workspace?.Purchase;
-        var cur = services.CurrentSettings.CurrencySymbol;
+        // A supplier normally gives back at the rate of the invoice itself.
+        _exchange = new ExchangeFields(services.CurrentSettings.CurrencySymbol, currency =>
+            purchase is { IsForeign: true } && ExchangeRules.SameCurrency(purchase.CurrencyCode, currency)
+                ? purchase.ExchangeRate
+                : services.FinancialAccounts.LastRate(currency));
+        _exchangeBar = new ExchangeBar(_exchange, "المبلغ المستلم");
+        var own = purchase?.CurrencyCode ?? services.CurrentSettings.CurrencySymbol;
         _lblHeader = new Label
         {
             Dock = DockStyle.Top,
-            Height = 78,
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextPrimary,
             BackColor = Color.White,
             Padding = new Padding(16, 8, 16, 8),
             TextAlign = ContentAlignment.MiddleRight,
             RightToLeft = RightToLeft.No,
-            Text = purchase is null
+            Text = PopupStyle.Rtl(purchase is null
                 ? "فاتورة المشتريات غير موجودة."
-                : $"\u200Fفاتورة {purchase.InvoiceNumber}  ·  {HumanIdRules.FormatNameWithCode(purchase.SupplierName ?? "—", purchase.SupplierCode)}\n" +
-                  $"الصافي: {Money.Format(purchase.TotalCostMinor, cur)}  ·  المدفوع: {Money.Format(purchase.PaidAmountMinor, cur)}  ·  " +
-                  $"المتبقي القابل للتحصيل: {Money.Format(purchase.CollectibleRemainingMinor, cur)}"
+                : $"فاتورة {purchase.InvoiceNumber}  ·  {HumanIdRules.FormatNameWithCode(purchase.SupplierName ?? "—", purchase.SupplierCode)}\n" +
+                  $"الصافي: {Money.Format(purchase.NativeTotalMinor, own)}  ·  المدفوع: {Money.Format(purchase.NativePaidMinor, own)}  ·  " +
+                  $"المتبقي القابل للتحصيل: {Money.Format(purchase.NativeRemainingMinor, own)}")
         };
+        PopupStyle.AutoHeight(_lblHeader);
 
         _grid = new KryptonDataGridView { Dock = DockStyle.Fill };
         AppTheme.StyleDataGrid(_grid);
@@ -136,61 +146,31 @@ public sealed class PurchaseReturnForm : KryptonForm
         _grid.DataError += (_, e) => e.ThrowException = false;
         _grid.CellEndEdit += (_, _) => RefreshPreview();
 
-        var fields = new Panel { Dock = DockStyle.Bottom, Height = 216, BackColor = Color.White, Padding = new Padding(16, 8, 16, 8) };
-        _txtReason = new KryptonTextBox { Width = 420 };
+        _txtReason = new KryptonTextBox();
         AppTheme.StyleTextBox(_txtReason);
-        var lblReason = new Label { Text = "سبب المرتجع", AutoSize = true, Font = AppTheme.FontBold(9.5f) };
         _cmbMethod = new KryptonComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
         _cmbMethod.Items.AddRange(["—", "نقدي", "بطاقة", "تحويل بنكي", "أخرى"]);
         _cmbMethod.SelectedIndex = 0;
         AppTheme.StyleCombo(_cmbMethod);
         _cmbMethod.SelectedIndexChanged += (_, _) => RefreshPreview();
-        var lblMethod = new Label { Text = "طريقة رد المبلغ", AutoSize = true, Font = AppTheme.FontBold(9.5f) };
         _cmbAccount = new KryptonComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
         AppTheme.StyleCombo(_cmbAccount);
-        var lblAccount = new Label { Text = "الحساب المالي", AutoSize = true, Font = AppTheme.FontBold(9.5f) };
+        _cmbAccount.SelectedIndexChanged += (_, _) => UpdateExchange();
         _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
-        _lblAccountIssue.Width = 280;
+        _lblAccountIssue.Dock = DockStyle.Fill;
         _lblPreview = new Label
         {
             AutoSize = false,
-            Height = 48,
-            Dock = DockStyle.Bottom,
+            Dock = DockStyle.Fill,
             Font = AppTheme.FontRegular(10f),
             ForeColor = AppTheme.TextPrimary,
             TextAlign = ContentAlignment.MiddleRight,
             RightToLeft = RightToLeft.No
         };
-        AppTheme.StyleSuccessButton(_btnPost, 10f);
+        AppTheme.StylePrimaryButton(_btnPost, 10.5f);
         _btnPost.Enabled = CanPost;
         _btnPost.Click += (_, _) => Post();
-        var row = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 72,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false,
-            RightToLeft = RightToLeft.No
-        };
-        row.Controls.Add(_btnPost);
-        row.Controls.Add(_cmbMethod);
-        row.Controls.Add(lblMethod);
-        row.Controls.Add(_txtReason);
-        row.Controls.Add(lblReason);
-        var accountRow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 48,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false,
-            RightToLeft = RightToLeft.No
-        };
-        accountRow.Controls.Add(_cmbAccount);
-        accountRow.Controls.Add(lblAccount);
-        accountRow.Controls.Add(_lblAccountIssue);
-        fields.Controls.Add(_lblPreview);
-        fields.Controls.Add(accountRow);
-        fields.Controls.Add(row);
+        var fields = BuildFields();
 
         var host = AppTheme.ClientHost(this);
         host.Controls.Add(_grid);
@@ -205,9 +185,66 @@ public sealed class PurchaseReturnForm : KryptonForm
         host.Controls.Add(_lblHeader);
         // Refund fields and the post button stay pinned below the scrolling lines.
         var bodyScroll = GridPageScrollHost.Wrap(host, [fields], _grid);
-        Shown += (_, _) => bodyScroll.GrowFormToFit(this);
+        Shown += (_, _) =>
+        {
+            AppTheme.ApplyFormHeader(this, lightChrome: true);
+            bodyScroll.GrowFormToFit(this);
+        };
+        PopupStyle.PrepareGrid(_grid, openOnDoubleClick: false);
         LoadLines();
+        PopupStyle.FitColumns(_grid, "Medicine", "Note");
         RefreshPreview();
+    }
+
+    /// <summary>Reason, refund method and account side by side under their captions, then the totals beside the post button.</summary>
+    private TableLayoutPanel BuildFields()
+    {
+        var inputH = AppTheme.InputHeight();
+        var fields = new TableLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            BackColor = Color.White,
+            Padding = new Padding(16, 6, 16, 10),
+            ColumnCount = 3,
+            RowCount = 4,
+            // Left to right on purpose: Krypton clips the last letter of button text in a mirrored table.
+            RightToLeft = RightToLeft.No
+        };
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
+        foreach (var height in new[] { 34, inputH + 4, 30, inputH + 8 })
+            fields.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+        fields.Height = 34 + inputH + 4 + 30 + inputH + 8 + fields.Padding.Vertical;
+
+        void Field(string caption, Control input, int column)
+        {
+            var label = PopupStyle.Caption(caption);
+            label.Dock = DockStyle.Fill;
+            label.TextAlign = ContentAlignment.MiddleRight;
+            label.Margin = new Padding(column == 0 ? 0 : 12, 0, 0, 0);
+            input.Dock = DockStyle.Fill;
+            input.Margin = new Padding(column == 0 ? 0 : 12, 0, 0, 4);
+            fields.Controls.Add(label, column, 0);
+            fields.Controls.Add(input, column, 1);
+        }
+
+        Field("سبب المرتجع", _txtReason, 2);
+        Field("طريقة رد المبلغ", _cmbMethod, 1);
+        Field("الحساب المالي", _cmbAccount, 0);
+        var notes = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Color.White };
+        notes.Controls.Add(_lblAccountIssue);
+        notes.Controls.Add(_exchangeBar);
+        fields.Controls.Add(notes, 0, 2);
+        fields.SetColumnSpan(notes, 3);
+        _fields = fields;
+        fields.Controls.Add(_lblPreview, 0, 3);
+        fields.SetColumnSpan(_lblPreview, 2);
+        _btnPost.Anchor = AnchorStyles.Right;
+        _btnPost.Size = new Size(260, inputH);
+        _btnPost.Margin = new Padding(12, 4, 0, 4);
+        fields.Controls.Add(_btnPost, 2, 3);
+        return fields;
     }
 
     public void SetReturnQuantity(int lineIndex, int quantity)
@@ -231,6 +268,7 @@ public sealed class PurchaseReturnForm : KryptonForm
     {
         if (_workspace is null) return;
         _pager.Bind(_workspace.Lines.Count);
+        _pager.Visible = _workspace.Lines.Count > _pager.PageSize;
         _grid.Rows.Clear();
         foreach (var line in _pager.CurrentSlice(_workspace.Lines))
         {
@@ -265,7 +303,7 @@ public sealed class PurchaseReturnForm : KryptonForm
         _btnPost.Enabled = CanPost;
         if (_workspace is null)
         {
-            _lblPreview.Text = "فاتورة المشتريات غير موجودة.";
+            _lblPreview.Text = PopupStyle.Rtl("فاتورة المشتريات غير موجودة.");
             _previewRefundMinor = 0;
             RefreshAccounts();
             return;
@@ -275,7 +313,7 @@ public sealed class PurchaseReturnForm : KryptonForm
 
         if (!IsActiveAdmin)
         {
-            _lblPreview.Text = "يمكن عرض المرتجع. تسجيل مرتجع المشتريات متاح للمدير النشط فقط.";
+            _lblPreview.Text = PopupStyle.Rtl("يمكن عرض المرتجع. تسجيل مرتجع المشتريات متاح للمدير النشط فقط.");
             _btnPost.Enabled = false;
             _previewRefundMinor = 0;
             RefreshAccounts();
@@ -287,14 +325,18 @@ public sealed class PurchaseReturnForm : KryptonForm
             var calculation = PurchaseReturnRules.Calculate(BuildState(), ReadRequests(), MethodCode(_cmbMethod.SelectedIndex));
             _previewRefundMinor = calculation.RefundMinor;
             var cur = _services.CurrentSettings.CurrencySymbol;
-            _lblPreview.Text =
+            var purchase = _workspace.Purchase;
+            var debt = purchase.IsForeign
+                ? Money.Format(ExchangeRules.ForeignShare(purchase.CollectibleRemainingMinor, purchase.NativeRemainingMinor, calculation.DebtReliefMinor), purchase.CurrencyCode)
+                : Money.Format(calculation.DebtReliefMinor, cur);
+            _lblPreview.Text = PopupStyle.Rtl(
                 $"قيمة البضاعة: {Money.Format(calculation.MerchandiseValueMinor, cur)}  ·  " +
-                $"إلغاء الدين: {Money.Format(calculation.DebtReliefMinor, cur)}  ·  " +
-                $"المبلغ المرتجع: {Money.Format(calculation.RefundMinor, cur)}";
+                $"إلغاء الدين: {debt}  ·  " +
+                $"المبلغ المرتجع: {Money.Format(calculation.RefundMinor, cur)}");
         }
         catch (ArgumentException ex)
         {
-            _lblPreview.Text = ex.Message;
+            _lblPreview.Text = PopupStyle.Rtl(ex.Message);
             try
             {
                 _previewRefundMinor = PurchaseReturnRules.Calculate(BuildState(), ReadRequests(), PaymentMethods.Cash).RefundMinor;
@@ -311,14 +353,27 @@ public sealed class PurchaseReturnForm : KryptonForm
     private void RefreshAccounts()
     {
         var needsAccount = CanPost && _previewRefundMinor > 0;
-        _accounts.Clear();
-        if (needsAccount)
-        {
-            var method = MethodCode(_cmbMethod.SelectedIndex) ?? PaymentMethods.Cash;
-            _accounts.AddRange(PaymentAccountUi.Load(_services, method));
-        }
-        PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, needsAccount);
+        _fillingAccounts = true;
+        PaymentAccountUi.Reload(_services, _cmbAccount, _accounts, _lblAccountIssue,
+            MethodCode(_cmbMethod.SelectedIndex) ?? PaymentMethods.Cash, needsAccount);
+        _fillingAccounts = false;
+        UpdateExchange();
     }
+
+    private void UpdateExchange()
+    {
+        if (_fillingAccounts || _fields is null)
+            return;
+        _exchangeBar.Update(null, PaymentAccountUi.Selected(_cmbAccount, _accounts)?.CurrencyCode, _previewRefundMinor);
+        var height = _exchange.Needed ? AppTheme.InputHeight() + 8 : 30;
+        var added = height - (int)_fields.RowStyles[2].Height;
+        if (added == 0)
+            return;
+        _fields.RowStyles[2].Height = height;
+        _fields.Height += added;
+    }
+
+    public void SetRateForTests(decimal rate) => _exchange.Rate.Value = rate;
 
     private void Post()
     {
@@ -346,6 +401,8 @@ public sealed class PurchaseReturnForm : KryptonForm
                 : null;
             if (calculation.RefundMinor > 0 && string.IsNullOrWhiteSpace(accountId))
                 throw new InvalidOperationException(FinancialAccountPaymentRules.NoEligibleAccountMessage);
+            if (calculation.RefundMinor > 0 && _exchange.ConvertedMinor is <= 0)
+                throw new InvalidOperationException(ExchangeUi.RateMissing);
 
             var record = _services.SupplierAccounts.PostReturn(new PurchaseReturnRequest
             {
@@ -355,6 +412,7 @@ public sealed class PurchaseReturnForm : KryptonForm
                 Reason = _txtReason.Text,
                 RefundMethod = MethodCode(_cmbMethod.SelectedIndex),
                 FinancialAccountId = accountId,
+                RefundForeignMinor = accountId is null ? null : _exchange.ConvertedMinor,
                 Lines = requests
             });
             _posted = true;

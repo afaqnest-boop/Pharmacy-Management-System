@@ -11,6 +11,8 @@ public sealed class ResolvedPaymentAccount
     public string? FinancialAccountId { get; init; }
     public string AccountCode { get; init; } = string.Empty;
     public string PaymentMethod { get; init; } = PaymentMethods.Cash;
+    /// <summary>Currency of a foreign account, or null.</summary>
+    public string? CurrencyCode { get; init; }
 }
 
 /// <summary>
@@ -25,7 +27,8 @@ public static class FinancialAccountPaymentResolver
         string paymentMethod,
         string? financialAccountId,
         long amountMinor,
-        bool outgoing)
+        bool outgoing,
+        bool allowForeign = false)
     {
         var method = string.IsNullOrWhiteSpace(paymentMethod) ? PaymentMethods.Cash : paymentMethod.Trim();
         if (!TablesReady(conn, tx))
@@ -60,15 +63,21 @@ public static class FinancialAccountPaymentResolver
             method,
             amountMinor,
             outgoing,
-            CurrencySymbol(conn, tx));
+            LedgerWriter.CurrencySymbol(conn, tx),
+            allowForeign);
+        if (account.IsForeign && !LedgerWriter.IsEnabled(conn, tx))
+            throw new InvalidOperationException(ExchangeRules.AccountingDisabledMessage);
 
         return new ResolvedPaymentAccount
         {
             FinancialAccountId = account.Id,
             AccountCode = account.AccountCode,
-            PaymentMethod = method
+            PaymentMethod = method,
+            CurrencyCode = account.CurrencyCode
         };
     }
+
+    public const string RefundForeignRequiredMessage = "أدخل مبلغ الرد بعملة الحساب المختار.";
 
     /// <summary>Refunds with no cash movement do not need a financial account.</summary>
     public static ResolvedPaymentAccount? ResolveRefund(
@@ -77,12 +86,18 @@ public static class FinancialAccountPaymentResolver
         string? refundMethod,
         string? financialAccountId,
         long refundMinor,
-        bool outgoing)
+        bool outgoing,
+        long? refundForeignMinor = null)
     {
         if (refundMinor <= 0)
             return null;
         var method = string.IsNullOrWhiteSpace(refundMethod) ? PaymentMethods.Other : refundMethod.Trim();
-        return Resolve(conn, tx, method, financialAccountId, refundMinor, outgoing);
+        var resolved = Resolve(conn, tx, method, financialAccountId, refundMinor, outgoing, allowForeign: true);
+        if (resolved.CurrencyCode is null && refundForeignMinor is not null)
+            throw new ArgumentException("حساب الرد بالعملة الأساسية، ولا يحتاج مبلغاً أجنبياً.");
+        if (resolved.CurrencyCode is not null && refundForeignMinor is not > 0)
+            throw new ArgumentException(RefundForeignRequiredMessage);
+        return resolved;
     }
 
     public static string MoneyAccountCode(
@@ -142,7 +157,4 @@ public static class FinancialAccountPaymentResolver
             throw new InvalidOperationException(FinancialAccountPaymentRules.LedgerInvalidMessage);
         return (reader.GetInt32(0) == 1, reader.GetInt32(1) == 1, reader.GetString(2));
     }
-
-    private static string? CurrencySymbol(SqliteConnection conn, SqliteTransaction tx) =>
-        LedgerWriter.ReadSetting(conn, tx, "CurrencySymbol");
 }

@@ -173,6 +173,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
                 CopyInvoiceNumberAt(e.RowIndex);
         };
         _grid.SelectionChanged += (_, _) => UpdateButtons();
+        GridCopyHelper.Attach(_grid);
         _grid.CellDoubleClick += (_, e) =>
         {
             if (e.RowIndex >= 0 && !OverCopyIconAtCursor(e.ColumnIndex, e.RowIndex))
@@ -581,7 +582,8 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
             return;
         }
 
-        ReceiptPrinter.PrintOrPreview(fresh, _services.CurrentSettings, previewOnly: false, owner: FindForm());
+        var printed = ReceiptPrinter.PrintOrPreview(fresh, _services.CurrentSettings, previewOnly: false, owner: FindForm());
+        _services.LogReprint(fresh.InvoiceNumber, printed);
     }
 
     private void CenterFilterRow()

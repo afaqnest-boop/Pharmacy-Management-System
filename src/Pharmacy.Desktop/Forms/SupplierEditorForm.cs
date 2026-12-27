@@ -21,6 +21,12 @@ public sealed class SupplierEditorForm : KryptonForm
     private readonly KryptonTextBox _txtNotes = new();
     private readonly Label _lblOpeningBalance = new();
     private readonly KryptonNumericUpDown _numOpeningBalance = new();
+    private readonly Label _lblForeignOpening = new();
+    private readonly KryptonComboBox _cmbForeign = new();
+    private readonly KryptonNumericUpDown _numForeign = ExchangeUi.AmountBox();
+    private readonly Label _lblForeignRate = new();
+    private readonly KryptonNumericUpDown _numForeignRate = ExchangeUi.RateBox();
+    private IReadOnlyList<CurrencyOption> _foreign = [];
     private readonly KryptonButton _btnSave = new() { Text = "حفظ" };
     private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
     private readonly Panel _body = new();
@@ -39,6 +45,13 @@ public sealed class SupplierEditorForm : KryptonForm
             _numOpeningBalance.Value = openingBalance;
     }
 
+    public void FillForeignForTests(string currency, decimal amount, decimal rate)
+    {
+        _cmbForeign.SelectedIndex = _foreign.ToList().FindIndex(c => CurrencyCatalog.Same(c.Symbol, currency)) + 1;
+        _numForeign.Value = amount;
+        _numForeignRate.Value = rate;
+    }
+
     public void SaveForTests() => Save();
 
     public SupplierEditorForm(AppServices services, Supplier? existing = null)
@@ -47,7 +60,7 @@ public sealed class SupplierEditorForm : KryptonForm
         _existing = existing;
 
         Text = existing is null ? "إضافة مورد جديد" : "تعديل المورد";
-        Size = new Size(520, 720);
+        Size = new Size(520, 800);
         MinimumSize = new Size(500, 640);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -109,6 +122,37 @@ public sealed class SupplierEditorForm : KryptonForm
             }
         }
 
+        // One opening balance per currency: those already recorded are listed instead of offered again.
+        var recorded = existing is null ? [] : _services.SupplierAccounts.GetOpeningBalances(existing.Id).Where(o => o.CurrencyCode is not null).ToList();
+        _foreign = ExchangeUi.Foreign(_services.CurrentSettings).Where(c => !recorded.Any(o => CurrencyCatalog.Same(o.CurrencyCode, c.Symbol))).ToList();
+        StyleFieldLabel(_lblForeignOpening, PopupStyle.Rtl("رصيد افتتاحي بعملة أخرى — اختياري"
+            + (recorded.Count == 0 ? "" : " · المسجل: " + string.Join("، ", recorded.Select(o => Money.Format(o.NativeAmountMinor, o.CurrencyCode))))));
+        StyleFieldLabel(_lblForeignRate, "");
+        AppTheme.StyleCombo(_cmbForeign);
+        _cmbForeign.RightToLeft = RightToLeft.No;
+        _cmbForeign.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
+        _cmbForeign.DropDownStyle = ComboBoxStyle.DropDownList;
+        _cmbForeign.AccessibleName = "عملة الرصيد الافتتاحي الآخر";
+        _cmbForeign.Items.Add("بدون");
+        foreach (var currency in _foreign)
+            _cmbForeign.Items.Add(currency.ToString());
+        _cmbForeign.SelectedIndex = 0;
+        _cmbForeign.SelectedIndexChanged += (_, _) =>
+        {
+            if (ExchangeUi.Selected(_cmbForeign, _foreign) is { } symbol)
+                ExchangeUi.Set(_numForeignRate, _services.FinancialAccounts.LastRate(symbol) ?? 0);
+            // The list is still closing here; moving or resizing it now can crash inside Windows, so wait until it is done.
+            if (IsHandleCreated)
+                BeginInvoke(LayoutBody);
+            else
+                LayoutBody();
+        };
+
+        _body.Controls.Add(_lblForeignOpening);
+        _body.Controls.Add(_cmbForeign);
+        _body.Controls.Add(_numForeign);
+        _body.Controls.Add(_lblForeignRate);
+        _body.Controls.Add(_numForeignRate);
         _body.Controls.Add(_lblSubtitle);
         _body.Controls.Add(_lblName);
         _body.Controls.Add(_txtName);
@@ -176,7 +220,8 @@ public sealed class SupplierEditorForm : KryptonForm
             viewW += SystemInformation.VerticalScrollBarWidth;
         var w = Math.Max(40, viewW - pad.Horizontal);
         var x = pad.Left;
-        var y = pad.Top;
+        // Scrolled content keeps its offset when it is laid out again.
+        var y = pad.Top + _body.AutoScrollPosition.Y;
         const int labelH = 28;
         const int gapLabelField = 8;
         const int gapFields = 16;
@@ -211,7 +256,22 @@ public sealed class SupplierEditorForm : KryptonForm
         Place(_lblNotes, _txtNotes);
         Place(_lblOpeningBalance, _numOpeningBalance);
 
-        _body.AutoScrollMinSize = new Size(0, y + pad.Bottom);
+        // Currency on the right, its amount beside it.
+        var foreign = ExchangeUi.Selected(_cmbForeign, _foreign);
+        _numForeign.Visible = _lblForeignRate.Visible = _numForeignRate.Visible = foreign is not null;
+        _lblForeignOpening.SetBounds(x, y, w, labelH);
+        y += labelH + gapLabelField;
+        var half = (w - 12) / 2;
+        _cmbForeign.SetBounds(foreign is null ? x : x + half + 12, y, foreign is null ? w : w - half - 12, inputH);
+        _numForeign.SetBounds(x, y, half, inputH);
+        y += inputH + gapFields;
+        if (foreign is not null)
+        {
+            _lblForeignRate.Text = ExchangeUi.RateCaption(foreign, _services.CurrentSettings.CurrencySymbol);
+            Place(_lblForeignRate, _numForeignRate);
+        }
+
+        _body.AutoScrollMinSize = new Size(0, y - _body.AutoScrollPosition.Y + pad.Bottom);
     }
 
     private void LayoutFooter(int btnH)
@@ -256,6 +316,9 @@ public sealed class SupplierEditorForm : KryptonForm
             supplier.Address = string.IsNullOrWhiteSpace(_txtAddress.Text) ? null : _txtAddress.Text.Trim();
             supplier.Notes = string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim();
             supplier.OpeningBalanceMinor = _numOpeningBalance.Enabled ? Money.FromDecimal(_numOpeningBalance.Value) : 0;
+            supplier.ForeignOpenings = ExchangeUi.Selected(_cmbForeign, _foreign) is { } symbol
+                ? [new SupplierForeignOpening { CurrencyCode = symbol, AmountMinor = Money.FromDecimal(_numForeign.Value), ExchangeRate = _numForeignRate.Value }]
+                : [];
             SavedSupplier = _services.SupplierAccounts.RegisterOrUpdate(supplier, _services.RequireUserId());
             DialogResult = DialogResult.OK;
             Close();

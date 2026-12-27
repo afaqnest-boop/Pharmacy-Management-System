@@ -164,6 +164,8 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
                 e.ToolTipText = $"\u200F{row.Cells["Name"].Value}\n{UtcClock.FormatLocalDateTime(session.CountDateUtc)}";
         };
         _gridSessions.SelectionChanged += (_, _) => LoadSelectedSession();
+        // A click already opens the session, so details stay on the right-click menu.
+        GridCopyHelper.Attach(_gridSessions, hiddenColumns: ["Date", "Status"]);
         sessionsCard.Controls.Add(_gridSessions);
         _sessionsPager = CapturedGridPager.Attach(sessionsCard, _gridSessions);
         _sessionsPager.PageChanged += (_, _) => LoadSelectedSession();
@@ -265,6 +267,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             if (e.RowIndex >= 0 && _gridLines.Columns[e.ColumnIndex].Name == CompositeColumn)
                 EditComposite(_gridLines.Rows[e.RowIndex]);
         };
+        GridCopyHelper.Attach(_gridLines, hiddenColumns: ["Code", "Batch"]);
         _linesPager = new GridPagerBar();
         _pagerHeight = _linesPager.Height;
         _linesPager.PageChanged += (_, _) =>
@@ -923,7 +926,9 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         {
             CopyNotesFromGrid();
             var stamp = variancesOnly.Value ? "جرد-فروق" : "جرد-كامل";
-            ReportExportHelper.ExportTableToCsv(BuildCountVarianceReport(variancesOnly.Value), stamp, FindForm());
+            var table = BuildCountVarianceReport(variancesOnly.Value);
+            if (ReportExportHelper.ExportTableToCsv(table, stamp, FindForm()))
+                _services.LogExport($"تقرير الجرد {_active.SessionNumber}", table.Rows.Count);
         }
         catch (Exception ex)
         {
@@ -989,7 +994,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     {
         if (_active is null)
             throw new InvalidOperationException("اختر جلسة جرد أولاً.");
-        return InventoryExportTables.BuildCountVarianceReport(_active, _lines, variancesOnly);
+        return InventoryExportTables.BuildCountVarianceReport(_active, _lines, variancesOnly, _services.CurrentSettings.CurrencySymbol);
     }
 
     public void SelectSessionForTests(string sessionId)

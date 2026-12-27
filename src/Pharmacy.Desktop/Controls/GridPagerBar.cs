@@ -69,9 +69,9 @@ public sealed class GridPagerBar : Panel
         var minBtnW = TextRenderer.MeasureText("السابق", AppTheme.FontBold(10.5f)).Width + 24;
         flow.Layout += (_, _) =>
         {
-            var room = (flow.ClientSize.Width - _label.Width - 24) / 2;
+            var room = (flow.ClientSize.Width - _label.Width - 40) / 2;
             var width = Math.Clamp(room, Math.Min(minBtnW, btnW), btnW);
-            if (_btnPrev.Width == width)
+            if (_btnPrev.Width == width && _btnNext.Width == width)
                 return;
             foreach (var btn in new[] { _btnPrev, _btnNext })
             {

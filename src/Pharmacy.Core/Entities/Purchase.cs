@@ -21,6 +21,21 @@ public sealed class Purchase
     /// <summary>Debt cancelled by posted supplier returns. PaidAmountMinor is not reduced.</summary>
     public long ReturnDebtCancelledMinor { get; set; }
     public long CollectibleRemainingMinor => Math.Max(0, RemainingMinor - ReturnDebtCancelledMinor);
+    /// <summary>
+    /// Currency the supplier invoice is owed in, or null for the base currency. The plain amounts above are always in
+    /// the base currency, valued at <see cref="ExchangeRate"/>; the Foreign ones are what the supplier is really owed.
+    /// </summary>
+    public string? CurrencyCode { get; set; }
+    public decimal? ExchangeRate { get; set; }
+    public long ForeignTotalMinor { get; set; }
+    public long ForeignPaidMinor { get; set; }
+    public long ForeignDebtCancelledMinor { get; set; }
+    public bool IsForeign => CurrencyCode is not null;
+    public long NativeTotalMinor => IsForeign ? ForeignTotalMinor : TotalCostMinor;
+    public long NativePaidMinor => IsForeign ? ForeignPaidMinor : PaidAmountMinor;
+    public long NativeDebtCancelledMinor => IsForeign ? ForeignDebtCancelledMinor : ReturnDebtCancelledMinor;
+    /// <summary>What is still owed, in the invoice currency.</summary>
+    public long NativeRemainingMinor => Math.Max(0, NativeTotalMinor - NativePaidMinor - NativeDebtCancelledMinor);
     public string PaymentStatus { get; set; } = PurchasePaymentStatuses.Unpaid;
     public string? PaymentMethod { get; set; }
     /// <summary>Account used for invoice payments. Null when unpaid or when every payment is historical.</summary>
@@ -51,6 +66,8 @@ public sealed class PurchaseItem
     public long UnitCostMinor { get; set; }
     public long UnitSalePriceMinor { get; set; }
     public long LineTotalMinor { get; set; }
+    /// <summary>Line total in the invoice currency, when that is a foreign one.</summary>
+    public long? ForeignLineTotalMinor { get; set; }
     public string? PackagingUnitNameAr { get; set; }
     public int? PackagingQty { get; set; }
     public int PackagingFactor { get; set; } = 1;
@@ -83,6 +100,11 @@ public sealed class PurchaseCreateRequest
     /// <summary>Method for the initial amount paid at receive. Defaults to Cash.</summary>
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
     public string? FinancialAccountId { get; set; }
+    /// <summary>Foreign invoice currency. Item costs, discount and paid amount are then in it; sale prices stay in the base currency.</summary>
+    public string? CurrencyCode { get; set; }
+    public decimal ExchangeRate { get; set; }
+    /// <summary>What leaves the paying account in its own currency, when that differs from the invoice currency.</summary>
+    public long? PaidFromAccountMinor { get; set; }
     /// <summary>Optional idempotency key to prevent duplicate stock increases on double-submit.</summary>
     public string? ClientRequestId { get; set; }
     public List<PurchaseCreateItemRequest> Items { get; set; } = [];

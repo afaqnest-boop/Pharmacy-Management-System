@@ -29,6 +29,20 @@ public static class PostingRules
         return Compact(lines);
     }
 
+    /// <summary>
+    /// Foreign money received at its base value. What exceeds the applied amount left the base cash drawer as change.
+    /// </summary>
+    public static List<JournalLineDraft> ForeignSalePayment(
+        long amountMinor, long changeMinor, long foreignMinor, string method, string? customerId, string moneyAccountCode, string? changeAccountCode)
+    {
+        var lines = new List<JournalLineDraft>();
+        var party = customerId is null ? null : "Customer";
+        Add(lines, moneyAccountCode, checked(amountMinor + changeMinor), 0, method, party, customerId, "تحصيل بيع");
+        Add(lines, AccountCodes.Receivables, 0, amountMinor, method, party, customerId, "تخفيض ذمم العملاء");
+        Add(lines, changeAccountCode ?? AccountCodes.Cash, 0, changeMinor, PaymentMethods.Cash, memo: "باقٍ للعميل");
+        return WithForeign(Compact(lines), moneyAccountCode, foreignMinor);
+    }
+
     public static List<JournalLineDraft> Reverse(IReadOnlyList<JournalLineDraft> original)
     {
         return original.Select(line => new JournalLineDraft
@@ -39,7 +53,9 @@ public static class PostingRules
             PaymentMethod = line.PaymentMethod,
             PartyType = line.PartyType,
             PartyId = line.PartyId,
-            Memo = line.Memo
+            Memo = line.Memo,
+            CurrencyCode = line.CurrencyCode,
+            ForeignMinor = -line.ForeignMinor
         }).ToList();
     }
 
@@ -263,6 +279,68 @@ public static class PostingRules
         }
 
         return Compact(lines);
+    }
+
+    /// <summary>
+    /// Transfer where at least one side is foreign. <paramref name="baseMinor"/> is what enters the destination;
+    /// posting takes the source out at its own cost and books the difference.
+    /// </summary>
+    public static List<JournalLineDraft> CurrencyTransfer(
+        string fromCode, string fromMethod, long? foreignOut,
+        string toCode, string toMethod, long? foreignIn,
+        long baseMinor)
+    {
+        var lines = FinancialTransfer(fromCode, fromMethod, toCode, toMethod, baseMinor);
+        if (foreignOut is { } sent)
+            WithForeign(lines, fromCode, sent);
+        if (foreignIn is { } received)
+            WithForeign(lines, toCode, received);
+        return lines;
+    }
+
+    /// <summary>
+    /// Clears a supplier debt carried at <paramref name="releasedMinor"/> with a different base amount: paying less than
+    /// the debt was recorded at is a gain, paying more is a loss.
+    /// </summary>
+    public static List<JournalLineDraft> SettleForeignDebt(
+        long releasedMinor, long paidBaseMinor, string method, string? supplierId, string moneyAccountCode)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.Payables, releasedMinor, 0, partyType: supplierId is null ? null : "Supplier", partyId: supplierId, memo: "سداد مورد");
+        Add(lines, moneyAccountCode, 0, paidBaseMinor, method, memo: "سداد مورد");
+        if (releasedMinor != paidBaseMinor)
+            lines.Add(ExchangeDifference(releasedMinor - paidBaseMinor));
+        return Compact(lines);
+    }
+
+    /// <summary>One line on the exchange gain (positive) or loss (negative) account.</summary>
+    public static JournalLineDraft ExchangeDifference(long gainMinor) => gainMinor > 0
+        ? new JournalLineDraft { AccountCode = AccountCodes.ExchangeGain, CreditMinor = gainMinor, Memo = "ربح فرق صرف" }
+        : new JournalLineDraft { AccountCode = AccountCodes.ExchangeLoss, DebitMinor = -gainMinor, Memo = "خسارة فرق صرف" };
+
+    /// <summary>Marks the lines of one account with their foreign amount, signed by side.</summary>
+    public static List<JournalLineDraft> WithForeign(List<JournalLineDraft> lines, string accountCode, long foreignMinor)
+    {
+        foreach (var line in lines.Where(l => l.AccountCode == accountCode))
+            line.ForeignMinor = line.DebitMinor > 0 ? foreignMinor : -foreignMinor;
+        return lines;
+    }
+
+    /// <summary>Shortage or surplus of a foreign cash account, already valued in the base currency.</summary>
+    public static List<JournalLineDraft> ForeignReconciliation(string accountCode, long foreignDifference, long baseMinor)
+    {
+        var lines = new List<JournalLineDraft>();
+        if (foreignDifference < 0)
+        {
+            Add(lines, AccountCodes.CashShort, baseMinor, 0, PaymentMethods.Cash, memo: "عجز الصندوق");
+            Add(lines, accountCode, 0, baseMinor, PaymentMethods.Cash, memo: "تسوية عجز");
+        }
+        else
+        {
+            Add(lines, accountCode, baseMinor, 0, PaymentMethods.Cash, memo: "تسوية زيادة");
+            Add(lines, AccountCodes.CashOver, 0, baseMinor, PaymentMethods.Cash, memo: "زيادة الصندوق");
+        }
+        return WithForeign(Compact(lines), accountCode, Math.Abs(foreignDifference));
     }
 
     /// <summary>Asset-to-asset move: debit destination, credit source. Never touches income or expense.</summary>

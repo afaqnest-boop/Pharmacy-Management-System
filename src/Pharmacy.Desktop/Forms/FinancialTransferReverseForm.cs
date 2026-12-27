@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Krypton.Toolkit;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
+using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Theme;
 
 namespace Pharmacy.Desktop.Forms;
@@ -58,7 +59,7 @@ public sealed class FinancialTransferReverseForm : KryptonForm
         _txtReason.MaxLength = FinancialTransferRules.MaxReasonLength;
         _txtReason.TextChanged += (_, _) => _btnSave.Enabled = _txtReason.Text.Trim().Length > 0;
 
-        var amount = Money.Format(transfer.AmountMinor, currency);
+        var amount = FinancialTransfersPanel.Amount(transfer, currency);
         _lblSummary.Text = "\u200F" + string.Join(Environment.NewLine,
             $"التحويل: {transfer.TransferNumber} بتاريخ {transfer.BusinessDate}",
             $"من: {transfer.FromAccountName}",
@@ -149,7 +150,7 @@ public sealed class FinancialTransferReverseForm : KryptonForm
         if (askConfirmation)
         {
             var answer = AppTheme.ShowRtlMessage(this,
-                $"عكس التحويل {_transfer.TransferNumber} بمبلغ {Money.Format(_transfer.AmountMinor, _currency)}؟",
+                $"عكس التحويل {_transfer.TransferNumber} بمبلغ {FinancialTransfersPanel.Amount(_transfer, _currency)}؟",
                 "تأكيد العكس", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (answer != DialogResult.Yes)
                 return false;

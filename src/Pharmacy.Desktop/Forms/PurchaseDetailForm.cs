@@ -31,14 +31,14 @@ public sealed class PurchaseDetailForm : KryptonForm
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool CanPrint => SelectedReturn() is not null;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public string HeaderText => _lblHeader.Text;
+    public string HeaderText => PopupStyle.Plain(_lblHeader.Text);
 
     public PurchaseDetailForm(AppServices services, string purchaseId)
     {
         _services = services;
         _purchaseId = purchaseId;
         Text = "تفاصيل فاتورة المشتريات";
-        Size = new Size(980, 700);
+        Size = PopupStyle.FormSize(1080, 740);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
         AppTheme.ConfigureRtlForm(this);
@@ -48,7 +48,6 @@ public sealed class PurchaseDetailForm : KryptonForm
         _lblHeader = new Label
         {
             Dock = DockStyle.Top,
-            Height = 114,
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.TextPrimary,
             BackColor = Color.White,
@@ -56,6 +55,7 @@ public sealed class PurchaseDetailForm : KryptonForm
             TextAlign = ContentAlignment.TopRight,
             RightToLeft = RightToLeft.No
         };
+        PopupStyle.AutoHeight(_lblHeader);
 
         _gridLines = CreateGrid();
         _gridLines.Columns.Add("Medicine", "الصنف");
@@ -75,18 +75,21 @@ public sealed class PurchaseDetailForm : KryptonForm
         _gridReturns.Columns.Add("Account", "الحساب المالي");
         _gridReturns.Columns.Add("User", "سجّله");
 
-        var linesHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8) };
+        var linesHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8), BackColor = Color.White };
         linesHost.Controls.Add(_gridLines);
-        _linesPager = CapturedGridPager.Attach(linesHost, _gridLines);
-        var returnsHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8) };
+        _linesPager = CapturedGridPager.Attach(linesHost, _gridLines, hideWhenSinglePage: true);
+        var returnsHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8), BackColor = Color.White };
         returnsHost.Controls.Add(_gridReturns);
-        _returnsPager = CapturedGridPager.Attach(returnsHost, _gridReturns);
+        _returnsPager = CapturedGridPager.Attach(returnsHost, _gridReturns, hideWhenSinglePage: true);
         var tabs = new PharmacyTabHost { Dock = DockStyle.Fill };
         tabs.AddPage("بنود الفاتورة", linesHost);
         tabs.AddPage("المرتجعات", returnsHost);
+        tabs.UseDialogLayout();
+        PopupStyle.PrepareGrid(_gridLines, openOnDoubleClick: true);
+        PopupStyle.PrepareGrid(_gridReturns, openOnDoubleClick: true);
 
         var footer = new Panel { Dock = DockStyle.Bottom, Height = 64, BackColor = Color.White, Padding = new Padding(12) };
-        AppTheme.StyleSuccessButton(_btnReturn, 10f);
+        AppTheme.StylePrimaryButton(_btnReturn, 10f);
         AppTheme.StyleSecondaryButton(_btnPrint, 10f);
         AppTheme.StyleSecondaryButton(_btnClose, 10f);
         _btnReturn.Click += (_, _) => OpenReturn();
@@ -102,7 +105,11 @@ public sealed class PurchaseDetailForm : KryptonForm
         host.Controls.Add(footer);
         host.Controls.Add(_lblHeader);
         var bodyScroll = GridPageScrollHost.Wrap(host, [footer], _gridLines, _gridReturns);
-        Shown += (_, _) => bodyScroll.GrowFormToFit(this);
+        Shown += (_, _) =>
+        {
+            AppTheme.ApplyFormHeader(this, lightChrome: true);
+            bodyScroll.GrowFormToFit(this);
+        };
         Reload();
     }
 
@@ -151,12 +158,14 @@ public sealed class PurchaseDetailForm : KryptonForm
         var supplierLabel = string.IsNullOrWhiteSpace(purchase.SupplierName)
             ? "—"
             : HumanIdRules.FormatNameWithCode(purchase.SupplierName, purchase.SupplierCode);
-        _lblHeader.Text =
-            $"\u200Fفاتورة {purchase.InvoiceNumber}  ·  {supplierLabel}  ·  {UtcClock.FormatLocalDateTime(purchase.PurchaseDateUtc)}\n" +
-            $"الصافي: {Money.Format(purchase.TotalCostMinor, cur)}  ·  المدفوع: {Money.Format(purchase.PaidAmountMinor, cur)}  ·  " +
+        var own = purchase.CurrencyCode ?? cur;
+        _lblHeader.Text = PopupStyle.Rtl(
+            $"فاتورة {purchase.InvoiceNumber}  ·  {supplierLabel}  ·  {UtcClock.FormatLocalDateTime(purchase.PurchaseDateUtc)}\n" +
+            $"الصافي: {Money.Format(purchase.NativeTotalMinor, own)}  ·  المدفوع: {Money.Format(purchase.NativePaidMinor, own)}  ·  " +
             $"{PurchaseReceivingRules.DescribePaymentStatus(purchase.PaymentStatus)}\n" +
-            $"المتبقي القابل للتحصيل: {Money.Format(purchase.CollectibleRemainingMinor, cur)}" +
-            PaymentDetailsSuffix(purchase);
+            $"المتبقي القابل للتحصيل: {Money.Format(purchase.NativeRemainingMinor, own)}" +
+            (purchase.IsForeign ? $"\nسعر الصرف: {ExchangeRules.RateText(purchase.ExchangeRate ?? 0)}  ·  قيمة الفاتورة: {Money.Format(purchase.TotalCostMinor, cur)}" : "") +
+            PaymentDetailsSuffix(purchase));
 
         _gridLines.Rows.Clear();
         foreach (var line in _workspace.Lines)
@@ -178,8 +187,8 @@ public sealed class PurchaseDetailForm : KryptonForm
                 item.ReturnNumber,
                 UtcClock.FormatLocalDateTime(item.ReturnDateUtc),
                 Money.Format(item.MerchandiseValueMinor, cur),
-                Money.Format(item.DebtCancelledMinor, cur),
-                Money.Format(item.RefundMinor, cur),
+                purchase.IsForeign ? Money.Format(item.ForeignDebtCancelledMinor, own) : Money.Format(item.DebtCancelledMinor, cur),
+                item.RefundForeignMinor is { } refund ? Money.Format(refund, item.RefundCurrencyCode) : Money.Format(item.RefundMinor, cur),
                 item.RefundMinor > 0
                     ? FinancialAccountDisplay.AccountColumn(item.FinancialAccountId, item.FinancialAccountNameAr, item.FinancialAccountIsActive)
                     : "—",
@@ -188,6 +197,8 @@ public sealed class PurchaseDetailForm : KryptonForm
                     : HumanIdRules.FormatNameWithCode(item.RecordedByFullName, item.RecordedByCode));
         }
 
+        PopupStyle.FitColumns(_gridLines, "Medicine");
+        PopupStyle.FitColumns(_gridReturns, "Account", "User");
         _linesPager.Capture(resetPage: true);
         _returnsPager.Capture(resetPage: true);
         _btnReturn.Enabled = CanReturn;

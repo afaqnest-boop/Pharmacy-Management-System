@@ -7,6 +7,8 @@ public sealed class QuickSaleReturnRequest
     public string Reason { get; set; } = string.Empty;
     public string? RefundMethod { get; set; }
     public string? FinancialAccountId { get; set; }
+    /// <summary>Amount handed back in the account currency, when the account is a foreign one.</summary>
+    public long? RefundForeignMinor { get; set; }
     public bool ApplyDebtCancellation { get; set; }
     public string? CustomerId { get; set; }
     public List<QuickSaleReturnMedicineRequest> Lines { get; set; } = [];
@@ -43,6 +45,8 @@ public sealed class QuickSaleReturnRecord
     public long MerchandiseValueMinor { get; set; }
     public long DebtCancelledMinor { get; set; }
     public long RefundMinor { get; set; }
+    public string? RefundCurrencyCode { get; set; }
+    public long? RefundForeignMinor { get; set; }
     public string? RefundMethod { get; set; }
     public string? FinancialAccountId { get; set; }
     public string? FinancialAccountCode { get; set; }

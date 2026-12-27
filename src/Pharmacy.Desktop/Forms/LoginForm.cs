@@ -366,6 +366,7 @@ public sealed class LoginForm : KryptonForm
         var user = _services.Users.Authenticate(_usernameField.Input.Text, _passwordField.Input.Text);
         if (user is null)
         {
+            _services.UserActivity.LogFailedLogin(_usernameField.Input.Text);
             ShowError("اسم المستخدم أو كلمة المرور غير صحيحة.");
             _passwordField.Input.SelectAll();
             _passwordField.Input.Focus();

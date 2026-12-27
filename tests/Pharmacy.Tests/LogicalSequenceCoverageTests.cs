@@ -135,7 +135,13 @@ public sealed class LogicalSequenceCoverageTests
 
         using var fx = new TestDatabaseFixture();
         Assert.False(fx.Factory.IsDemoDatabase);
-        Assert.Equal(liveBackups, fx.Factory.AutoBackupDirectory);
+        // Any other database keeps its copies beside itself, so it can never prune the live backups.
+        Assert.Equal(Path.GetFullPath(fx.DbPath) + ".backups", fx.Factory.AutoBackupDirectory);
+
+        // Path-only check: constructing the factory does not open or create the live database file.
+        var liveFactory = new SqliteConnectionFactory(live);
+        Assert.True(SqliteConnectionFactory.IsLiveDatabasePath(live.ToUpperInvariant()));
+        Assert.Equal(liveBackups, liveFactory.AutoBackupDirectory);
 
         // Path-only check: constructing the factory does not open or create the demo database file.
         var demoFactory = new SqliteConnectionFactory(demo);

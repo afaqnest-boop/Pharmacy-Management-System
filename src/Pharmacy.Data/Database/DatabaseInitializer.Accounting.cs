@@ -334,6 +334,8 @@ public sealed partial class DatabaseInitializer
             (AccountCodes.PurchaseDiscount, "خصم مكتسب", AccountTypes.Revenue, AccountSides.Credit),
             (AccountCodes.OtherIncome, "إيرادات أخرى", AccountTypes.Revenue, AccountSides.Credit),
             (AccountCodes.CashOver, "زيادة الصندوق", AccountTypes.Revenue, AccountSides.Credit),
+            (AccountCodes.ExchangeGain, "أرباح فروق الصرف", AccountTypes.Revenue, AccountSides.Credit),
+            (AccountCodes.ExchangeLoss, "خسائر فروق الصرف", AccountTypes.Expense, AccountSides.Debit),
             (AccountCodes.Cogs, "تكلفة البضاعة المباعة", AccountTypes.Expense, AccountSides.Debit),
             (AccountCodes.UnsellableLoss, "أصناف تالفة أو منتهية", AccountTypes.Expense, AccountSides.Debit),
             (AccountCodes.InventoryShortage, "عجز المخزون", AccountTypes.Expense, AccountSides.Debit),

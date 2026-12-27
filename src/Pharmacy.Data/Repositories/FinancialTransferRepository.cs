@@ -106,9 +106,18 @@ public sealed class FinancialTransferRepository
                 throw new InvalidOperationException(FinancialTransferRules.SameAccountMessage);
             RequireCashboxOpenedIfInvolved(conn, tx, source, destination);
 
-            var negative = FinancialTransferRules.NegativeBalanceError(source, request.AmountMinor, CurrencySymbol(conn, tx));
+            var negative = FinancialTransferRules.NegativeBalanceError(source, request.AmountMinor, LedgerWriter.CurrencySymbol(conn, tx));
             if (negative is not null)
                 throw new InvalidOperationException(negative);
+
+            var received = FinancialTransferRules.ReceivedAmount(source, destination, request.AmountMinor, request.ReceivedMinor);
+            var rate = FinancialTransferRules.ImpliedRate(source, destination, request.AmountMinor, received);
+            // Base value entering the destination: the base side when there is one, otherwise the cost of what left.
+            var baseMinor = !source.IsForeign ? request.AmountMinor
+                : !destination.IsForeign ? received
+                : ForeignLedger.CarryingValue(conn, tx, source.AccountCode, request.AmountMinor);
+            if (rate is { } used)
+                ForeignLedger.RememberRate(conn, tx, source.CurrencyCode ?? destination.CurrencyCode!, used);
 
             var entryDateUtc = FinancialTransferRules.EntryDateUtc(transferDate, nowLocal);
             var transfer = new FinancialTransfer
@@ -124,6 +133,11 @@ public sealed class FinancialTransferRepository
                 FromAccountCode = source.AccountCode,
                 ToAccountCode = destination.AccountCode,
                 AmountMinor = request.AmountMinor,
+                ReceivedMinor = received,
+                BaseMinor = baseMinor,
+                ExchangeRate = rate,
+                FromCurrencyCode = source.CurrencyCode,
+                ToCurrencyCode = destination.CurrencyCode,
                 TransferDateUtc = entryDateUtc,
                 BusinessDate = LedgerWriter.BusinessDate(entryDateUtc),
                 Reference = request.Reference,
@@ -148,17 +162,19 @@ public sealed class FinancialTransferRepository
                 ResponsibleUserId = actor.Id,
                 EntryDateUtc = entryDateUtc,
                 ClientRequestId = "ftr:" + transfer.ClientRequestId,
-                Lines = PostingRules.FinancialTransfer(
+                Lines = PostingRules.CurrencyTransfer(
                     source.AccountCode,
                     FinancialTransferRules.MethodForKind(source.Kind),
+                    source.IsForeign ? transfer.AmountMinor : null,
                     destination.AccountCode,
                     FinancialTransferRules.MethodForKind(destination.Kind),
-                    transfer.AmountMinor)
+                    destination.IsForeign ? transfer.ReceivedMinor : null,
+                    baseMinor)
             }) ?? throw new InvalidOperationException(FinancialTransferRules.AccountingDisabledMessage);
 
             Insert(conn, tx, transfer);
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.FinancialTransferRecorded,
-                $"{transfer.TransferNumber}: {source.NameAr} → {destination.NameAr} {transfer.AmountMinor}");
+                $"{transfer.TransferNumber}: {source.NameAr} → {destination.NameAr} {AmountText(transfer, LedgerWriter.CurrencySymbol(conn, tx))}");
             return Load(conn, tx, transfer.Id)!;
         });
     }
@@ -190,7 +206,7 @@ public sealed class FinancialTransferRepository
                 throw new InvalidOperationException(FinancialTransferRules.InactiveAccountForReversalMessage);
             RequireCashboxOpenedIfInvolved(conn, tx, source, destination);
 
-            var negative = FinancialTransferRules.NegativeBalanceError(source, original.AmountMinor, CurrencySymbol(conn, tx));
+            var negative = FinancialTransferRules.NegativeBalanceError(source, original.ReceivedMinor, LedgerWriter.CurrencySymbol(conn, tx));
             if (negative is not null)
                 throw new InvalidOperationException(negative);
 
@@ -210,7 +226,12 @@ public sealed class FinancialTransferRepository
                 ToAccountName = destination.NameAr,
                 FromAccountCode = source.AccountCode,
                 ToAccountCode = destination.AccountCode,
-                AmountMinor = original.AmountMinor,
+                AmountMinor = original.ReceivedMinor,
+                ReceivedMinor = original.AmountMinor,
+                BaseMinor = original.FromCurrencyCode is null ? original.AmountMinor : original.BaseMinor,
+                ExchangeRate = original.ExchangeRate,
+                FromCurrencyCode = original.ToCurrencyCode,
+                ToCurrencyCode = original.FromCurrencyCode,
                 TransferDateUtc = now,
                 BusinessDate = LedgerWriter.BusinessDate(now),
                 Reference = original.TransferNumber,
@@ -302,6 +323,11 @@ public sealed class FinancialTransferRepository
             t.FromAccountCode,
             t.ToAccountCode,
             t.AmountMinor,
+            t.ReceivedMinor,
+            t.BaseMinor,
+            t.FromCurrencyCode,
+            t.ToCurrencyCode,
+            ExchangeRate = t.ExchangeRate is { } rate ? ExchangeRules.RateText(rate) : null,
             t.TransferDateUtc,
             t.BusinessDate,
             t.Reference,
@@ -320,11 +346,11 @@ public sealed class FinancialTransferRepository
             INSERT INTO FinancialTransfers (
                 Id, TransferNumber, FromFinancialAccountId, ToFinancialAccountId, FromAccountId, ToAccountId,
                 AmountMinor, TransferDateUtc, BusinessDate, Reference, Notes, ResponsibleUserId, ClientRequestId,
-                JournalEntryId, ReversesTransferId, ReversalReason, CreatedAtUtc)
+                JournalEntryId, ReversesTransferId, ReversalReason, CreatedAtUtc, ReceivedMinor, BaseMinor, ExchangeRate)
             VALUES (
                 @Id, @Number, @FromFin, @ToFin, @From, @To,
                 @Amount, @Date, @Business, @Reference, @Notes, @UserId, @ClientRequestId,
-                @Entry, @Reverses, @Reason, @Created);
+                @Entry, @Reverses, @Reason, @Created, @Received, @Base, @Rate);
             """;
         cmd.Parameters.AddWithValue("@Id", t.Id);
         cmd.Parameters.AddWithValue("@Number", t.TransferNumber);
@@ -333,6 +359,9 @@ public sealed class FinancialTransferRepository
         cmd.Parameters.AddWithValue("@From", t.FromAccountId);
         cmd.Parameters.AddWithValue("@To", t.ToAccountId);
         cmd.Parameters.AddWithValue("@Amount", t.AmountMinor);
+        cmd.Parameters.AddWithValue("@Received", t.ReceivedMinor);
+        cmd.Parameters.AddWithValue("@Base", t.BaseMinor);
+        cmd.Parameters.AddWithValue("@Rate", t.ExchangeRate is { } rate ? ExchangeRules.RateText(rate) : DBNull.Value);
         cmd.Parameters.AddWithValue("@Date", t.TransferDateUtc);
         cmd.Parameters.AddWithValue("@Business", t.BusinessDate);
         cmd.Parameters.AddWithValue("@Reference", (object?)t.Reference ?? DBNull.Value);
@@ -355,8 +384,13 @@ public sealed class FinancialTransferRepository
         return cmd.ExecuteScalar()?.ToString();
     }
 
-    private static string? CurrencySymbol(SqliteConnection conn, SqliteTransaction tx) =>
-        LedgerWriter.ReadSetting(conn, tx, "CurrencySymbol");
+    private static string AmountText(FinancialTransfer t, string baseSymbol)
+    {
+        var sent = Money.FormatPlain(t.AmountMinor, t.FromCurrencyCode ?? baseSymbol);
+        return t.FromCurrencyCode == t.ToCurrencyCode
+            ? sent
+            : $"{sent} مقابل {Money.FormatPlain(t.ReceivedMinor, t.ToCurrencyCode ?? baseSymbol)}";
+    }
 
     private static DateTime? ParseDay(string? value) =>
         DateTime.TryParseExact(value, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
@@ -377,7 +411,8 @@ public sealed class FinancialTransferRepository
                ff.NameAr, ft.NameAr, af.Code, at.Code, t.AmountMinor, t.TransferDateUtc, t.BusinessDate,
                t.Reference, t.Notes, t.ResponsibleUserId, COALESCE(u.FullName, ''), t.ClientRequestId, t.JournalEntryId,
                t.ReversesTransferId, o.TransferNumber, t.ReversalReason, r.Id, r.TransferNumber, t.CreatedAtUtc,
-               ff.Code, ft.Code
+               ff.Code, ft.Code, COALESCE(t.ReceivedMinor, t.AmountMinor), COALESCE(t.BaseMinor, t.AmountMinor), t.ExchangeRate,
+               ff.CurrencyCode, ft.CurrencyCode
         FROM FinancialTransfers t
         INNER JOIN FinancialAccounts ff ON ff.Id = t.FromFinancialAccountId
         INNER JOIN FinancialAccounts ft ON ft.Id = t.ToFinancialAccountId
@@ -417,6 +452,11 @@ public sealed class FinancialTransferRepository
         ReversedByTransferNumber = r.IsDBNull(23) ? null : r.GetString(23),
         CreatedAtUtc = r.GetString(24),
         FromFinancialAccountCode = r.FieldCount > 25 && !r.IsDBNull(25) ? r.GetString(25) : string.Empty,
-        ToFinancialAccountCode = r.FieldCount > 26 && !r.IsDBNull(26) ? r.GetString(26) : string.Empty
+        ToFinancialAccountCode = r.FieldCount > 26 && !r.IsDBNull(26) ? r.GetString(26) : string.Empty,
+        ReceivedMinor = r.GetInt64(27),
+        BaseMinor = r.GetInt64(28),
+        ExchangeRate = r.IsDBNull(29) ? null : ExchangeRules.ParseRate(r.GetString(29)),
+        FromCurrencyCode = r.IsDBNull(30) ? null : r.GetString(30),
+        ToCurrencyCode = r.IsDBNull(31) ? null : r.GetString(31)
     };
 }

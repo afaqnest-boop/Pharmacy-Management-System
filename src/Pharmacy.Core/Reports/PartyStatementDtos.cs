@@ -29,6 +29,8 @@ public sealed class PartyStatement
     public string PartyId { get; set; } = string.Empty;
     public string PartyName { get; set; } = string.Empty;
     public string? PartyCode { get; set; }
+    /// <summary>Foreign currency of every amount in the statement, or null for the base currency.</summary>
+    public string? CurrencyCode { get; set; }
     public long OpeningBalanceMinor { get; set; }
     public long ClosingBalanceMinor { get; set; }
     public long PeriodDebitMinor { get; set; }

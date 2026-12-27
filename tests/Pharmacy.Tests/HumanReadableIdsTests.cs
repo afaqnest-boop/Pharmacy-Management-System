@@ -207,7 +207,7 @@ public sealed class HumanReadableIdsTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(34L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(35L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(after, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 34 AND Name = 'HumanReadableEntityCodes';"));
 
         // Financial balances, journal entries, stock quantities, and existing document numbers are untouched.
@@ -325,7 +325,7 @@ public sealed class HumanReadableIdsTests
 
         fx.Initializer.Initialize();
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(34L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(35L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal("M-00001", Text(after, "SELECT Code FROM Medicines LIMIT 1;"));
     }
 

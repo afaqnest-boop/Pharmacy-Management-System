@@ -135,6 +135,22 @@ public sealed class AppServices : IDisposable
         SyncCoordinator = new SyncCoordinator(SyncRepo, Settings, SyncTransport, Connectivity);
     }
 
+    /// <summary>Activity entry for the signed-in user; without one there is nobody to attribute it to, so nothing is written.</summary>
+    public void LogActivity(string action, string details)
+    {
+        if (CurrentUser is { } user)
+            UserActivity.Log(user.Id, action, details);
+    }
+
+    public void LogExport(string listName, int rowCount) =>
+        LogActivity(UserActivityActions.DataExported, $"{listName} — عدد الصفوف: {rowCount}");
+
+    public void LogReprint(string invoiceNumber, bool printed) =>
+        LogActivity(UserActivityActions.ReceiptReprinted, $"فاتورة {invoiceNumber} — {(printed ? "أُرسلت إلى الطابعة" : "فُتحت المعاينة")}");
+
+    public void LogLogout(bool programClosed) =>
+        LogActivity(UserActivityActions.Logout, programClosed ? "إغلاق البرنامج" : "تسجيل خروج");
+
     public void RefreshSettings()
     {
         CurrentSettings = Settings.GetSettings();

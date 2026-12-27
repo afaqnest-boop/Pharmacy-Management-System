@@ -31,6 +31,10 @@ public static class SalePaymentRules
     public const string NonCashOverTenderMessage =
         "الدفع بغير النقد لا يقبل مبلغاً أكبر من صافي الفاتورة. الباقي يُصرف نقداً فقط.";
 
+    public const string BaseAccountMessage = "الحساب المختار بالعملة الأساسية، ولا يستقبل مبلغاً أجنبياً.";
+    public const string ForeignAmountRequiredMessage = "أدخل المبلغ المستلم بعملة الحساب المختار.";
+    public const string ForeignAmountShortMessage = "قيمة المبلغ المستلم أقل من مبلغ الدفعة.";
+
     public static SalePaymentTotals ComputeCheckoutPayment(
         long netTotalMinor,
         long paidOrTenderedMinor,

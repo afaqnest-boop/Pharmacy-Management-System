@@ -12,12 +12,19 @@ namespace Pharmacy.Desktop.Controls;
 
 public sealed class InventoryControl : UserControl, IRefreshableScreen
 {
+    private const int ActionRowHeight = 52;
+
     private readonly AppServices _services;
     private readonly KryptonTextBox _txtSearch;
     private readonly KryptonComboBox _cmbFilter;
     private readonly KryptonDataGridView _gridMedicines;
     private readonly KryptonDataGridView _gridBatches;
-    private readonly Label _lblBatchesTitle;
+    private readonly Font _cellTitleFont = AppTheme.FontBold(10.5f);
+    private readonly Font _cellSubFont = AppTheme.FontRegular(9f);
+    private readonly Label _lblSelected;
+    private readonly Label _lblFacts;
+    private readonly KryptonButton _btnPrint;
+    private readonly KryptonButton _btnExport;
     private readonly KryptonButton _btnEdit;
     private readonly KryptonButton _btnQty;
     private readonly KryptonButton _btnBatch;
@@ -38,141 +45,75 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         Padding = new Padding(16);
 
         var isAdmin = _services.CurrentUser?.Role == UserRoles.Admin;
-        const int actionBtnH = 40;
-        const int actionGap = 8;
+        var inputH = AppTheme.InputHeight();
 
-        var topCard = AppTheme.CreateCardPanel(new Padding(14, 10, 14, 12));
-        topCard.Dock = DockStyle.Top;
-        topCard.RightToLeft = RightToLeft.No;
-        topCard.Height = AppTheme.FieldStackHeight() + 28 + SystemInformation.HorizontalScrollBarHeight;
-
-        var topFlow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.RightToLeft,
-            BackColor = Color.White,
-            WrapContents = false,
-            AutoScroll = true,
-            RightToLeft = RightToLeft.No
-        };
-
-        _txtSearch = new KryptonTextBox { Width = 240, Margin = new Padding(8, 0, 0, 0) };
+        _txtSearch = new KryptonTextBox { Dock = DockStyle.Fill };
         AppTheme.StyleTextBox(_txtSearch, 10.5f);
         _txtSearch.RightToLeft = RightToLeft.Yes;
+        _txtSearch.CueHint.CueHintText = "ابحث بالاسم أو الرمز أو الباركود";
+        _txtSearch.CueHint.Font = _cellSubFont;
+        _txtSearch.CueHint.Color1 = AppTheme.TextMuted;
         _txtSearch.TextChanged += (_, _) => ApplyFilter();
 
-        _cmbFilter = new KryptonComboBox
-        {
-            Width = 210,
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Margin = new Padding(8, 0, 0, 0)
-        };
+        _cmbFilter = new KryptonComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
         _cmbFilter.Items.AddRange(["جميع الأدوية", "نواقص المخزون", $"قريبة الانتهاء ({services.CurrentSettings.ExpiryAlertDays} يوم)", "منتهية الصلاحية"]);
         AppTheme.StyleCombo(_cmbFilter);
-        StyleArabicCombo(_cmbFilter);
+        _cmbFilter.RightToLeft = RightToLeft.Yes;
+        // Krypton does not mirror the closed box, so Far is what puts the text on the right edge.
+        _cmbFilter.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
+        _cmbFilter.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
         _cmbFilter.SelectedIndex = 0;
         _cmbFilter.SelectedIndexChanged += (_, _) => ApplyFilter();
 
-        var btnAdd = new KryptonButton { Text = "+ دواء جديد", Margin = new Padding(actionGap, 0, 0, 0), Visible = isAdmin };
-        AppTheme.StylePrimaryButton(btnAdd, 9.5f);
-        FitActionButton(btnAdd, actionBtnH, 120);
+        // One filled button per screen: the main action. Everything else is an outline.
+        var btnAdd = new KryptonButton { Text = "+ دواء جديد" };
+        AppTheme.StylePrimaryButton(btnAdd);
+        FitLabel(btnAdd);
         btnAdd.Click += (_, _) => OpenMedicineDialog(null);
+        _btnPrint = OutlineButton("طباعة", PrintCurrentInventory);
+        _btnExport = OutlineButton("\u202Bتصدير CSV\u202C", ExportCurrentInventory);
+        _btnEdit = OutlineButton("تعديل البيانات", EditSelectedMedicine);
+        _btnQty = OutlineButton("تعديل الكمية", () => OpenQuantityDialog());
+        _btnBatch = OutlineButton("\u200F+ تشغيلة", OpenBatchAdjustmentDialog);
+        // Navy frame sets the destructive action apart from the plain edits.
+        _btnDelete = OutlineButton("حذف الدواء", DeleteSelectedMedicine, emphasize: true);
 
-        _btnEdit = new KryptonButton { Text = "تعديل", Margin = new Padding(actionGap, 0, 0, 0), Visible = isAdmin, Enabled = false };
-        AppTheme.StyleSecondaryButton(_btnEdit, 9.5f);
-        FitActionButton(_btnEdit, actionBtnH, 90);
-        _btnEdit.Click += (_, _) => EditSelectedMedicine();
-
-        _btnQty = new KryptonButton { Text = "تعديل الكمية", Margin = new Padding(actionGap, 0, 0, 0), Visible = isAdmin, Enabled = false };
-        AppTheme.StyleSecondaryButton(_btnQty, 9.5f);
-        FitActionButton(_btnQty, actionBtnH, 120);
-        _btnQty.Click += (_, _) => OpenQuantityDialog();
-
-        _btnBatch = new KryptonButton { Text = "+ تشغيلة", Margin = new Padding(actionGap, 0, 0, 0), Visible = isAdmin, Enabled = false };
-        AppTheme.StyleSuccessButton(_btnBatch, 9.5f);
-        FitActionButton(_btnBatch, actionBtnH, 110);
-        _btnBatch.Click += (_, _) => OpenBatchAdjustmentDialog();
-
-        _btnDelete = new KryptonButton { Text = "حذف", Margin = new Padding(actionGap, 0, 0, 0), Visible = isAdmin, Enabled = false };
-        AppTheme.StyleDangerButton(_btnDelete, 9.5f);
-        FitActionButton(_btnDelete, actionBtnH, 80);
-        _btnDelete.Click += (_, _) => DeleteSelectedMedicine();
-
-        var btnPrint = new KryptonButton { Text = "طباعة المخزون", Margin = new Padding(actionGap, 0, 0, 0) };
-        AppTheme.StyleSecondaryButton(btnPrint, 9.5f);
-        FitActionButton(btnPrint, actionBtnH, 130);
-        btnPrint.Click += (_, _) => PrintCurrentInventory();
-
-        var btnExport = new KryptonButton { Text = "تصدير CSV", Margin = new Padding(actionGap, 0, 0, 0) };
-        AppTheme.StyleSecondaryButton(btnExport, 9.5f);
-        FitActionButton(btnExport, actionBtnH, 110);
-        btnExport.Click += (_, _) => ExportCurrentInventory();
-
-        // RightToLeft flow: first added appears on the right.
-        topFlow.Controls.Add(WrapField("بحث", _txtSearch, 250));
-        topFlow.Controls.Add(WrapField("عرض", _cmbFilter, 220));
-        AlignButtonToFields(btnPrint, actionBtnH);
-        AlignButtonToFields(btnExport, actionBtnH);
-        topFlow.Controls.Add(btnPrint);
-        topFlow.Controls.Add(btnExport);
+        // Added from left to right. A mirrored (RTL) table makes Krypton clip the last letter of its buttons.
+        var toolbar = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 1, BackColor = Color.White, RightToLeft = RightToLeft.No };
+        toolbar.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        void AddTool(Control control, ColumnStyle style)
+        {
+            control.Dock = DockStyle.Fill;
+            control.Margin = new Padding(toolbar.ColumnCount == 0 ? 0 : 8, 0, 0, 0);
+            toolbar.ColumnStyles.Add(style);
+            toolbar.Controls.Add(control, toolbar.ColumnCount++, 0);
+        }
+        toolbar.ColumnCount = 0;
         if (isAdmin)
-        {
-            AlignButtonToFields(btnAdd, actionBtnH);
-            AlignButtonToFields(_btnEdit, actionBtnH);
-            AlignButtonToFields(_btnQty, actionBtnH);
-            AlignButtonToFields(_btnBatch, actionBtnH);
-            AlignButtonToFields(_btnDelete, actionBtnH);
-            topFlow.Controls.Add(btnAdd);
-            topFlow.Controls.Add(_btnEdit);
-            topFlow.Controls.Add(_btnQty);
-            topFlow.Controls.Add(_btnBatch);
-            topFlow.Controls.Add(_btnDelete);
-        }
-        topCard.Controls.Add(topFlow);
+            AddTool(btnAdd, new ColumnStyle(SizeType.Absolute, ButtonWidth(btnAdd)));
+        AddTool(_btnExport, new ColumnStyle(SizeType.Absolute, ButtonWidth(_btnExport) + 8));
+        AddTool(_btnPrint, new ColumnStyle(SizeType.Absolute, ButtonWidth(_btnPrint) + 8));
+        AddTool(_cmbFilter, new ColumnStyle(SizeType.Absolute, 208));
+        AddTool(_txtSearch, new ColumnStyle(SizeType.Percent, 100f));
 
-        var spacer = new Panel { Dock = DockStyle.Top, Height = 12, BackColor = AppTheme.CanvasBg };
+        var topCard = AppTheme.CreateCardPanel(new Padding(14, 12, 14, 12));
+        topCard.Dock = DockStyle.Top;
+        topCard.RightToLeft = RightToLeft.No;
+        topCard.Height = inputH + 26;
+        topCard.Controls.Add(toolbar);
 
-        var split = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 2,
-            BackColor = AppTheme.CanvasBg,
-            RightToLeft = RightToLeft.No
-        };
-        split.RowStyles.Add(new RowStyle(SizeType.Percent, 52f));
-        split.RowStyles.Add(new RowStyle(SizeType.Percent, 48f));
-
-        var medCard = AppTheme.CreateCardPanel(new Padding(12));
-        medCard.Dock = DockStyle.Fill;
-        medCard.Margin = new Padding(0, 0, 0, 6);
-        medCard.RightToLeft = RightToLeft.No;
-
-        _gridMedicines = new KryptonDataGridView { Dock = DockStyle.Fill };
-        AppTheme.StyleDataGrid(_gridMedicines);
-        ApplyGridRtlAlignment(_gridMedicines);
-        _gridMedicines.MultiSelect = false;
-        _gridMedicines.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-        _gridMedicines.Columns.Add("Id", "Id");
-        _gridMedicines.Columns["Id"]!.Visible = false;
-        _gridMedicines.Columns.Add("Code", "الرمز");
-        _gridMedicines.Columns.Add("Barcode", "الباركود");
-        _gridMedicines.Columns.Add("ArabicName", "الاسم التجاري");
-        _gridMedicines.Columns.Add("ScientificName", "الاسم العلمي");
-        _gridMedicines.Columns.Add("Strength", "التركيز");
-        _gridMedicines.Columns.Add("Unit", "الشكل");
-        _gridMedicines.Columns.Add("Category", "التصنيف");
-        _gridMedicines.Columns.Add("PurchasePrice", "سعر الشراء");
-        _gridMedicines.Columns.Add("SalePrice", "سعر البيع");
-        _gridMedicines.Columns.Add("Stock", "الرصيد");
-        _gridMedicines.Columns.Add("Reorder", "حد الطلب");
-        _gridMedicines.Columns.Add("NearestExpiry", "أقرب صلاحية");
-        _gridMedicines.Columns.Add("Status", "الحالة");
-        foreach (DataGridViewColumn col in _gridMedicines.Columns)
-        {
-            col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-            col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
-        }
+        _gridMedicines = CreateTwoLineGrid();
+        foreach (var (name, header) in new[]
+                 {
+                     ("Id", "Id"), ("Code", "الرمز"), ("Barcode", "الباركود"), ("ArabicName", "الاسم التجاري"),
+                     ("ScientificName", "الاسم العلمي"), ("Strength", "التركيز"), ("Unit", "الشكل"), ("Category", "التصنيف"),
+                     ("PurchasePrice", "سعر الشراء"), ("SalePrice", "سعر البيع"), ("Stock", "الرصيد"), ("Reorder", "حد الطلب"),
+                     ("NearestExpiry", "أقرب صلاحية"), ("Status", "الحالة")
+                 })
+            _gridMedicines.Columns.Add(name, header);
+        // Related values share a cell (second line), so stock and status are always on screen.
+        ShowOnly(_gridMedicines, ("ArabicName", 34, 135), ("Category", 16, 110), ("SalePrice", 17, 108), ("Stock", 18, 100), ("Status", 19, 118));
+        _gridMedicines.CellPainting += PaintMedicineCell;
         _gridMedicines.SelectionChanged += (_, _) =>
         {
             UpdateActionButtons();
@@ -189,6 +130,13 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
                     EditSelectedMedicine();
             };
         }
+        GridCopyHelper.Attach(_gridMedicines, openOnDoubleClick: !isAdmin,
+            "Code", "Barcode", "ScientificName", "Strength", "Unit", "Category", "PurchasePrice", "Reorder", "NearestExpiry");
+
+        var medCard = AppTheme.CreateCardPanel(new Padding(12));
+        medCard.Dock = DockStyle.Fill;
+        medCard.Margin = Padding.Empty;
+        medCard.RightToLeft = RightToLeft.No;
         medCard.Controls.Add(_gridMedicines);
         _medicinePager = CapturedGridPager.Attach(medCard, _gridMedicines);
         _medicinePager.PageChanged += (_, _) =>
@@ -197,61 +145,85 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             LoadBatchesForSelected();
         };
 
-        var batchCard = AppTheme.CreateCardPanel(new Padding(12));
-        batchCard.Dock = DockStyle.Fill;
-        batchCard.Margin = new Padding(0, 6, 0, 0);
-        batchCard.RightToLeft = RightToLeft.No;
+        _lblSelected = PanelLabel(AppTheme.FontBold(12.5f), AppTheme.TextPrimary);
+        _lblFacts = PanelLabel(AppTheme.FontRegular(10f), AppTheme.TextMuted);
 
-        _lblBatchesTitle = new Label
-        {
-            Text = "\u200Fالتشغيلات وتواريخ الصلاحية للدواء المحدد",
-            Font = AppTheme.FontBold(10.5f),
-            ForeColor = AppTheme.TextPrimary,
-            Dock = DockStyle.Top,
-            Height = Math.Max(AppTheme.CaptionHeight(10.5f) + 10, 40),
-            AutoEllipsis = false,
-            TextAlign = ContentAlignment.TopRight,
-            RightToLeft = RightToLeft.No,
-            UseCompatibleTextRendering = true,
-            BackColor = Color.White,
-            Padding = new Padding(4, 6, 4, 4)
-        };
-
-        _gridBatches = new KryptonDataGridView { Dock = DockStyle.Fill };
-        AppTheme.StyleDataGrid(_gridBatches);
-        ApplyGridRtlAlignment(_gridBatches);
-        _gridBatches.Columns.Add("Id", "Id");
-        _gridBatches.Columns["Id"]!.Visible = false;
-        _gridBatches.Columns.Add("BatchNumber", "رقم التشغيلة");
-        _gridBatches.Columns.Add("ExpiryDate", "تاريخ الانتهاء");
-        _gridBatches.Columns.Add("Quantity", "الكمية المتبقية");
-        _gridBatches.Columns.Add("UnitCost", "تكلفة الوحدة");
-        _gridBatches.Columns.Add("DaysLeft", "حالة الصلاحية");
-        foreach (DataGridViewColumn col in _gridBatches.Columns)
-        {
-            col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-            col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
-        }
-        _gridBatches.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-        _gridBatches.MultiSelect = false;
+        _gridBatches = CreateTwoLineGrid();
+        foreach (var (name, header) in new[]
+                 {
+                     ("Id", "Id"), ("BatchNumber", "التشغيلة"), ("ExpiryDate", "تاريخ الانتهاء"),
+                     ("Quantity", "الكمية"), ("UnitCost", "تكلفة الوحدة"), ("DaysLeft", "الصلاحية")
+                 })
+            _gridBatches.Columns.Add(name, header);
+        ShowOnly(_gridBatches, ("BatchNumber", 38, 90), ("Quantity", 29, 75), ("DaysLeft", 33, 80));
+        _gridBatches.CellPainting += PaintBatchCell;
         if (isAdmin)
             _gridBatches.CellDoubleClick += (_, e) =>
             {
                 if (e.RowIndex < 0) return;
                 OpenQuantityDialog(_gridBatches.Rows[e.RowIndex].Cells["Id"].Value?.ToString());
             };
+        GridCopyHelper.Attach(_gridBatches, openOnDoubleClick: !isAdmin, "ExpiryDate", "UnitCost");
 
-        batchCard.Controls.Add(_gridBatches);
-        _batchPager = CapturedGridPager.Attach(batchCard, _gridBatches);
-        batchCard.Controls.Add(_lblBatchesTitle);
+        var batchHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Color.White, RightToLeft = RightToLeft.No };
+        batchHost.Controls.Add(_gridBatches);
+        _batchPager = CapturedGridPager.Attach(batchHost, _gridBatches);
 
+        var details = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Color.White, RightToLeft = RightToLeft.No };
+        details.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        details.RowStyles.Add(new RowStyle(SizeType.Absolute, _lblSelected.Font.Height * 2 + 6));
+        details.RowStyles.Add(new RowStyle(SizeType.Absolute, _lblFacts.Font.Height * 4 + 10));
+        details.RowStyles.Add(new RowStyle(SizeType.Absolute, isAdmin ? 2 * ActionRowHeight : 0));
+        details.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        details.Controls.Add(_lblSelected, 0, 0);
+        details.Controls.Add(_lblFacts, 0, 1);
+        if (isAdmin)
+            details.Controls.Add(BuildSelectedActions(), 0, 2);
+        details.Controls.Add(batchHost, 0, 3);
+
+        var detailCard = AppTheme.CreateCardPanel(new Padding(12));
+        detailCard.Dock = DockStyle.Fill;
+        detailCard.Margin = new Padding(12, 0, 0, 0);
+        detailCard.RightToLeft = RightToLeft.No;
+        detailCard.Controls.Add(details);
+
+        // List on the right, the selected medicine on the left, both visible without scrolling down.
+        var split = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = AppTheme.CanvasBg, RightToLeft = RightToLeft.Yes };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 380));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         split.Controls.Add(medCard, 0, 0);
-        split.Controls.Add(batchCard, 0, 1);
+        split.Controls.Add(detailCard, 1, 0);
+        split.SizeChanged += (_, _) =>
+        {
+            split.ColumnStyles[1].Width = Math.Clamp(split.Width * 32 / 100, 316, 460);
+            // On a narrow window the category gives its place to the stock and status.
+            _gridMedicines.Columns["Category"]!.Visible = split.Width >= 1200;
+        };
 
         Controls.Add(split);
-        Controls.Add(spacer);
+        Controls.Add(new Panel { Dock = DockStyle.Top, Height = 12, BackColor = AppTheme.CanvasBg });
         Controls.Add(topCard);
         GridPageScrollHost.Wrap(this, null, _gridMedicines, _gridBatches);
+    }
+
+    private TableLayoutPanel BuildSelectedActions()
+    {
+        var actions = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = 2, BackColor = Color.White, RightToLeft = RightToLeft.No };
+        KryptonButton[] buttons = [_btnQty, _btnEdit, _btnDelete, _btnBatch];
+        for (var i = 0; i < 2; i++)
+        {
+            actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            actions.RowStyles.Add(new RowStyle(SizeType.Absolute, ActionRowHeight));
+        }
+        for (var i = 0; i < buttons.Length; i++)
+        {
+            buttons[i].Enabled = false;
+            buttons[i].Dock = DockStyle.Fill;
+            buttons[i].Margin = new Padding(3);
+            actions.Controls.Add(buttons[i], i % 2, i / 2);
+        }
+        return actions;
     }
 
     public void RefreshData()
@@ -261,8 +233,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
     }
 
     public bool HasPrintAndExportButtonsForTests() =>
-        Flatten(this).OfType<KryptonButton>().Any(b => b.Text == "طباعة المخزون")
-        && Flatten(this).OfType<KryptonButton>().Any(b => b.Text == "تصدير CSV");
+        Flatten(this).Contains(_btnPrint) && Flatten(this).Contains(_btnExport);
 
     public ReportTable BuildInventoryExportTableForTests() => BuildInventoryExportTable();
 
@@ -284,7 +255,9 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
     {
         try
         {
-            ReportExportHelper.ExportTableToCsv(BuildInventoryExportTable(), "المخزون", FindForm());
+            var table = BuildInventoryExportTable();
+            if (ReportExportHelper.ExportTableToCsv(table, "المخزون", FindForm()))
+                _services.LogExport("المخزون", table.Rows.Count);
         }
         catch (Exception ex)
         {
@@ -332,10 +305,11 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
                 (!string.IsNullOrWhiteSpace(m.Category) && m.Category.Contains(q, StringComparison.OrdinalIgnoreCase)));
         }
 
+        var nearExpiryOnly = _cmbFilter.SelectedIndex == 2;
         filtered = _cmbFilter.SelectedIndex switch
         {
             1 => filtered.Where(m => m.TotalQuantity <= m.ReorderLevel),
-            2 => filtered.Where(m => !string.IsNullOrEmpty(m.NearestExpiryDate) && string.CompareOrdinal(m.NearestExpiryDate, cutoff90) <= 0),
+            2 => filtered.Where(m => NearExpiryDate(m, todayStr, cutoff90) is not null),
             3 => filtered.Where(m => !string.IsNullOrEmpty(m.NearestExpiryDate) && string.CompareOrdinal(m.NearestExpiryDate, todayStr) < 0),
             _ => filtered
         };
@@ -348,13 +322,15 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         _gridMedicines.Rows.Clear();
         foreach (var m in _filteredMedicines)
         {
+            // This list is about the batch that is about to expire, even when an older one already has.
+            var expiry = nearExpiryOnly ? NearExpiryDate(m, todayStr, cutoff90) : m.NearestExpiryDate;
             var status = m.TotalQuantity <= 0
                 ? "نفد المخزون"
                 : m.TotalQuantity <= m.ReorderLevel
                     ? "نقص مخزون"
-                    : (!string.IsNullOrEmpty(m.NearestExpiryDate) && string.CompareOrdinal(m.NearestExpiryDate, todayStr) < 0)
+                    : (!string.IsNullOrEmpty(expiry) && string.CompareOrdinal(expiry, todayStr) < 0)
                         ? "تشغيلة منتهية"
-                        : (!string.IsNullOrEmpty(m.NearestExpiryDate) && string.CompareOrdinal(m.NearestExpiryDate, cutoff90) <= 0)
+                        : (!string.IsNullOrEmpty(expiry) && string.CompareOrdinal(expiry, cutoff90) <= 0)
                             ? "قريب الانتهاء"
                             : "متوفر";
 
@@ -372,7 +348,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
                 Money.Format(m.SalePriceMinor, cur),
                 string.IsNullOrEmpty(packHint) ? m.TotalQuantity.ToString() : $"{m.TotalQuantity} حبة ({packHint})",
                 m.ReorderLevel,
-                m.NearestExpiryDate ?? "-",
+                expiry ?? "-",
                 status);
 
             if (status is "نفد المخزون" or "تشغيلة منتهية")
@@ -385,7 +361,6 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             _ = idx;
         }
 
-        AppTheme.FitArabicGridColumns(_gridMedicines, maxColWidth: 300);
         _medicinePager.Capture(resetPage);
         if (selectedId is not null)
         {
@@ -399,20 +374,35 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         LoadBatchesForSelected();
     }
 
+    /// <summary>Earliest batch in stock that has not expired yet but will by <paramref name="cutoff"/>; null when there is none.</summary>
+    private string? NearExpiryDate(Medicine medicine, string today, string cutoff)
+    {
+        var nearest = medicine.NearestExpiryDate;
+        if (string.IsNullOrEmpty(nearest) || string.CompareOrdinal(nearest, cutoff) > 0)
+            return null;
+        if (string.CompareOrdinal(nearest, today) >= 0)
+            return nearest;
+        // The earliest batch has expired; a later one may still be close to it.
+        return _services.Medicines.GetBatchesForMedicine(medicine.Id)
+            .Where(b => b.QuantityRemaining > 0 && string.CompareOrdinal(b.ExpiryDate, today) >= 0 && string.CompareOrdinal(b.ExpiryDate, cutoff) <= 0)
+            .Min(b => b.ExpiryDate);
+    }
+
     private void ReselectMedicine(string? selectedId = null)
     {
         selectedId ??= GetSelectedMedicine()?.Id;
-        if (selectedId is null)
-            return;
         foreach (DataGridViewRow row in _gridMedicines.Rows)
         {
             if (row.Cells["Id"].Value?.ToString() == selectedId)
             {
                 row.Selected = true;
                 _gridMedicines.CurrentCell = row.Cells["ArabicName"];
-                break;
+                return;
             }
         }
+        // Nothing to restore: start on the first row, so the details panel is never empty beside a full list.
+        if (_gridMedicines.Rows.Count > 0)
+            _gridMedicines.CurrentCell = _gridMedicines.Rows[0].Cells["ArabicName"];
     }
 
     private void UpdateActionButtons()
@@ -449,16 +439,19 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         var med = GetSelectedMedicine();
         if (med is null)
         {
-            _lblBatchesTitle.Text = "\u200Fالتشغيلات وتواريخ الصلاحية للدواء المحدد";
+            _lblSelected.Text = RtlLine(_filteredMedicines.Count == 0 ? "لا توجد أدوية مطابقة" : "اختر دواءً من القائمة");
+            _lblFacts.Text = "";
             _batchPager.Capture(resetPage: true);
+            ShowBatchPager();
             return;
         }
 
-        var packHint = PackHint(med.Id, med.TotalQuantity);
-        var medTitle = HumanIdRules.FormatNameWithCode(med.ArabicName, med.Code);
-        _lblBatchesTitle.Text = string.IsNullOrEmpty(packHint)
-            ? $"\u200Fتشغيلات: {medTitle} — المتاح {med.TotalQuantity} حبة"
-            : $"\u200Fتشغيلات: {medTitle} — المتاح {med.TotalQuantity} حبة ({packHint})";
+        _lblSelected.Text = RtlLine(med.ArabicName);
+        _lblFacts.Text = string.Join("\n",
+            RtlLine($"الرمز: {Ltr(med.Code)}"),
+            RtlLine($"الباركود: {(string.IsNullOrWhiteSpace(med.Barcode) ? "—" : Ltr(med.Barcode))}"),
+            RtlLine($"التصنيف: {Join(string.IsNullOrWhiteSpace(med.Category) ? "—" : med.Category, med.Unit)}"),
+            RtlLine($"المتاح: {med.TotalQuantity} حبة  ·  حد الطلب: {med.ReorderLevel}"));
         var cur = _services.CurrentSettings.CurrencySymbol;
         var batches = _services.Medicines.GetBatchesForMedicine(med.Id, includeEmpty: true);
 
@@ -487,9 +480,12 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
                 _gridBatches.Rows[idx].DefaultCellStyle.ForeColor = AppTheme.Warning;
         }
 
-        AppTheme.FitArabicGridColumns(_gridBatches, maxColWidth: 320);
         _batchPager.Capture(resetPage: true);
+        ShowBatchPager();
     }
+
+    /// <summary>Most medicines have a few batches, so the page buttons appear only when there is a second page.</summary>
+    private void ShowBatchPager() => _batchPager.Bar.Visible = _batchPager.TotalCount > _batchPager.Bar.PageSize;
 
     private void EditSelectedMedicine()
     {
@@ -563,121 +559,167 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         RefreshData();
     }
 
-    private static Panel WrapField(string label, Control ctrl, int width)
+    private void PaintMedicineCell(object? sender, DataGridViewCellPaintingEventArgs e)
     {
-        var inputH = AppTheme.InputHeight();
-        var ctrlH = Math.Max(ctrl.Height, inputH);
-        ctrl.Height = ctrlH;
-        ctrl.Width = Math.Max(ctrl.Width, Math.Max(80, width - 8));
-
-        var captionText = label.StartsWith('\u200F') ? label : "\u200F" + label;
-        using var captionFont = AppTheme.FontBold(10.5f);
-        var captionH = AppTheme.CaptionHeight();
-        var captionW = TextRenderer.MeasureText(
-            captionText,
-            captionFont,
-            new Size(int.MaxValue, int.MaxValue),
-            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + 16;
-
-        var panelW = Math.Max(Math.Max(width, ctrl.Width + 8), captionW);
-        var panelH = captionH + ctrlH + 6;
-        var p = new Panel
+        if (e.RowIndex < 0 || e.ColumnIndex < 0)
+            return;
+        var row = _gridMedicines.Rows[e.RowIndex];
+        string Cell(string name) => Convert.ToString(row.Cells[name].Value) is { Length: > 0 } text ? text : "-";
+        var value = Convert.ToString(e.Value) ?? "";
+        switch (_gridMedicines.Columns[e.ColumnIndex].Name)
         {
-            Width = panelW,
-            Height = panelH,
-            Margin = new Padding(8, 0, 0, 0),
-            BackColor = Color.White,
-            RightToLeft = RightToLeft.No
-        };
-
-        var caption = new Label
-        {
-            Text = captionText,
-            Font = AppTheme.FontBold(10.5f),
-            ForeColor = AppTheme.TextMuted,
-            AutoSize = false,
-            AutoEllipsis = false,
-            BackColor = Color.White,
-            RightToLeft = RightToLeft.No,
-            TextAlign = ContentAlignment.MiddleRight,
-            Location = new Point(0, 0),
-            Size = new Size(panelW, captionH),
-            Padding = new Padding(2, 2, 2, 2)
-        };
-
-        ctrl.Dock = DockStyle.None;
-        ctrl.Location = new Point(0, captionH + 2);
-        ctrl.Width = panelW - 4;
-
-        p.Controls.Add(ctrl);
-        p.Controls.Add(caption);
-        return p;
+            case "ArabicName":
+                PaintTwoLines(e, value, Join(Ltr(Cell("Code")), Cell("ScientificName") == "-" ? "" : Ltr(Cell("ScientificName"))));
+                break;
+            case "Category":
+                PaintTwoLines(e, value, Join(Cell("Unit"), Cell("Strength") == "-" ? "" : Cell("Strength")));
+                break;
+            case "SalePrice":
+                PaintTwoLines(e, value, $"شراء {Cell("PurchasePrice")}");
+                break;
+            case "Stock":
+                var split = value.IndexOf(" (", StringComparison.Ordinal);
+                PaintTwoLines(e, split < 0 ? value : value[..split], split < 0 ? "حبة" : value[(split + 2)..].TrimEnd(')'));
+                break;
+            case "Status":
+                PaintTwoLines(e, value, Cell("NearestExpiry") == "-" ? "بلا صلاحية" : $"حتى {Ltr(Cell("NearestExpiry"))}");
+                break;
+        }
     }
 
-    private static void AlignButtonToFields(KryptonButton btn, int height)
+    private void PaintBatchCell(object? sender, DataGridViewCellPaintingEventArgs e)
     {
-        btn.Margin = new Padding(8, AppTheme.CaptionHeight(), 0, 0);
-        btn.Height = height;
+        if (e.RowIndex < 0 || e.ColumnIndex < 0)
+            return;
+        var row = _gridBatches.Rows[e.RowIndex];
+        var value = Convert.ToString(e.Value) ?? "";
+        switch (_gridBatches.Columns[e.ColumnIndex].Name)
+        {
+            case "BatchNumber":
+                PaintTwoLines(e, Ltr(value), Ltr(row.Cells["ExpiryDate"].Value));
+                break;
+            case "Quantity":
+                PaintTwoLines(e, value, Convert.ToString(row.Cells["UnitCost"].Value) ?? "");
+                break;
+            case "DaysLeft":
+                var space = value.IndexOf(' ');
+                PaintTwoLines(e, space < 0 ? value : value[..space], space < 0 ? "" : value[(space + 1)..].Trim('(', ')'));
+                break;
+        }
     }
 
-    private static void StyleArabicCombo(KryptonComboBox combo)
+    private void PaintTwoLines(DataGridViewCellPaintingEventArgs e, string title, string subtitle)
     {
-        combo.RightToLeft = RightToLeft.Yes;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Near;
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
+        e.Paint(e.ClipBounds, e.PaintParts & ~DataGridViewPaintParts.ContentForeground);
+        const TextFormatFlags flags = TextFormatFlags.Right | TextFormatFlags.RightToLeft | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+        var area = Rectangle.Inflate(e.CellBounds, -6, 0);
+        var top = area.Top + (area.Height - _cellTitleFont.Height - _cellSubFont.Height) / 2;
+        var grid = (DataGridView)_gridMedicines;
+        var color = e.CellStyle is { } style && !style.ForeColor.IsEmpty && style.ForeColor != grid.DefaultCellStyle.ForeColor
+            ? style.ForeColor
+            : AppTheme.TextPrimary;
+        TextRenderer.DrawText(e.Graphics!, title, _cellTitleFont, new Rectangle(area.X, top, area.Width, _cellTitleFont.Height), color, flags);
+        TextRenderer.DrawText(e.Graphics!, subtitle, _cellSubFont, new Rectangle(area.X, top + _cellTitleFont.Height, area.Width, _cellSubFont.Height), AppTheme.TextMuted, flags);
+        e.Handled = true;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing)
+        {
+            _cellTitleFont.Dispose();
+            _cellSubFont.Dispose();
+        }
+    }
+
+    private static string Join(string first, string second) => second.Length == 0 ? first : $"{first}  ·  {second}";
+    private static string Ltr(object? value) => $"\u202A{value}\u202C";
+    private static string RtlLine(string text) => $"\u202B{text}\u202C";
+
+    private static Label PanelLabel(Font font, Color color) => new()
+    {
+        Dock = DockStyle.Fill,
+        Margin = Padding.Empty,
+        Font = font,
+        ForeColor = color,
+        BackColor = Color.White,
+        AutoEllipsis = true,
+        TextAlign = ContentAlignment.TopRight,
+        RightToLeft = RightToLeft.No
+    };
+
+    private static KryptonButton OutlineButton(string text, Action click, bool emphasize = false)
+    {
+        var button = new KryptonButton { Text = text };
+        AppTheme.StyleToolbarButton(button, emphasize);
+        FitLabel(button);
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    /// <summary>Lets the layout set the width and gives the label nearly all of it.</summary>
+    private static void FitLabel(KryptonButton button)
+    {
+        void Apply()
+        {
+            button.MinimumSize = Size.Empty;
+            foreach (var content in new[] { button.StateCommon.Content, button.StateNormal.Content, button.StateTracking.Content, button.StatePressed.Content, button.StateDisabled.Content, button.OverrideDefault.Content })
+            {
+                content.Padding = new Padding(2);
+                content.ShortText.TextH = PaletteRelativeAlign.Center;
+                content.ShortText.Trim = PaletteTextTrim.EllipsisCharacter;
+            }
+        }
+
+        Apply();
+        button.HandleCreated += (_, _) => Apply();
+    }
+
+    private static int ButtonWidth(KryptonButton button) =>
+        TextRenderer.MeasureText(button.Text, button.StateCommon.Content.ShortText.Font).Width + 40;
+
+    private KryptonDataGridView CreateTwoLineGrid()
+    {
+        var grid = new KryptonDataGridView { Dock = DockStyle.Fill };
+        AppTheme.StyleDataGrid(grid);
+        ApplyGridRtlAlignment(grid);
+        grid.MultiSelect = false;
+        grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+        grid.ColumnHeadersHeight = 46;
+        grid.RowTemplate.Height = _cellTitleFont.Height + _cellSubFont.Height + 4;
+        return grid;
+    }
+
+    /// <summary>Shows these columns with their share of the width and least width, and hides the rest.</summary>
+    private static void ShowOnly(DataGridView grid, params (string Name, int Weight, int MinWidth)[] shown)
+    {
+        foreach (DataGridViewColumn column in grid.Columns)
+        {
+            column.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            column.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            column.Visible = false;
+        }
+        foreach (var (name, weight, minWidth) in shown)
+        {
+            var column = grid.Columns[name]!;
+            column.Visible = true;
+            column.FillWeight = weight;
+            column.MinimumWidth = minWidth;
+        }
     }
 
     private static void ApplyGridRtlAlignment(KryptonDataGridView grid)
     {
         grid.RightToLeft = RightToLeft.Yes;
-        grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
         grid.RowsDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
         grid.AlternatingRowsDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-        grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-        grid.StateCommon.DataCell.Content.TextH = PaletteRelativeAlign.Near;
-        grid.StateCommon.HeaderColumn.Content.TextH = PaletteRelativeAlign.Near;
         grid.CellFormatting += (_, e) =>
         {
             if (e.RowIndex >= 0)
-                e.CellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+                e.CellStyle!.Alignment = DataGridViewContentAlignment.MiddleLeft;
         };
-    }
-
-    private static void FitActionButton(KryptonButton btn, int height, int minWidth = 120)
-    {
-        void Apply()
-        {
-            var font = btn.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10.5f);
-            var textW = TextRenderer.MeasureText(
-                btn.Text,
-                font,
-                new Size(int.MaxValue, int.MaxValue),
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
-            var pad = new Padding(18, 6, 18, 6);
-            var width = Math.Max(minWidth, textW + pad.Horizontal + 28);
-            btn.MinimumSize = new Size(width, height);
-            btn.Size = new Size(width, height);
-
-            foreach (var content in new[]
-                     {
-                         btn.StateCommon.Content,
-                         btn.StateNormal.Content,
-                         btn.StateTracking.Content,
-                         btn.StatePressed.Content,
-                         btn.StateDisabled.Content,
-                         btn.OverrideDefault.Content,
-                         btn.OverrideFocus.Content
-                     })
-            {
-                content.Padding = pad;
-                content.ShortText.Trim = PaletteTextTrim.Hide;
-                content.ShortText.TextH = PaletteRelativeAlign.Center;
-                content.ShortText.TextV = PaletteRelativeAlign.Center;
-            }
-        }
-
-        Apply();
-        btn.HandleCreated += (_, _) => Apply();
     }
 
     private sealed class BatchAdjustmentDialog : KryptonForm
@@ -895,7 +937,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
                      })
             {
                 content.Padding = pad;
-                content.ShortText.Trim = PaletteTextTrim.Hide;
+                content.ShortText.Trim = PaletteTextTrim.EllipsisCharacter;
                 content.ShortText.TextH = PaletteRelativeAlign.Center;
                 content.ShortText.TextV = PaletteRelativeAlign.Center;
             }

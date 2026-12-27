@@ -1,3 +1,4 @@
+using Pharmacy.Data.Accounting;
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
@@ -97,7 +98,8 @@ public sealed class MedicineUnitRepository
 
         return _uow.Execute((conn, tx) =>
         {
-            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryWrite);
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryWrite);
+            var before = ListActiveInTx(conn, tx, unit.MedicineId);
             if (string.IsNullOrWhiteSpace(unit.Id))
                 unit.Id = Guid.NewGuid().ToString("D");
 
@@ -132,7 +134,9 @@ public sealed class MedicineUnitRepository
             }
 
             EnsureBaseUnitInTx(conn, tx, unit.MedicineId);
-            EnqueuePackaging(conn, tx, unit.MedicineId, ListActiveInTx(conn, tx, unit.MedicineId));
+            var after = ListActiveInTx(conn, tx, unit.MedicineId);
+            EnqueuePackaging(conn, tx, unit.MedicineId, after);
+            LogUnitChanges(conn, tx, actor.Id, unit.MedicineId, before, after);
             return unit;
         });
     }
@@ -159,8 +163,9 @@ public sealed class MedicineUnitRepository
     {
         return _uow.Execute((conn, tx) =>
         {
-            UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryWrite);
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryWrite);
             EnsureBaseUnitInTx(conn, tx, medicineId);
+            var before = ListActiveInTx(conn, tx, medicineId);
 
             using (var soft = conn.CreateCommand())
             {
@@ -255,9 +260,58 @@ public sealed class MedicineUnitRepository
             while (r.Read())
                 list.Add(Map(r));
             EnqueuePackaging(conn, tx, medicineId, list);
+            LogUnitChanges(conn, tx, actor.Id, medicineId, before, list);
             return list;
         });
     }
+
+    /// <summary>The medicine editor rewrites the units on every save, so an entry is written only when something really changed.</summary>
+    private static void LogUnitChanges(
+        SqliteConnection conn, SqliteTransaction tx, string userId, string medicineId,
+        IReadOnlyList<MedicineUnit> before, IReadOnlyList<MedicineUnit> after)
+    {
+        var changes = new ActivityChanges();
+        var currency = LedgerWriter.CurrencySymbol(conn, tx);
+        foreach (var unit in after)
+        {
+            var old = before.FirstOrDefault(u => u.Id == unit.Id);
+            if (old is null)
+            {
+                if (unit.UnitNameAr != PackagingUnitNames.Base)
+                    changes.Add($"إضافة وحدة {unit.UnitNameAr} × {unit.FactorToBase} (شراء: {UnitPrice(unit.PurchasePriceMinor, currency)}، بيع: {UnitPrice(unit.SalePriceMinor, currency)})");
+                continue;
+            }
+
+            changes.Text("اسم الوحدة", old.UnitNameAr, unit.UnitNameAr)
+                .Text($"معامل {unit.UnitNameAr}", $"{old.FactorToBase}", $"{unit.FactorToBase}")
+                .Text($"سعر شراء {unit.UnitNameAr}", UnitPrice(old.PurchasePriceMinor, currency), UnitPrice(unit.PurchasePriceMinor, currency))
+                .Text($"سعر بيع {unit.UnitNameAr}", UnitPrice(old.SalePriceMinor, currency), UnitPrice(unit.SalePriceMinor, currency));
+        }
+
+        foreach (var old in before.Where(b => after.All(a => a.Id != b.Id)))
+            changes.Add($"إزالة وحدة {old.UnitNameAr}");
+        if (!changes.Any)
+            return;
+
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT ArabicName, Code FROM Medicines WHERE Id = @Id LIMIT 1;";
+        cmd.Parameters.AddWithValue("@Id", medicineId);
+        string? name = null, code = null;
+        using (var r = cmd.ExecuteReader())
+        {
+            if (r.Read())
+            {
+                name = r.GetString(0);
+                code = r.IsDBNull(1) ? null : r.GetString(1);
+            }
+        }
+
+        UserActivityRepository.Insert(conn, tx, userId, UserActivityActions.MedicineUnitsUpdated,
+            changes.Describe(HumanIdRules.FormatNameWithCode(name, code)));
+    }
+
+    private static string UnitPrice(long? minor, string currency) => minor is { } value ? ActivityChanges.Amount(value, currency) : "تلقائي";
 
     internal static void EnqueuePackaging(SqliteConnection conn, SqliteTransaction tx, string medicineId, IReadOnlyList<MedicineUnit>? units)
     {

@@ -19,6 +19,11 @@ public sealed class SupplierPaymentDialog : KryptonForm
     private readonly Label _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
     private readonly Label _lblNotes = new();
     private readonly KryptonNumericUpDown _numAmount = new();
+    private readonly ExchangeFields _exchange;
+    private readonly Label _lblRate = new();
+    private readonly Label _lblPaid = new();
+    private readonly Label _lblResult = new();
+    private bool _resultShown;
     private readonly KryptonComboBox _cmbMethod = new();
     private readonly KryptonComboBox _cmbAccount = new();
     private readonly List<PaymentAccountOption> _accounts = [];
@@ -37,15 +42,25 @@ public sealed class SupplierPaymentDialog : KryptonForm
             Id = opening.Id,
             InvoiceNumber = SupplierOpeningBalance.DisplayName,
             TotalCostMinor = opening.AmountMinor,
-            PaidAmountMinor = opening.PaidAmountMinor
+            PaidAmountMinor = opening.PaidAmountMinor,
+            CurrencyCode = opening.CurrencyCode,
+            ExchangeRate = opening.ExchangeRate,
+            ForeignTotalMinor = opening.ForeignAmountMinor,
+            ForeignPaidMinor = opening.ForeignPaidMinor
         })
     {
         _openingBalanceId = opening.Id;
-        _lblSummary.Text =
-            $"\u200Fالمورد: {HumanIdRules.FormatNameWithCode(supplier.Name, supplier.Code)}\nالمتبقي من الرصيد الافتتاحي: {Money.Format(opening.RemainingMinor, services.CurrentSettings.CurrencySymbol)}";
+        _lblSummary.Text = PopupStyle.Rtl(
+            $"المورد: {HumanIdRules.FormatNameWithCode(supplier.Name, supplier.Code)}\nالمتبقي من الرصيد الافتتاحي: {Money.Format(opening.NativeRemainingMinor, opening.CurrencyCode ?? services.CurrentSettings.CurrencySymbol)}");
     }
 
     public void SetAmountForTests(decimal amount) => _numAmount.Value = amount;
+
+    public void SetRateForTests(decimal rate) => _exchange.Rate.Value = rate;
+
+    public long? PaidMinorForTests => _exchange.ConvertedMinor;
+
+    public string ResultTextForTests => _lblResult.Text;
 
     public void SaveForTests() => Save();
 
@@ -80,7 +95,7 @@ public sealed class SupplierPaymentDialog : KryptonForm
         _purchase = purchase;
 
         Text = "تسجيل دفعة للمورد";
-        Size = new Size(480, 580);
+        Size = new Size(500, 680);
         MinimumSize = new Size(460, 540);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -90,15 +105,18 @@ public sealed class SupplierPaymentDialog : KryptonForm
         RightToLeftLayout = false;
         AppTheme.ApplyFormHeader(this, lightChrome: true);
 
-        var cur = services.CurrentSettings.CurrencySymbol;
+        var cur = purchase.CurrencyCode ?? services.CurrentSettings.CurrencySymbol;
+        _exchange = new ExchangeFields(services.CurrentSettings.CurrencySymbol, services.FinancialAccounts.LastRate);
+        _exchange.Changed += (_, _) => ShowResult();
 
         _body.Dock = DockStyle.Fill;
         _body.BackColor = Color.White;
         _body.Padding = new Padding(28, 16, 28, 12);
         _body.RightToLeft = RightToLeft.No;
+        _body.AutoScroll = true;
 
-        _lblSummary.Text =
-            $"\u200Fالمورد: {HumanIdRules.FormatNameWithCode(supplier.Name, supplier.Code)}\nالمتبقي على الفاتورة {purchase.InvoiceNumber}: {Money.Format(purchase.CollectibleRemainingMinor, cur)}";
+        _lblSummary.Text = PopupStyle.Rtl(
+            $"المورد: {HumanIdRules.FormatNameWithCode(supplier.Name, supplier.Code)}\nالمتبقي على الفاتورة {purchase.InvoiceNumber}: {Money.Format(purchase.NativeRemainingMinor, cur)}");
         _lblSummary.Font = AppTheme.FontBold(10f);
         _lblSummary.ForeColor = AppTheme.TextPrimary;
         _lblSummary.AutoSize = false;
@@ -107,13 +125,17 @@ public sealed class SupplierPaymentDialog : KryptonForm
         _lblSummary.TextAlign = ContentAlignment.TopRight;
         _lblSummary.Padding = new Padding(4, 0, 4, 0);
 
-        StyleFieldLabel(_lblAmount, $"\u200Fمبلغ الدفعة ({cur})");
+        StyleFieldLabel(_lblAmount, PopupStyle.Rtl(purchase.IsForeign ? $"المبلغ المسدد من الدين ({cur})" : $"مبلغ الدفعة ({cur})"));
+        StyleFieldLabel(_lblRate, "");
+        StyleFieldLabel(_lblPaid, "");
+        StyleFieldLabel(_lblResult, "");
+        _lblResult.ForeColor = AppTheme.PrimaryDark;
         StyleFieldLabel(_lblMethod, "\u200Fطريقة الدفع");
         StyleFieldLabel(_lblAccount, "\u200Fالحساب المالي");
         StyleFieldLabel(_lblNotes, "\u200Fمرجع / ملاحظات (اختياري)");
 
         _numAmount.DecimalPlaces = 2;
-        var due = Money.ToDecimal(purchase.CollectibleRemainingMinor);
+        var due = Money.ToDecimal(purchase.NativeRemainingMinor);
         if (due <= 0)
         {
             _numAmount.Minimum = 0;
@@ -139,6 +161,8 @@ public sealed class SupplierPaymentDialog : KryptonForm
         _cmbAccount.DropDownStyle = ComboBoxStyle.DropDownList;
         AppTheme.StyleCombo(_cmbAccount);
         StyleArabicCombo(_cmbAccount);
+        _cmbAccount.SelectedIndexChanged += (_, _) => ApplyAccountCurrency();
+        _numAmount.ValueChanged += (_, _) => ApplyAccountCurrency();
 
         AppTheme.StyleTextBox(_txtNotes);
         _txtNotes.RightToLeft = RightToLeft.Yes;
@@ -152,6 +176,11 @@ public sealed class SupplierPaymentDialog : KryptonForm
         _body.Controls.Add(_lblAccount);
         _body.Controls.Add(_cmbAccount);
         _body.Controls.Add(_lblAccountIssue);
+        _body.Controls.Add(_lblRate);
+        _body.Controls.Add(_exchange.Rate);
+        _body.Controls.Add(_lblPaid);
+        _body.Controls.Add(_exchange.Converted);
+        _body.Controls.Add(_lblResult);
         _body.Controls.Add(_lblNotes);
         _body.Controls.Add(_txtNotes);
         _body.Resize += (_, _) => LayoutBody();
@@ -224,8 +253,12 @@ public sealed class SupplierPaymentDialog : KryptonForm
         const int gapFields = 14;
         var inputH = AppTheme.InputHeight();
 
-        _lblSummary.SetBounds(x, y, w, 52);
-        y += 52 + 12;
+        // Scrolled content keeps its offset when it is laid out again.
+        y += _body.AutoScrollPosition.Y;
+        var top = y - pad.Top;
+        var twoLines = TextRenderer.MeasureText("أبجد\nأبجد", _lblSummary.Font).Height + 6;
+        _lblSummary.SetBounds(x, y, w, twoLines);
+        y += twoLines + 8;
 
         void Place(Label label, Control field)
         {
@@ -243,16 +276,105 @@ public sealed class SupplierPaymentDialog : KryptonForm
             _lblAccountIssue.SetBounds(x, y, w, 28);
             y += 32;
         }
+        if (_exchange.Needed)
+        {
+            Place(_lblRate, _exchange.Rate);
+            Place(_lblPaid, _exchange.Converted);
+        }
+        if (_resultShown)
+        {
+            _lblResult.SetBounds(x, y - 6, w, twoLines);
+            y += twoLines;
+        }
         Place(_lblNotes, _txtNotes);
+        _body.AutoScrollMinSize = new Size(0, y - top);
     }
 
     private void RefreshAccounts()
     {
-        _accounts.Clear();
-        _accounts.AddRange(PaymentAccountUi.Load(_services, MethodCode()));
-        PaymentAccountUi.Fill(_cmbAccount, _accounts, _lblAccountIssue, enabled: true);
+        PaymentAccountUi.Reload(_services, _cmbAccount, _accounts, _lblAccountIssue, MethodCode(), enabled: true);
+        // Money in the currency of the debt needs no exchange, so it is the first suggestion.
+        if (_purchase.IsForeign && !_accountSuggested)
+        {
+            _accountSuggested = true;
+            var same = _accounts.FindIndex(a => ExchangeRules.SameCurrency(a.CurrencyCode, _purchase.CurrencyCode));
+            if (same >= 0)
+                _cmbAccount.SelectedIndex = same;
+        }
+        ApplyAccountCurrency();
         _btnSave.Enabled = _accounts.Count > 0;
         LayoutBody();
+    }
+
+    private bool _accountSuggested;
+
+    /// <summary>Asks for the rate and the amount leaving the account only when its currency is not the debt currency.</summary>
+    private void ApplyAccountCurrency()
+    {
+        var account = PaymentAccountUi.Selected(_cmbAccount, _accounts);
+        _exchange.Bind(_purchase.CurrencyCode, account is null ? _purchase.CurrencyCode : account.CurrencyCode);
+        _exchange.SetAmount(Money.FromDecimal(_numAmount.Value));
+        var needed = _exchange.Needed;
+        _lblRate.Visible = _exchange.Rate.Visible = _lblPaid.Visible = _exchange.Converted.Visible = needed;
+        if (needed)
+        {
+            _lblRate.Text = _exchange.RateCaption;
+            _lblPaid.Text = PopupStyle.Rtl($"المبلغ الخارج من الحساب ({_exchange.ToSymbol})");
+        }
+        _resultShown = _lblResult.Visible = needed || _purchase.IsForeign;
+        var extra = (needed ? 2 * (28 + 8 + 14 + AppTheme.InputHeight()) : 0) + (_resultShown ? 72 : 0);
+        if (extra != _extraHeight)
+        {
+            _extraHeight = extra;
+            Height = Math.Min(680 + extra, Screen.FromControl(this).WorkingArea.Height - 24);
+        }
+        ShowResult();
+        LayoutBody();
+    }
+
+    private int _extraHeight;
+
+    /// <summary>What the payment clears and the gain or loss against the rate the debt was recorded at.</summary>
+    private void ShowResult()
+    {
+        var baseSymbol = _services.CurrentSettings.CurrencySymbol;
+        var account = PaymentAccountUi.Selected(_cmbAccount, _accounts);
+        var amount = Money.FromDecimal(_numAmount.Value);
+        if (!_resultShown || account is null || amount <= 0)
+        {
+            _lblResult.Text = "";
+            return;
+        }
+        var paid = _exchange.ConvertedMinor ?? amount;
+        if (paid <= 0)
+        {
+            _lblResult.Text = PopupStyle.Rtl(ExchangeUi.RateMissing);
+            return;
+        }
+        var text = $"يُخصم من الدين: {Money.Format(amount, _purchase.CurrencyCode ?? baseSymbol)}";
+        if (account.CurrencyCode is not null && paid > account.ForeignBalanceMinor)
+        {
+            _lblResult.Text = PopupStyle.Rtl(text + $"\nالمتاح في الحساب: {Money.Format(account.ForeignBalanceMinor, account.CurrencyCode)}");
+            return;
+        }
+        try
+        {
+            var released = _purchase.IsForeign
+                ? ExchangeRules.CarryingValue(_purchase.CollectibleRemainingMinor, _purchase.NativeRemainingMinor, amount)
+                : amount;
+            var cost = account.CurrencyCode is null
+                ? paid
+                : ExchangeRules.CarryingValue(account.BalanceMinor, account.ForeignBalanceMinor, paid);
+            var gain = released - cost;
+            text += gain == 0
+                ? "\nبدون فرق صرف"
+                : $"\n{(gain > 0 ? "ربح" : "خسارة")} فرق الصرف: {Money.Format(Math.Abs(gain), baseSymbol)}";
+        }
+        catch (ArgumentException)
+        {
+            // Too small to value here; saving reports it.
+        }
+        _lblResult.Text = PopupStyle.Rtl(text);
     }
 
     private string MethodCode() => _cmbMethod.SelectedIndex switch
@@ -304,18 +426,20 @@ public sealed class SupplierPaymentDialog : KryptonForm
             if (string.IsNullOrWhiteSpace(accountId))
                 throw new InvalidOperationException(FinancialAccountPaymentRules.NoEligibleAccountMessage);
 
+            if (_exchange.ConvertedMinor is <= 0)
+                throw new InvalidOperationException(ExchangeUi.RateMissing);
             var notes = string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim();
             if (_openingBalanceId is not null)
             {
                 _services.SupplierAccounts.CollectPaymentForOpeningBalance(
                     _supplier.Id, _openingBalanceId, Money.FromDecimal(_numAmount.Value), method,
-                    _services.RequireUserId(), notes, _clientRequestId, accountId);
+                    _services.RequireUserId(), notes, _clientRequestId, accountId, _purchase.CurrencyCode, _exchange.ConvertedMinor);
             }
             else
             {
                 _services.SupplierAccounts.CollectPaymentForPurchase(
                     _supplier.Id, _purchase.Id, Money.FromDecimal(_numAmount.Value), method,
-                    _services.RequireUserId(), notes, _clientRequestId, accountId);
+                    _services.RequireUserId(), notes, _clientRequestId, accountId, _purchase.CurrencyCode, _exchange.ConvertedMinor);
             }
 
             DialogResult = DialogResult.OK;

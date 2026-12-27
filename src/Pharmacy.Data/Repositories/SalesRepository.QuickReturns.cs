@@ -136,7 +136,8 @@ public sealed partial class SalesRepository
             var itemIds = calculation.Items.ToDictionary(item => item.Key, _ => Guid.NewGuid().ToString("D"), StringComparer.Ordinal);
 
             var resolved = FinancialAccountPaymentResolver.ResolveRefund(
-                conn, tx, calculation.RefundMethod, request.FinancialAccountId, calculation.RefundMinor, outgoing: true);
+                conn, tx, calculation.RefundMethod, request.FinancialAccountId, calculation.RefundMinor, outgoing: true, request.RefundForeignMinor);
+            SaleRateStore.RequireRefund(conn, tx, resolved?.CurrencyCode, calculation.RefundMinor, request.RefundForeignMinor);
             var record = new QuickSaleReturnRecord
             {
                 Id = returnId,
@@ -149,6 +150,8 @@ public sealed partial class SalesRepository
                 MerchandiseValueMinor = calculation.MerchandiseValueMinor,
                 DebtCancelledMinor = calculation.DebtReliefMinor,
                 RefundMinor = calculation.RefundMinor,
+                RefundCurrencyCode = resolved?.CurrencyCode,
+                RefundForeignMinor = resolved?.CurrencyCode is null ? null : request.RefundForeignMinor,
                 RefundMethod = calculation.RefundMethod,
                 FinancialAccountId = resolved?.FinancialAccountId,
                 LedgerAccountCode = resolved?.AccountCode,
@@ -545,11 +548,13 @@ public sealed partial class SalesRepository
                 INSERT INTO QuickSaleReturns (
                     Id, ReturnNumber, ClientRequestId, ReturnDateUtc, CreatedAtUtc,
                     RecordedByUserId, ReturnReason, MerchandiseValueMinor, DebtCancelledMinor,
-                    RefundMinor, RefundMethod, ApplyDebtCancellation, CustomerId, FinancialAccountId)
+                    RefundMinor, RefundMethod, ApplyDebtCancellation, CustomerId, FinancialAccountId, RefundCurrencyCode, RefundForeignMinor)
                 VALUES (
                     @Id, @ReturnNumber, @ClientRequestId, @ReturnDateUtc, @CreatedAtUtc,
-                    @UserId, @Reason, @Merchandise, @Debt, @Refund, @Method, @ApplyDebt, @CustomerId, @FinancialAccountId);
+                    @UserId, @Reason, @Merchandise, @Debt, @Refund, @Method, @ApplyDebt, @CustomerId, @FinancialAccountId, @RefundCurrency, @RefundForeign);
                 """;
+            header.Parameters.AddWithValue("@RefundCurrency", (object?)record.RefundCurrencyCode ?? DBNull.Value);
+            header.Parameters.AddWithValue("@RefundForeign", (object?)record.RefundForeignMinor ?? DBNull.Value);
             header.Parameters.AddWithValue("@Id", record.Id);
             header.Parameters.AddWithValue("@ReturnNumber", record.ReturnNumber);
             header.Parameters.AddWithValue("@ClientRequestId", (object?)record.ClientRequestId ?? DBNull.Value);
@@ -704,7 +709,8 @@ public sealed partial class SalesRepository
                 SELECT r.Id, r.ReturnNumber, r.ClientRequestId, r.ReturnDateUtc, r.CreatedAtUtc,
                        r.RecordedByUserId, r.ReturnReason, r.MerchandiseValueMinor, r.DebtCancelledMinor,
                        r.RefundMinor, r.RefundMethod, r.ApplyDebtCancellation, r.CustomerId, r.FinancialAccountId,
-                       fa.NameAr, fa.IsActive, fa.Code, c.Code
+                       fa.NameAr, fa.IsActive, fa.Code, c.Code,
+                       r.RefundCurrencyCode, r.RefundForeignMinor
                 FROM QuickSaleReturns r
                 LEFT JOIN FinancialAccounts fa ON fa.Id = r.FinancialAccountId
                 LEFT JOIN Customers c ON c.Id = r.CustomerId
@@ -733,7 +739,9 @@ public sealed partial class SalesRepository
                 FinancialAccountNameAr = FinancialAccountLabelLookup.ReadName(reader, 14),
                 FinancialAccountIsActive = FinancialAccountLabelLookup.ReadIsActive(reader, 15),
                 FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(reader, 16),
-                CustomerCode = reader.FieldCount > 17 && !reader.IsDBNull(17) ? reader.GetString(17) : null
+                CustomerCode = reader.FieldCount > 17 && !reader.IsDBNull(17) ? reader.GetString(17) : null,
+                RefundCurrencyCode = reader.IsDBNull(18) ? null : reader.GetString(18),
+                RefundForeignMinor = reader.IsDBNull(19) ? null : reader.GetInt64(19)
             };
         }
 

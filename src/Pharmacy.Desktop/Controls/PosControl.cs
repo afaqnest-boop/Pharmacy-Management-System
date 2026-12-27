@@ -1796,6 +1796,8 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 PaidAmountMinor = dlg.PaidAmountMinor,
                 PaymentMethod = dlg.PaymentMethod,
                 FinancialAccountId = dlg.FinancialAccountId,
+                ForeignTenderedMinor = dlg.ForeignTenderedMinor,
+                ExchangeRate = dlg.ExchangeRate,
                 CashierUserId = _services.RequireUserId(),
                 ClientRequestId = Guid.NewGuid().ToString("D"),
                 Items = CheckoutItems()

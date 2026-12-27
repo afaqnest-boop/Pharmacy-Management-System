@@ -61,7 +61,7 @@ internal static class Program
                 }
                 if (string.IsNullOrWhiteSpace(s.CurrencySymbol))
                 {
-                    s.CurrencySymbol = "ر.ي";
+                    s.CurrencySymbol = Pharmacy.Core.Common.Money.DefaultSymbol;
                     dirty = true;
                 }
                 if (string.IsNullOrWhiteSpace(s.PharmacyName))
@@ -115,6 +115,7 @@ internal static class Program
 
                 using var main = new MainForm(services);
                 Application.Run(main);
+                services.LogLogout(programClosed: !main.LoggedOut);
 
                 if (!main.LoggedOut)
                     break;

@@ -47,7 +47,9 @@ public sealed class CustomerAccountService
         string recordedByUserId,
         string? notes = null,
         string? clientRequestId = null,
-        string? financialAccountId = null)
+        string? financialAccountId = null,
+        long? foreignMinor = null,
+        decimal exchangeRate = 0)
     {
         return CollectPayment(new CustomerPaymentRequest
         {
@@ -55,6 +57,8 @@ public sealed class CustomerAccountService
             AmountMinor = amountMinor,
             PaymentMethod = paymentMethod,
             FinancialAccountId = financialAccountId,
+            ForeignMinor = foreignMinor,
+            ExchangeRate = exchangeRate,
             RecordedByUserId = recordedByUserId,
             Notes = notes,
             ClientRequestId = clientRequestId,
@@ -72,8 +76,11 @@ public sealed class CustomerAccountService
         string recordedByUserId,
         string? notes = null,
         string? clientRequestId = null,
-        string? financialAccountId = null) =>
-        _sales.CollectOutstandingDebt(customerId, amountMinor, paymentMethod, recordedByUserId, notes, clientRequestId, financialAccountId);
+        string? financialAccountId = null,
+        long? foreignMinor = null,
+        decimal exchangeRate = 0) =>
+        _sales.CollectOutstandingDebt(
+            customerId, amountMinor, paymentMethod, recordedByUserId, notes, clientRequestId, financialAccountId, foreignMinor, exchangeRate);
 
     public SalePayment CollectPaymentForOpeningDebt(
         string customerId,
@@ -83,7 +90,9 @@ public sealed class CustomerAccountService
         string recordedByUserId,
         string? notes = null,
         string? clientRequestId = null,
-        string? financialAccountId = null)
+        string? financialAccountId = null,
+        long? foreignMinor = null,
+        decimal exchangeRate = 0)
     {
         return CollectPayment(new CustomerPaymentRequest
         {
@@ -91,6 +100,8 @@ public sealed class CustomerAccountService
             AmountMinor = amountMinor,
             PaymentMethod = paymentMethod,
             FinancialAccountId = financialAccountId,
+            ForeignMinor = foreignMinor,
+            ExchangeRate = exchangeRate,
             RecordedByUserId = recordedByUserId,
             Notes = notes,
             ClientRequestId = clientRequestId,

@@ -69,7 +69,12 @@ public sealed class SqliteConnectionFactory
         return backupDir;
     }
 
-    public static bool IsDemoDatabasePath(string? databasePath)
+    public static bool IsDemoDatabasePath(string? databasePath) => IsSamePath(databasePath, GetDemoDatabasePath());
+
+    /// <summary>True only for the default pharmacy.db, the one database that owns the main Backups folder.</summary>
+    public static bool IsLiveDatabasePath(string? databasePath) => IsSamePath(databasePath, GetDefaultDatabasePath());
+
+    private static bool IsSamePath(string? databasePath, string expectedPath)
     {
         if (string.IsNullOrWhiteSpace(databasePath))
             return false;
@@ -77,7 +82,7 @@ public sealed class SqliteConnectionFactory
         {
             return string.Equals(
                 Path.GetFullPath(databasePath),
-                Path.GetFullPath(GetDemoDatabasePath()),
+                Path.GetFullPath(expectedPath),
                 StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
@@ -88,8 +93,14 @@ public sealed class SqliteConnectionFactory
 
     public bool IsDemoDatabase => IsDemoDatabasePath(DatabasePath);
 
-    /// <summary>Backups\Demo for the demo database, Backups for everything else.</summary>
-    public string AutoBackupDirectory => IsDemoDatabase ? GetDemoBackupDirectory() : GetDefaultBackupDirectory();
+    /// <summary>
+    /// Backups for the live database, Backups\Demo for the demo one, and a "name.db.backups" folder beside any other
+    /// file. Old copies are pruned per folder, so another database (a test, a --db copy) must never share the live one.
+    /// </summary>
+    public string AutoBackupDirectory =>
+        IsDemoDatabase ? GetDemoBackupDirectory()
+        : IsLiveDatabasePath(DatabasePath) ? GetDefaultBackupDirectory()
+        : Path.GetFullPath(DatabasePath) + ".backups";
 
     public SqliteConnection OpenConnection()
     {

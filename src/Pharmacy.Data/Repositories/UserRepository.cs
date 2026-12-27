@@ -145,7 +145,7 @@ public sealed class UserRepository
             });
 
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.UserCreated,
-                HumanIdRules.FormatNameWithCode(user.Username, user.Code));
+                $"المستخدم {HumanIdRules.FormatNameWithCode(user.Username, user.Code)}");
             return user;
         });
     }
@@ -177,16 +177,22 @@ public sealed class UserRepository
 
             string? existingCode = null;
             string? existingUsername = null;
+            var changes = new ActivityChanges();
             using (var info = conn.CreateCommand())
             {
                 info.Transaction = tx;
-                info.CommandText = "SELECT Code, Username FROM Users WHERE Id = @Id LIMIT 1;";
+                info.CommandText = "SELECT Code, Username, FullName, Role, IsActive, JobDescription, AllowedTabs FROM Users WHERE Id = @Id LIMIT 1;";
                 info.Parameters.AddWithValue("@Id", id);
                 using var ir = info.ExecuteReader();
                 if (ir.Read())
                 {
                     existingCode = ir.IsDBNull(0) ? null : ir.GetString(0);
                     existingUsername = ir.IsDBNull(1) ? null : ir.GetString(1);
+                    changes.Text("الاسم الكامل", ir.GetString(2), fullName)
+                        .Text("الدور", RoleLabel(ir.GetString(3)), RoleLabel(normalizedRole))
+                        .Text("الحالة", ir.GetInt32(4) == 1 ? "نشط" : "معطّل", isActive ? "نشط" : "معطّل")
+                        .Text("الوصف الوظيفي", ir.IsDBNull(5) ? null : ir.GetString(5), NormalizeJob(jobDescription));
+                    AddTabChanges(changes, ir.IsDBNull(6) ? null : ir.GetString(6), tabs);
                 }
             }
 
@@ -240,9 +246,24 @@ public sealed class UserRepository
             var action = string.IsNullOrWhiteSpace(activityAction)
                 ? (!string.IsNullOrWhiteSpace(newPassword) ? UserActivityActions.PasswordChanged : UserActivityActions.UserUpdated)
                 : activityAction;
+            if (!string.IsNullOrWhiteSpace(newPassword))
+                changes.Add("تغيير كلمة المرور");
             UserActivityRepository.Insert(conn, tx, actor.Id, action,
-                HumanIdRules.FormatNameWithCode(existingUsername ?? fullName.Trim(), existingCode, existingCode ?? fullName.Trim()));
+                changes.Describe($"المستخدم {HumanIdRules.FormatNameWithCode(existingUsername ?? fullName.Trim(), existingCode, existingCode ?? fullName.Trim())}"));
         });
+    }
+
+    private static string RoleLabel(string role) => role == UserRoles.Admin ? "مدير" : "كاشير";
+
+    private static void AddTabChanges(ActivityChanges changes, string? before, string? after)
+    {
+        var (old, now) = (AppNavKeys.Parse(before), AppNavKeys.Parse(after));
+        var granted = AppNavKeys.All.Where(x => now.Contains(x.Key) && !old.Contains(x.Key)).Select(x => x.Title).ToList();
+        var revoked = AppNavKeys.All.Where(x => old.Contains(x.Key) && !now.Contains(x.Key)).Select(x => x.Title).ToList();
+        if (granted.Count > 0)
+            changes.Add($"صلاحيات مضافة: {string.Join(" + ", granted)}");
+        if (revoked.Count > 0)
+            changes.Add($"صلاحيات محذوفة: {string.Join(" + ", revoked)}");
     }
 
     public bool CanOpenScreen(string? userId, string navKey)
