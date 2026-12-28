@@ -23,7 +23,7 @@ public sealed class CashboxFormTests
             Description = "خدمة",
             ResponsibleName = "مدير"
         };
-        var lines = CashVoucherReceiptLayout.Lines(document, true, "ر.ي");
+        var lines = PrintedLines.Of(document, true, "ر.ي");
         Assert.Contains("سند قبض", lines);
         Assert.Contains(lines, l => l.Contains("RCV-1"));
         Assert.Contains(lines, l => l.Contains("حقن"));

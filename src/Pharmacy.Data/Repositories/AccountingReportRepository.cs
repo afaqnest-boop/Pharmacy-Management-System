@@ -48,25 +48,24 @@ public sealed class AccountingReportRepository
         return rows;
     }
 
-    public IncomeStatement GetIncomeStatement(DateTime localFrom, DateTime localTo)
+    public IncomeStatement GetIncomeStatement(DateTime localFrom, DateTime localTo) => GetIncomeStatement(ReportPeriod.Days(localFrom, localTo));
+
+    public IncomeStatement GetIncomeStatement(ReportPeriod period)
     {
-        var from = localFrom.Date.ToString("yyyy-MM-dd");
-        var to = localTo.Date.ToString("yyyy-MM-dd");
         using var conn = _factory.OpenConnection();
         long Net(string code, bool creditNormal)
         {
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT COALESCE(SUM(l.DebitMinor), 0), COALESCE(SUM(l.CreditMinor), 0)
                 FROM JournalLines l
                 INNER JOIN Accounts a ON a.Id = l.AccountId
                 INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
-                WHERE a.Code = @Code AND e.BusinessDate >= @From AND e.BusinessDate <= @To
+                WHERE a.Code = @Code AND {period.In("e.BusinessDate", "e.EntryDateUtc")}
                   AND e.IsOpeningBalance = 0;
                 """;
             cmd.Parameters.AddWithValue("@Code", code);
-            cmd.Parameters.AddWithValue("@From", from);
-            cmd.Parameters.AddWithValue("@To", to);
+            period.Bind(cmd);
             using var reader = cmd.ExecuteReader();
             reader.Read();
             var debit = reader.GetInt64(0);
@@ -88,19 +87,18 @@ public sealed class AccountingReportRepository
 
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT a.Code, a.NameAr, a.Type,
                        COALESCE(SUM(l.DebitMinor), 0), COALESCE(SUM(l.CreditMinor), 0)
                 FROM Accounts a
                 INNER JOIN JournalLines l ON l.AccountId = a.Id
                 INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
-                WHERE a.Type = 'Expense' AND e.BusinessDate >= @From AND e.BusinessDate <= @To
+                WHERE a.Type = 'Expense' AND {period.In("e.BusinessDate", "e.EntryDateUtc")}
                   AND e.IsOpeningBalance = 0
                 GROUP BY a.Id, a.Code, a.NameAr, a.Type
                 ORDER BY a.Code;
                 """;
-            cmd.Parameters.AddWithValue("@From", from);
-            cmd.Parameters.AddWithValue("@To", to);
+            period.Bind(cmd);
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
@@ -125,30 +123,30 @@ public sealed class AccountingReportRepository
         return statement;
     }
 
-    /// <summary>Ledger lines in the period. Running balance starts from the journal total before <paramref name="localFrom"/>.</summary>
-    public List<LedgerLineRow> GetAccountLedger(string accountCode, DateTime localFrom, DateTime localTo)
+    /// <summary>Ledger lines in the period. Running balance starts from the journal total before it.</summary>
+    public List<LedgerLineRow> GetAccountLedger(string accountCode, DateTime localFrom, DateTime localTo) =>
+        GetAccountLedger(accountCode, ReportPeriod.Days(localFrom, localTo));
+
+    public List<LedgerLineRow> GetAccountLedger(string accountCode, ReportPeriod period)
     {
-        var from = localFrom.Date.ToString("yyyy-MM-dd");
-        var to = localTo.Date.ToString("yyyy-MM-dd");
         using var conn = _factory.OpenConnection();
-        var opening = AccountOpeningMinor(conn, accountCode, from);
+        var opening = AccountOpeningMinor(conn, accountCode, period);
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
+        cmd.CommandText = $"""
             SELECT e.EntryDateUtc, e.EntryNumber, e.Description, l.DebitMinor, l.CreditMinor, COALESCE(u.FullName, ''),
                    l.CurrencyCode, COALESCE(l.ForeignMinor, 0)
             FROM JournalLines l
             INNER JOIN Accounts a ON a.Id = l.AccountId
             INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
             LEFT JOIN Users u ON u.Id = e.ResponsibleUserId
-            WHERE a.Code = @Code AND e.BusinessDate >= @From AND e.BusinessDate <= @To
+            WHERE a.Code = @Code AND {period.In("e.BusinessDate", "e.EntryDateUtc")}
             ORDER BY e.JournalSeq, l.LineNo;
             """;
         cmd.Parameters.AddWithValue("@Code", accountCode);
-        cmd.Parameters.AddWithValue("@From", from);
-        cmd.Parameters.AddWithValue("@To", to);
+        period.Bind(cmd);
         var rows = new List<LedgerLineRow>();
         long running = opening;
-        var foreignRunning = AccountOpeningMinor(conn, accountCode, from, foreign: true);
+        var foreignRunning = AccountOpeningMinor(conn, accountCode, period, foreign: true);
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
@@ -174,13 +172,17 @@ public sealed class AccountingReportRepository
         return rows;
     }
 
-    public long GetAccountOpeningMinor(string accountCode, DateTime localFrom)
+    public long GetAccountOpeningMinor(string accountCode, DateTime localFrom) =>
+        GetAccountOpeningMinor(accountCode, ReportPeriod.Days(localFrom, localFrom));
+
+    /// <summary>Balance just before the period starts.</summary>
+    public long GetAccountOpeningMinor(string accountCode, ReportPeriod period)
     {
         using var conn = _factory.OpenConnection();
-        return AccountOpeningMinor(conn, accountCode, localFrom.Date.ToString("yyyy-MM-dd"));
+        return AccountOpeningMinor(conn, accountCode, period);
     }
 
-    private static long AccountOpeningMinor(Microsoft.Data.Sqlite.SqliteConnection conn, string accountCode, string from, bool foreign = false)
+    private static long AccountOpeningMinor(Microsoft.Data.Sqlite.SqliteConnection conn, string accountCode, ReportPeriod period, bool foreign = false)
     {
         using var open = conn.CreateCommand();
         open.CommandText = $"""
@@ -188,10 +190,10 @@ public sealed class AccountingReportRepository
             FROM JournalLines l
             INNER JOIN Accounts a ON a.Id = l.AccountId
             INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
-            WHERE a.Code = @Code AND e.BusinessDate < @From;
+            WHERE a.Code = @Code AND {period.Before("e.BusinessDate", "e.EntryDateUtc")};
             """;
         open.Parameters.AddWithValue("@Code", accountCode);
-        open.Parameters.AddWithValue("@From", from);
+        period.Bind(open);
         return Convert.ToInt64(open.ExecuteScalar());
     }
 
@@ -281,7 +283,7 @@ public sealed class AccountingReportRepository
         CheckMissingAnyPurpose(conn, report, "CashVouchers", "CashVoucher", "SELECT Id FROM CashVouchers");
         CheckMissingAnyPurpose(conn, report, "FinancialTransfers", JournalSourceTypes.FinancialTransfer, "SELECT Id FROM FinancialTransfers");
         CheckMissing(conn, report, "StockMovements", "StockMovement",
-            "SELECT Id FROM StockMovements WHERE OccurredAtUtc >= @Cutover AND QuantityDelta <> 0 AND UnitCostMinor <> 0 AND ReferenceType IN ('Manual','InventoryCount')");
+            "SELECT Id FROM StockMovements WHERE OccurredAtUtc >= @Cutover AND QuantityDelta <> 0 AND UnitCostMinor <> 0 AND ReferenceType IN ('Manual','InventoryCount','ShortageCorrection')");
 
         var receivables = LedgerWriter.AccountBalance(conn, null, AccountCodes.Receivables);
         var derivedAr = Scalar(conn, "SELECT " + ReceivablesSql.Derived + ";");
@@ -303,7 +305,11 @@ public sealed class AccountingReportRepository
             report.Findings.Add(new IntegrityFinding { Code = "AP", Message = $"ذمم الموردين في الدفتر {payablesCredit} والمستندات {derivedAp}.", IsError = false });
 
         var inventory = LedgerWriter.AccountBalance(conn, null, AccountCodes.Inventory);
-        var batches = Scalar(conn, "SELECT COALESCE(SUM(QuantityRemaining * UnitCostMinor), 0) FROM MedicineBatches WHERE QuantityRemaining > 0;");
+        // Units sold beyond the book stock left the ledger at an estimated cost, but no batch yet.
+        var batches = Scalar(conn, """
+            SELECT (SELECT COALESCE(SUM(QuantityRemaining * UnitCostMinor), 0) FROM MedicineBatches WHERE QuantityRemaining > 0)
+                 - (SELECT COALESCE(SUM(OpenQuantity * EstimatedUnitCostMinor), 0) FROM SaleShortages);
+            """);
         if (LedgerWriter.CashboxOpened(conn, null) && inventory != batches)
             report.Findings.Add(new IntegrityFinding { Code = "INV", Message = $"المخزون الدفتري {inventory} وتقييم التشغيلات {batches}. الفرق معروض دون تصحيح تلقائي.", IsError = false });
 
@@ -342,40 +348,44 @@ public sealed class AccountingReportRepository
         return findings;
     }
 
-    public DailyCashSummary GetDailyCashSummary(DateTime localDate)
+    public DailyCashSummary GetDailyCashSummary(DateTime localDate) => GetDailyCashSummary(ReportPeriod.Days(localDate, localDate));
+
+    /// <summary>The last day of the period; with times, only the part of that day inside them.</summary>
+    public DailyCashSummary GetDailyCashSummary(ReportPeriod period)
     {
-        var day = localDate.Date.ToString("yyyy-MM-dd");
+        period = period.LastDay();
+        var day = period.To.ToString("yyyy-MM-dd");
         using var conn = _factory.OpenConnection();
         var summary = new DailyCashSummary { BusinessDate = day };
         using (var open = conn.CreateCommand())
         {
-            open.CommandText = """
+            open.CommandText = $"""
                 SELECT COALESCE(SUM(l.DebitMinor), 0) - COALESCE(SUM(l.CreditMinor), 0)
                 FROM JournalLines l
                 INNER JOIN Accounts a ON a.Id = l.AccountId
                 INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
-                WHERE a.Code = @Code AND e.BusinessDate < @Day;
+                WHERE a.Code = @Code AND {period.Before("e.BusinessDate", "e.EntryDateUtc")};
                 """;
             open.Parameters.AddWithValue("@Code", AccountCodes.Cash);
-            open.Parameters.AddWithValue("@Day", day);
+            period.Bind(open);
             summary.OpeningMinor = Convert.ToInt64(open.ExecuteScalar());
         }
 
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT e.SourceType,
                        COALESCE(SUM(l.DebitMinor), 0),
                        COALESCE(SUM(l.CreditMinor), 0)
                 FROM JournalLines l
                 INNER JOIN Accounts a ON a.Id = l.AccountId
                 INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
-                WHERE a.Code = @Code AND e.BusinessDate = @Day
+                WHERE a.Code = @Code AND {period.In("e.BusinessDate", "e.EntryDateUtc")}
                 GROUP BY e.SourceType
                 ORDER BY e.SourceType;
                 """;
             cmd.Parameters.AddWithValue("@Code", AccountCodes.Cash);
-            cmd.Parameters.AddWithValue("@Day", day);
+            period.Bind(cmd);
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
@@ -394,14 +404,14 @@ public sealed class AccountingReportRepository
         summary.ExpectedMinor = summary.OpeningMinor + summary.CashInMinor - summary.CashOutMinor;
         using (var count = conn.CreateCommand())
         {
-            count.CommandText = """
+            count.CommandText = $"""
                 SELECT CountedMinor, DifferenceMinor
                 FROM CashReconciliations
-                WHERE BusinessDate = @Day AND FinancialAccountId IS NULL
+                WHERE {period.In("BusinessDate", "CountedAtUtc")} AND FinancialAccountId IS NULL
                 ORDER BY CountedAtUtc DESC
                 LIMIT 1;
                 """;
-            count.Parameters.AddWithValue("@Day", day);
+            period.Bind(count);
             using var reader = count.ExecuteReader();
             if (reader.Read())
             {
@@ -413,13 +423,13 @@ public sealed class AccountingReportRepository
         return summary;
     }
 
-    public List<ChannelTotalRow> GetNonCashSummary(DateTime localFrom, DateTime localTo)
+    public List<ChannelTotalRow> GetNonCashSummary(DateTime localFrom, DateTime localTo) => GetNonCashSummary(ReportPeriod.Days(localFrom, localTo));
+
+    public List<ChannelTotalRow> GetNonCashSummary(ReportPeriod period)
     {
-        var from = localFrom.Date.ToString("yyyy-MM-dd");
-        var to = localTo.Date.ToString("yyyy-MM-dd");
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
+        cmd.CommandText = $"""
             SELECT a.Code, COALESCE(f.NameAr, a.NameAr),
                    COALESCE(SUM(x.DebitMinor), 0),
                    COALESCE(SUM(x.CreditMinor), 0),
@@ -430,14 +440,13 @@ public sealed class AccountingReportRepository
                 SELECT l.AccountId, l.DebitMinor, l.CreditMinor
                 FROM JournalLines l
                 INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
-                WHERE e.BusinessDate >= @From AND e.BusinessDate <= @To
+                WHERE {period.In("e.BusinessDate", "e.EntryDateUtc")}
             ) x ON x.AccountId = a.Id
             WHERE f.Kind <> @Cash
             GROUP BY a.Id, a.Code, f.NameAr, a.NameAr, f.Code
             ORDER BY a.Code;
             """;
-        cmd.Parameters.AddWithValue("@From", from);
-        cmd.Parameters.AddWithValue("@To", to);
+        period.Bind(cmd);
         cmd.Parameters.AddWithValue("@Cash", FinancialAccountKinds.Cash);
         var rows = new List<ChannelTotalRow>();
         using var reader = cmd.ExecuteReader();
@@ -459,13 +468,14 @@ public sealed class AccountingReportRepository
         return rows;
     }
 
-    public List<EmployeeCashRow> GetEmployeeCashAccountability(DateTime localFrom, DateTime localTo)
+    public List<EmployeeCashRow> GetEmployeeCashAccountability(DateTime localFrom, DateTime localTo) =>
+        GetEmployeeCashAccountability(ReportPeriod.Days(localFrom, localTo));
+
+    public List<EmployeeCashRow> GetEmployeeCashAccountability(ReportPeriod period)
     {
-        var from = localFrom.Date.ToString("yyyy-MM-dd");
-        var to = localTo.Date.ToString("yyyy-MM-dd");
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
+        cmd.CommandText = $"""
             SELECT e.ResponsibleUserId, COALESCE(u.FullName, ''),
                    COALESCE(SUM(l.DebitMinor), 0),
                    COALESCE(SUM(l.CreditMinor), 0),
@@ -475,13 +485,12 @@ public sealed class AccountingReportRepository
             INNER JOIN Accounts a ON a.Id = l.AccountId
             INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
             LEFT JOIN Users u ON u.Id = e.ResponsibleUserId
-            WHERE a.Code = @Code AND e.BusinessDate >= @From AND e.BusinessDate <= @To
+            WHERE a.Code = @Code AND {period.In("e.BusinessDate", "e.EntryDateUtc")}
             GROUP BY e.ResponsibleUserId, u.FullName, u.Code
             ORDER BY u.FullName;
             """;
         cmd.Parameters.AddWithValue("@Code", AccountCodes.Cash);
-        cmd.Parameters.AddWithValue("@From", from);
-        cmd.Parameters.AddWithValue("@To", to);
+        period.Bind(cmd);
         var rows = new List<EmployeeCashRow>();
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
@@ -498,15 +507,14 @@ public sealed class AccountingReportRepository
         }
 
         using var diffs = conn.CreateCommand();
-        diffs.CommandText = """
+        diffs.CommandText = $"""
             SELECT r.CountedByUserId, COALESCE(SUM(r.DifferenceMinor), 0), COALESCE(u.FullName, ''), u.Code
             FROM CashReconciliations r
             LEFT JOIN Users u ON u.Id = r.CountedByUserId
-            WHERE r.BusinessDate >= @From AND r.BusinessDate <= @To AND r.FinancialAccountId IS NULL
+            WHERE {period.In("r.BusinessDate", "r.CountedAtUtc")} AND r.FinancialAccountId IS NULL
             GROUP BY r.CountedByUserId, u.FullName, u.Code;
             """;
-        diffs.Parameters.AddWithValue("@From", from);
-        diffs.Parameters.AddWithValue("@To", to);
+        period.Bind(diffs);
         using var diffReader = diffs.ExecuteReader();
         var map = rows.ToDictionary(r => r.UserId, StringComparer.Ordinal);
         while (diffReader.Read())
@@ -583,19 +591,16 @@ public sealed class AccountingReportRepository
     public UnifiedLedgerResult GetUnifiedLedger(UnifiedLedgerQuery query)
     {
         ArgumentNullException.ThrowIfNull(query);
-        var fromDate = query.From.Date <= query.To.Date ? query.From.Date : query.To.Date;
-        var toDate = query.From.Date <= query.To.Date ? query.To.Date : query.From.Date;
-        var from = fromDate.ToString("yyyy-MM-dd");
-        var to = toDate.ToString("yyyy-MM-dd");
+        var period = query.Period ?? ReportPeriod.Days(query.From, query.To);
         var accountId = NormalizeAccountFilter(query.FinancialAccountId);
 
         using var conn = _factory.OpenConnection();
         var accounts = LoadFinancialAccountRefs(conn, accountId);
         var openings = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var account in accounts)
-            openings[account.AccountCode] = AccountOpeningMinor(conn, account.AccountCode, from);
+            openings[account.AccountCode] = AccountOpeningMinor(conn, account.AccountCode, period);
 
-        var periodLines = LoadUnifiedLines(conn, from, to, accountId);
+        var periodLines = LoadUnifiedLines(conn, period, accountId);
         var running = new Dictionary<string, long>(openings, StringComparer.Ordinal);
         foreach (var line in periodLines)
         {
@@ -608,13 +613,13 @@ public sealed class AccountingReportRepository
             OpeningMinor = openings.Values.Sum(),
             PeriodRows = BuildPeriodRows(accounts, openings, periodLines)
         };
-        foreach (var period in result.PeriodRows)
+        foreach (var row in result.PeriodRows)
         {
-            result.InMinor += period.InMinor;
-            result.OutMinor += period.OutMinor;
-            result.TransferInMinor += period.TransferInMinor;
-            result.TransferOutMinor += period.TransferOutMinor;
-            result.ClosingMinor += period.ClosingMinor;
+            result.InMinor += row.InMinor;
+            result.OutMinor += row.OutMinor;
+            result.TransferInMinor += row.TransferInMinor;
+            result.TransferOutMinor += row.TransferOutMinor;
+            result.ClosingMinor += row.ClosingMinor;
         }
 
         result.InternalTransferTotalMinor = InternalTransferTotal(periodLines, accountId);
@@ -659,12 +664,11 @@ public sealed class AccountingReportRepository
 
     private static List<UnifiedLedgerRow> LoadUnifiedLines(
         Microsoft.Data.Sqlite.SqliteConnection conn,
-        string from,
-        string to,
+        ReportPeriod period,
         string? accountId)
     {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
+        cmd.CommandText = $"""
             SELECT l.Id, e.EntryDateUtc, e.BusinessDate, e.JournalSeq,
                    f.Id, COALESCE(f.Code, ''), a.Code, f.NameAr,
                    l.DebitMinor, l.CreditMinor, e.Description, e.SourceType, e.SourceId,
@@ -682,6 +686,8 @@ public sealed class AccountingReportRepository
                        WHEN 'FinancialTransfer' THEN (SELECT TransferNumber FROM FinancialTransfers WHERE Id = e.SourceId)
                        WHEN 'CashReconciliation' THEN (SELECT ReconciliationNumber FROM CashReconciliations WHERE Id = e.SourceId)
                        WHEN 'StockMovement' THEN (SELECT AdjustmentNumber FROM StockMovements WHERE Id = e.SourceId)
+                       WHEN 'SaleShortage' THEN (SELECT s.InvoiceNumber FROM SaleShortageSettlements t
+                           INNER JOIN SaleShortages sh ON sh.Id = t.ShortageId INNER JOIN Sales s ON s.Id = sh.SaleId WHERE t.Id = e.SourceId)
                        WHEN 'FinancialAccountOpening' THEN (SELECT Code FROM FinancialAccounts WHERE Id = e.SourceId)
                        ELSE e.EntryNumber
                    END AS RefNumber,
@@ -696,12 +702,11 @@ public sealed class AccountingReportRepository
             INNER JOIN FinancialAccounts f ON f.AccountId = a.Id
             INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
             LEFT JOIN Users u ON u.Id = e.ResponsibleUserId
-            WHERE e.BusinessDate >= @From AND e.BusinessDate <= @To
+            WHERE {period.In("e.BusinessDate", "e.EntryDateUtc")}
               AND (@AccountId IS NULL OR f.Id = @AccountId)
             ORDER BY e.JournalSeq, l.LineNo;
             """;
-        cmd.Parameters.AddWithValue("@From", from);
-        cmd.Parameters.AddWithValue("@To", to);
+        period.Bind(cmd);
         cmd.Parameters.AddWithValue("@AccountId", (object?)accountId ?? DBNull.Value);
         var rows = new List<UnifiedLedgerRow>();
         using var reader = cmd.ExecuteReader();

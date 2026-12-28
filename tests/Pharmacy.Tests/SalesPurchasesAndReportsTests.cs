@@ -101,7 +101,8 @@ public sealed class SalesPurchasesAndReportsTests
             fx.Sales.CompleteSale(new SaleCheckoutRequest
             {
                 CashierUserId = admin.Id,
-                Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 10, UnitPriceMinor = 12000 }]
+                PaidAmountMinor = 12000L * 500,
+                Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 500, UnitPriceMinor = 12000 }]
             }));
 
         Assert.Equal(8, fx.SyncRepo.GetOutboxCounts().PendingCount);

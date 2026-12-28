@@ -17,7 +17,7 @@ public sealed class ReportTableColumn
 /// Custom report grid used by <see cref="ReportExportHelper"/> for inventory lists and count sheets.
 /// Existing <c>PrintGridPreview</c> / <c>ExportGridToCsv</c> keep converting a <see cref="DataGridView"/> into this shape.
 /// </summary>
-public sealed class ReportTable
+public sealed record ReportTable
 {
     public string Title { get; init; } = "";
     public string Subtitle { get; init; } = "";
@@ -28,5 +28,7 @@ public sealed class ReportTable
     public IReadOnlyList<IReadOnlyList<string>> Rows { get; init; } = [];
     public IReadOnlyList<string>? TotalsRow { get; init; }
     public bool Landscape { get; init; }
-    public float RowHeight { get; init; } = 24f;
+    public const float DefaultRowHeight = 24f;
+    /// <summary>A taller row leaves room to write by hand.</summary>
+    public float RowHeight { get; init; } = DefaultRowHeight;
 }

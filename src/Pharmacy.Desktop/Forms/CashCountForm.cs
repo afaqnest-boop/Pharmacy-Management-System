@@ -1,4 +1,5 @@
 using Krypton.Toolkit;
+using Pharmacy.Core.Security;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
@@ -146,7 +147,7 @@ public sealed class CashCountForm : KryptonForm
         {
             AppTheme.ApplyFormHeader(this, lightChrome: true);
             foreach (var label in new[] { _boxCap, _expected, _denomCap, _countedCap, _cap1000, _cap500, _cap200, _cap100 })
-                label.UseCompatibleTextRendering = true;
+                label.UseCompatibleTextRendering = false;
             SizeButton(_save, btnH, 140);
             SizeButton(_approve, btnH, 160);
             LayoutBody();
@@ -257,7 +258,7 @@ public sealed class CashCountForm : KryptonForm
         label.AutoSize = false;
         label.AutoEllipsis = false;
         label.TextAlign = ContentAlignment.MiddleRight;
-        label.UseCompatibleTextRendering = true;
+        label.UseCompatibleTextRendering = false;
         label.RightToLeft = RightToLeft.No;
         label.BackColor = Color.White;
         label.Padding = new Padding(4, 2, 4, 4);
@@ -292,7 +293,7 @@ public sealed class CashCountForm : KryptonForm
             _expected.Text = "\u200F" + rcPrefix
                 + "المتوقع: " + Money.Format(record.ExpectedMinor, Symbol)
                 + " · الفرق: " + Money.Format(record.DifferenceMinor, Symbol);
-            _approve.Enabled = _services.CurrentUser?.Role == UserRoles.Admin;
+            _approve.Enabled = OperationAuthorization.IsAllowed(_services.CurrentUser, PharmacyOperation.CashReconciliationApprove);
         }
         catch (Exception ex)
         {

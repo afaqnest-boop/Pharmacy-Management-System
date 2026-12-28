@@ -6,15 +6,26 @@ public static class CashVoucherRules
 {
     public const string AmountRequiredMessage = "مبلغ السند يجب أن يكون أكبر من صفر.";
     public const string DescriptionRequiredMessage = "أدخل بيان السند.";
-    public const string CategoryRequiredMessage = "اختر تصنيف السند.";
+    public const string CategoryRequiredMessage = "اختر تصنيف السند أو اكتبه.";
     public const string ClientRequestRequiredMessage = "أدخل معرف طلب السند.";
     public const string ReasonRequiredMessage = "أدخل سبب عكس السند.";
     public const string MethodRequiredMessage = "اختر طريقة الدفع.";
 
+    public const string ForeignAmountRequiredMessage = "أدخل مبلغ السند بعملة الحساب المختار.";
+    public const string ForeignAmountNotAllowedMessage = "حساب السند بالعملة الأساسية، ولا يحتاج مبلغاً أجنبياً.";
+
+    public const int MaxCategoryLength = 60;
+    public static readonly string CategoryTooLongMessage = $"اسم التصنيف أطول من {MaxCategoryLength} حرفاً.";
+
+    /// <summary>Typed category name with single spaces and no direction marks.</summary>
+    public static string CleanCategoryName(string? name) => string.Join(' ',
+        new string((name ?? "").Where(c => c is not ('\u200E' or '\u200F' or (>= '\u202A' and <= '\u202E'))).ToArray())
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
     public static void ValidateCreate(CashVoucherRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.AmountMinor <= 0)
+        if ((request.ForeignMinor ?? request.AmountMinor) <= 0)
             throw new ArgumentException(AmountRequiredMessage);
         if (string.IsNullOrWhiteSpace(request.Description))
             throw new ArgumentException(DescriptionRequiredMessage);
@@ -22,7 +33,8 @@ public static class CashVoucherRules
             throw new ArgumentException(ClientRequestRequiredMessage);
         if (request.VoucherType is not (CashVoucherTypes.Receipt or CashVoucherTypes.Payment or CashVoucherTypes.Transfer))
             throw new ArgumentException("نوع السند غير معروف.");
-        if (request.VoucherType != CashVoucherTypes.Transfer && string.IsNullOrWhiteSpace(request.CategoryId))
+        if (request.VoucherType != CashVoucherTypes.Transfer && string.IsNullOrWhiteSpace(request.CategoryId)
+            && CleanCategoryName(request.CategoryName).Length == 0)
             throw new ArgumentException(CategoryRequiredMessage);
         if (!IsMethod(request.PaymentMethod) && request.VoucherType != CashVoucherTypes.Transfer)
             throw new ArgumentException(MethodRequiredMessage);

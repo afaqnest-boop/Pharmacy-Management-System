@@ -336,7 +336,7 @@ public sealed class InvoiceDetailForm : KryptonForm
         _linesPager.Capture(resetPage: true);
 
         _btnPrint.Enabled = true;
-        _returnAvailable = SaleVoidPrompt.IsAdmin(_services)
+        _returnAvailable = SaleVoidPrompt.CanReverse(_services)
             && SaleReturnRoutes.UsesInvoiceReturn(_sale.Status, _sale.NetTotalMinor, _sale.PaidAmountMinor)
             && workspace.Lines.Any(line => line.RemainingQuantity > 0);
         _btnReturn.Visible = _returnAvailable;

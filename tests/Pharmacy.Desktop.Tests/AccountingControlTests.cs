@@ -1,4 +1,7 @@
 using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
+using Pharmacy.Core.Common;
+using Pharmacy.Data.Accounting;
 using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Services;
@@ -48,13 +51,23 @@ public sealed class AccountingControlTests
 
             var periodBar = accounting.Controls.OfType<Panel>().Single(p => p.Dock == DockStyle.Top);
             Assert.True(periodBar.AutoSize);
-            var periodBounds = periodBar.RectangleToScreen(periodBar.ClientRectangle);
-            foreach (var picker in Flatten(periodBar).OfType<KryptonDateTimePicker>())
+            // Wide enough for one row, then narrow enough to wrap, then wide again.
+            var heights = new List<int>();
+            foreach (var width in new[] { 1280, 800, 1280 })
             {
-                Assert.True(picker.Height >= picker.MinimumSize.Height);
-                var pickerBounds = picker.RectangleToScreen(picker.ClientRectangle);
-                Assert.True(periodBounds.Contains(pickerBounds), "منتقي التاريخ مقصوص داخل شريط الفترة.");
+                host.Width = width;
+                Application.DoEvents();
+                heights.Add(periodBar.Height);
+                var periodBounds = periodBar.RectangleToScreen(periodBar.ClientRectangle);
+                foreach (var picker in Flatten(periodBar).OfType<KryptonDateTimePicker>())
+                {
+                    Assert.True(picker.Height >= picker.MinimumSize.Height);
+                    var pickerBounds = picker.RectangleToScreen(picker.ClientRectangle);
+                    Assert.True(periodBounds.Contains(pickerBounds), "منتقي التاريخ مقصوص داخل شريط الفترة.");
+                }
             }
+            Assert.True(heights[1] > heights[0]);
+            Assert.Equal(heights[0], heights[2]);
 
             var transfers = Assert.Single(Flatten(accounting).OfType<FinancialTransfersPanel>());
             Assert.DoesNotContain(Flatten(transfers), c => c is DateTimePicker or KryptonDateTimePicker);
@@ -138,6 +151,74 @@ public sealed class AccountingControlTests
             Application.DoEvents();
             Assert.Contains(Flatten(transfers), c => c.Visible && c.Text == "تحويل جديد");
             Assert.DoesNotContain(Flatten(transfers), c => c is DateTimePicker or KryptonDateTimePicker);
+        });
+    }
+
+    [Fact]
+    public void PeriodTimes_DefaultToWholeDays_AndNarrowTheReportsToTheChosenHours()
+    {
+        Run(services =>
+        {
+            var day = DateTime.Today.AddDays(-1);
+            foreach (var (hour, amount) in new[] { (9, 100L), (10, 2_000L), (12, 30_000L) })
+            {
+                services.UnitOfWork.ExecuteImmediate((conn, tx) => LedgerWriter.Post(conn, tx, new JournalEntryDraft
+                {
+                    SourceType = JournalSourceTypes.CashVoucher,
+                    SourceId = Guid.NewGuid().ToString("D"),
+                    Description = "حركة " + hour,
+                    ResponsibleUserId = services.CurrentUser!.Id,
+                    EntryDateUtc = UtcClock.ToIso(day.AddHours(hour).AddMinutes(30).ToUniversalTime()),
+                    Lines =
+                    [
+                        new JournalLineDraft { AccountCode = AccountCodes.Cash, DebitMinor = amount },
+                        new JournalLineDraft { AccountCode = AccountCodes.Sales, CreditMinor = amount }
+                    ]
+                }));
+            }
+
+            using var host = new Form
+            {
+                StartPosition = FormStartPosition.Manual,
+                Location = new Point(-2400, -2400),
+                Size = new Size(1280, 800)
+            };
+            using var accounting = new AccountingControl(services) { Dock = DockStyle.Fill };
+            host.Controls.Add(accounting);
+            host.Show();
+            accounting.RefreshData();
+
+            var pickers = Flatten(accounting).OfType<KryptonDateTimePicker>().ToList();
+            Assert.Equal(4, pickers.Count);
+            var (fromDate, fromTime, toDate, toTime) = (pickers[0], pickers[1], pickers[2], pickers[3]);
+            Assert.Equal(TimeSpan.Zero, fromTime.Value.TimeOfDay);
+            Assert.Equal(new TimeSpan(23, 59, 0), toTime.Value.TimeOfDay);
+
+            var reports = Flatten(accounting).OfType<KryptonComboBox>().Single(c => c.Items.Contains("دفتر الأستاذ"));
+            reports.SelectedItem = "دفتر الأستاذ";
+            var grid = Flatten(accounting).OfType<DataGridView>().First(g => g.Columns.Contains("القيد"));
+            Assert.Equal(3, grid.Rows.Count);
+
+            fromDate.Value = day;
+            toDate.Value = day;
+            fromTime.Value = day.AddHours(10);
+            toTime.Value = day.AddHours(11);
+            Application.DoEvents();
+            Assert.Equal("حركة 10", Assert.Single(grid.Rows.Cast<DataGridViewRow>()).Cells["البيان"].Value);
+
+            // Reversed times mean the same hour.
+            fromTime.Value = day.AddHours(11);
+            toTime.Value = day.AddHours(10);
+            Assert.Equal("حركة 10", Assert.Single(grid.Rows.Cast<DataGridViewRow>()).Cells["البيان"].Value);
+
+            // Reversed dates with whole-day times still cover both days completely.
+            fromTime.Value = day;
+            toTime.Value = day.AddHours(23).AddMinutes(59);
+            fromDate.Value = DateTime.Today;
+            Assert.Equal(3, grid.Rows.Count);
+
+            reports.SelectedItem = "فحص الأرصدة التشغيلي";
+            Assert.Contains(Flatten(accounting).OfType<Label>(), l => l.Text.Contains("لا يتأثر بالفترة المحددة", StringComparison.Ordinal));
         });
     }
 

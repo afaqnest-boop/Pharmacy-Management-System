@@ -63,6 +63,28 @@ public sealed class ForeignCurrencyUiTests
     });
 
     [Fact]
+    public void SupplierEditor_ZeroForeignAmount_SavesWithoutAForeignBalance() => Run(services =>
+    {
+        using var editor = new SupplierEditorForm(services);
+        editor.FillForTests("مورد بلا رصيد أجنبي", 500);
+        editor.FillForeignForTests(Sar, 0, 0);
+        Assert.Contains("لن يُسجَّل", editor.ForeignSummaryForTests);
+        editor.SaveForTests();
+        var opening = Assert.Single(services.SupplierAccounts.GetAccount(editor.SavedSupplier!.Id).OpeningBalances);
+        Assert.Null(opening.CurrencyCode);
+    });
+
+    [Fact]
+    public void SupplierEditor_ShowsBaseValueAndTotalOfAForeignBalance() => Run(services =>
+    {
+        using var editor = new SupplierEditorForm(services);
+        editor.FillForTests("مورد جديد", 50_000);
+        editor.FillForeignForTests(Sar, 100, 500);
+        Assert.Contains("50,000", editor.ForeignSummaryForTests);
+        Assert.Contains("100,000", editor.ForeignSummaryForTests);
+    });
+
+    [Fact]
     public void SupplierDebt_InRiyals_IsPaidFromTheBaseCashbox_WithTheLossShown() => Run(services =>
     {
         using var editor = new SupplierEditorForm(services);
@@ -182,6 +204,69 @@ public sealed class ForeignCurrencyUiTests
 
         Assert.InRange(resizes, 0, 199);
         Assert.False(host.HorizontalScroll.Visible);
+    });
+
+    [Fact]
+    public void Vouchers_AreEnteredInRiyals_AndListedInTheRiyalBoxStatement() => Run(services =>
+    {
+        var box = Box(services, 100, 400);
+        SetSaleRate(services, 405);
+        using (var receipt = new CashVoucherForm(services, CashVoucherTypes.Receipt, box.Id) { SuppressDialogsForTests = true })
+        {
+            Assert.Equal(box.Id, receipt.FinancialAccountId);
+            Assert.Equal((400m, true), receipt.RateForTests);
+            receipt.SetRateForTests(410);
+            receipt.SetAmountForTests(50);
+            Assert.Contains("20,500", receipt.BaseValueTextForTests);
+            receipt.SetDescriptionForTests("قبض بالريال");
+            receipt.SaveForTests();
+            Assert.True(receipt.PostedVoucher is not null, receipt.StatusMessage);
+            var printed = PrintedLines.Of(Pharmacy.Desktop.Printing.CashVoucherReceiptDocument.From(receipt.PostedVoucher!), true, "ر.ي");
+            Assert.Contains(printed, l => l.Contains("50.00") && l.Contains(Sar));
+            Assert.Contains(printed, l => l.Contains("410"));
+        }
+        using (var payment = new CashVoucherForm(services, CashVoucherTypes.Payment) { SuppressDialogsForTests = true })
+        {
+            Assert.Equal(FinancialAccountPaymentRules.SharedCashboxAccountId, payment.FinancialAccountId);
+            payment.SetAccountForTests(box.Id);
+            payment.SetAmountForTests(30);
+            payment.SetDescriptionForTests("صرف بالريال");
+            payment.SaveForTests();
+            Assert.True(payment.PostedVoucher is not null, payment.StatusMessage);
+        }
+        Assert.Equal(12_000, Reload(services, box).ForeignBalanceMinor);
+
+        using var screen = new CashboxControl(services);
+        screen.RefreshData();
+        Assert.Null(screen.StatementCurrencyForTests);
+        screen.SelectBoxForTests(box.Id);
+        Assert.Equal(Sar, screen.StatementCurrencyForTests);
+        Assert.Contains("120.00", screen.StatementSummaryForTests);
+        screen.RefreshData();
+        Assert.Equal(Sar, screen.StatementCurrencyForTests);
+
+        services.CurrentUser = services.Users.Create("fx-ui-cashier", "1234", "كاشير", UserRoles.Cashier, actingUserId: services.RequireUserId());
+        using var locked = new CashVoucherForm(services, CashVoucherTypes.Receipt, box.Id);
+        Assert.Equal((405m, false), locked.RateForTests);
+    });
+
+    [Fact]
+    public void VoucherForm_TakesATypedCategory_AndKeepsItsButtonOnScreen() => Run(services =>
+    {
+        var box = Box(services, 100, 400);
+        using (var form = new CashVoucherForm(services, CashVoucherTypes.Payment, box.Id) { SuppressDialogsForTests = true })
+        {
+            form.Show();
+            Application.DoEvents();
+            var area = Screen.FromControl(form).WorkingArea;
+            Assert.True(area.Contains(form.Bounds), $"{form.Bounds} / {area}");
+            form.TypeCategoryForTests("ضيافة");
+            form.SetAmountForTests(5);
+            form.SaveForTests();
+            Assert.Equal("ضيافة", form.PostedVoucher?.CategoryNameAr);
+        }
+        using var again = new CashVoucherForm(services, CashVoucherTypes.Payment);
+        Assert.Contains("ضيافة", again.CategoryNamesForTests);
     });
 
     [Fact]

@@ -68,11 +68,11 @@ public sealed class CurrencyPickerTests
     });
 
     [Fact]
-    public void PrintedAmounts_HaveNoDirectionMarks_ExceptBeforeAMinus()
+    public void PrintedAmounts_HaveOnlyTheLeftToRightMark()
     {
-        Assert.Equal("30.00\u00A0$", ReportExportHelper.PrintText(Money.Format(3_000, "$")));
-        Assert.Equal("\u200E-30.00\u00A0ر.ي", ReportExportHelper.PrintText(Money.Format(-3_000, "ر.ي")));
-        Assert.Equal("M-00011", ReportExportHelper.PrintText("M-00011"));
+        Assert.Equal("\u200E30.00\u00A0$", PrintLayout.Shape(Money.Format(3_000, "$")));
+        Assert.Equal("\u200E-30.00\u00A0ر.ي", PrintLayout.Shape(Money.Format(-3_000, "ر.ي")));
+        Assert.Equal("\u200EM-00011", PrintLayout.Shape("M-00011"));
     }
 
     [Fact]

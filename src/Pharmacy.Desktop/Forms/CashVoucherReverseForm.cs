@@ -91,8 +91,8 @@ public sealed class CashVoucherReverseForm : KryptonForm
         Shown += (_, _) =>
         {
             AppTheme.ApplyFormHeader(this, lightChrome: true);
-            _voucherCap.UseCompatibleTextRendering = true;
-            _reasonCap.UseCompatibleTextRendering = true;
+            _voucherCap.UseCompatibleTextRendering = false;
+            _reasonCap.UseCompatibleTextRendering = false;
             SizeButton(_save, btnH, 140);
             LayoutBody();
             LayoutFooter(btnH);
@@ -132,7 +132,7 @@ public sealed class CashVoucherReverseForm : KryptonForm
         label.AutoSize = false;
         label.AutoEllipsis = false;
         label.TextAlign = ContentAlignment.MiddleRight;
-        label.UseCompatibleTextRendering = true;
+        label.UseCompatibleTextRendering = false;
         label.RightToLeft = RightToLeft.No;
         label.BackColor = Color.White;
         label.Padding = new Padding(4, 2, 4, 4);

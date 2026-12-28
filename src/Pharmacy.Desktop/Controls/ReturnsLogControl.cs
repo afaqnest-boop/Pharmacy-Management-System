@@ -408,6 +408,7 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
                 "سجل المرتجعات",
                 ListSubtitle(),
                 ListSummary(),
+                _services.PrintContext,
                 FindForm());
         }
         finally { _pager.ShowPage(); }
@@ -428,8 +429,21 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
     private void OpenSelected()
     {
         var row = SelectedRow();
-        if (row is null)
-            return;
+        if (row is not null)
+            OpenReturn(row);
+    }
+
+    /// <summary>Opens one return by its id; the kind of return is found from the stored records.</summary>
+    public void OpenReturn(string returnId)
+    {
+        var kind = _services.SalesCheckout.GetSaleReturn(returnId) is not null ? ReturnsLogKinds.SaleReturn
+            : _services.SalesCheckout.GetQuickSaleReturn(returnId) is not null ? ReturnsLogKinds.QuickSaleReturn
+            : ReturnsLogKinds.PurchaseReturn;
+        OpenReturn(new ReturnsLogRow { Id = returnId, Kind = kind });
+    }
+
+    private void OpenReturn(ReturnsLogRow row)
+    {
         using var dialog = BuildDetailForm(row);
         if (dialog is null)
         {

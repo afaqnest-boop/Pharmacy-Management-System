@@ -196,7 +196,7 @@ public sealed class InventoryCountTests
         var release = new ManualResetEventSlim(false);
         Exception? writerError = null;
 
-        var writer = Task.Run(() =>
+        var writer = OwnThread.Run(() =>
         {
             try
             {
@@ -242,7 +242,7 @@ public sealed class InventoryCountTests
         });
 
         Assert.True(holding.Wait(TimeSpan.FromSeconds(4)));
-        var arm = Task.Run(() => counts.ArmLine(session.Id, line.Id, admin.Id));
+        var arm = OwnThread.Run(() => counts.ArmLine(session.Id, line.Id, admin.Id));
         Thread.Sleep(300);
         release.Set();
         var armed = await arm;
@@ -293,7 +293,7 @@ public sealed class InventoryCountTests
             upd.ExecuteNonQuery();
         }
 
-        var movement = Task.Run(() =>
+        var movement = OwnThread.Run(() =>
         {
             try
             {

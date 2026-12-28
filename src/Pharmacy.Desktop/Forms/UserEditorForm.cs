@@ -39,7 +39,7 @@ public sealed class UserEditorForm : KryptonForm
             c.Checked = value;
     }
 
-    public void SetRoleForTests(string role) => _cmbRole.SelectedIndex = role == UserRoles.Admin ? 1 : 0;
+    public void SetRoleForTests(string role) => _cmbRole.SelectedIndex = RoleIndex(role);
 
     public void SetFieldsForTests(string username, string fullName, string password)
     {
@@ -253,7 +253,7 @@ public sealed class UserEditorForm : KryptonForm
         _cmbRole.StateNormal.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
         _cmbRole.StateActive.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
         _cmbRole.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Far;
-        _cmbRole.Items.AddRange(["كاشير / صيدلي", "مدير النظام"]);
+        _cmbRole.Items.AddRange(UserRoles.All.Select(r => (object)r.Title).ToArray());
         _cmbRole.SelectedIndex = 0;
         _cmbRole.SelectedIndexChanged += (_, _) => ApplyRoleTabDefaults();
 
@@ -279,7 +279,7 @@ public sealed class UserEditorForm : KryptonForm
 
         list.Resize += (_, _) => SyncRowWidths();
 
-        foreach (var (key, title) in AppNavKeys.All)
+        foreach (var (key, title) in AppNavKeys.Permissions)
         {
             // Label + bare checkbox: KryptonCheckBox text clips Arabic when RTL/Fill.
             var row = new Panel
@@ -302,7 +302,8 @@ public sealed class UserEditorForm : KryptonForm
             AppTheme.StyleCheck(check, 10.5f);
             var lbl = new Label
             {
-                Text = "\u200F" + title + (AccessPolicy.RuleFor(key).RequiredRole == UserRoles.Admin ? " (للمدير فقط)" : ""),
+                Text = "\u200F" + title + (AccessPolicy.RuleFor(key) is { RequiredRole: not null } rule ? rule.AssistantToo ? " (للمدير والمدير الثانوي)" : " (للمدير فقط)"
+                    : key == AppNavKeys.Notifications ? " (حسب التبويبات الممنوحة)" : ""),
                 Font = AppTheme.FontRegular(10.5f),
                 ForeColor = AppTheme.TextPrimary,
                 Dock = DockStyle.Fill,
@@ -324,7 +325,7 @@ public sealed class UserEditorForm : KryptonForm
             list.Controls.Add(row);
         }
 
-        var hint = MakeCaption("التبويبات المسموح بها في الشريط الجانبي");
+        var hint = MakeCaption("التبويبات والصلاحيات المسموح بها");
         hint.Dock = DockStyle.Top;
         hint.Padding = new Padding(4, 10, 4, 12);
         hint.Height = Math.Max(AppTheme.CaptionHeight(10f) + hint.Padding.Vertical, 56);
@@ -348,7 +349,7 @@ public sealed class UserEditorForm : KryptonForm
             _txtFullName.Text = user.FullName;
             _txtJob.Text = user.JobDescription ?? "";
             _txtPassword.Text = "";
-            _cmbRole.SelectedIndex = user.Role == UserRoles.Admin ? 1 : 0;
+            _cmbRole.SelectedIndex = RoleIndex(user.Role);
 
             var allowed = AppNavKeys.ResolveFor(user);
             foreach (var (key, check) in _tabChecks)
@@ -361,7 +362,9 @@ public sealed class UserEditorForm : KryptonForm
         }
     }
 
-    private string SelectedRole => _cmbRole.SelectedIndex == 1 ? UserRoles.Admin : UserRoles.Cashier;
+    private string SelectedRole => UserRoles.All[Math.Max(0, _cmbRole.SelectedIndex)].Key;
+
+    private static int RoleIndex(string role) => Array.FindIndex(UserRoles.All, r => r.Key == UserRoles.Normalize(role));
 
     private void ApplyRoleTabLimits()
     {
@@ -380,8 +383,7 @@ public sealed class UserEditorForm : KryptonForm
         _syncingRoleTabs = true;
         try
         {
-            var admin = _cmbRole.SelectedIndex == 1;
-            var defaults = (admin ? AppNavKeys.AdminDefaults : AppNavKeys.CashierDefaults)
+            var defaults = AppNavKeys.NewUserDefaults(SelectedRole)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var (key, check) in _tabChecks)
                 check.Checked = defaults.Contains(key);
@@ -437,12 +439,11 @@ public sealed class UserEditorForm : KryptonForm
 
     private string SelectedTabsCsv()
     {
-        var selected = AppNavKeys.All
+        var selected = AppNavKeys.Permissions
             .Where(x => _tabChecks.TryGetValue(x.Key, out var c) && c.Checked)
             .Select(x => x.Key);
         var csv = AppNavKeys.Serialize(selected);
-        var role = _cmbRole.SelectedIndex == 1 ? UserRoles.Admin : UserRoles.Cashier;
-        return UserRepository.NormalizeAllowedTabs(role, csv);
+        return UserRepository.NormalizeAllowedTabs(SelectedRole, csv);
     }
 
     private bool ConfirmGrantUsers() =>
@@ -454,10 +455,11 @@ public sealed class UserEditorForm : KryptonForm
     {
         try
         {
-            var role = _cmbRole.SelectedIndex == 1 ? UserRoles.Admin : UserRoles.Cashier;
-            var tabs = SelectedTabsCsv();
-            if (AppNavKeys.Parse(tabs).Count == 0)
+            var role = SelectedRole;
+            // Before normalizing, which would replace an empty choice with the defaults of the role.
+            if (!AppNavKeys.HasScreen(_tabChecks.Where(c => c.Value.Checked).Select(c => c.Key)))
                 throw new ArgumentException("اختر تبويباً واحداً على الأقل في الصلاحيات.");
+            var tabs = SelectedTabsCsv();
 
             var grantsUsers = AppNavKeys.Parse(tabs).Contains(AppNavKeys.Users)
                 && (_existing is null || !AccessPolicy.CanOpen(_existing, AppNavKeys.Users));

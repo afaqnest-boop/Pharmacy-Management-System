@@ -52,7 +52,6 @@ public static class InventoryExportTables
             Title = "قائمة المخزون",
             Subtitle = UnexpiredStockNote,
             SummaryLine = $"العرض: {filterLabel}  |  الأصناف: {medicines.Count}  |  الكمية: {totalQty} حبة  |  القيمة: {Money.FormatPlain(totalValue, currency)}",
-            Landscape = true,
             Columns =
             [
                 new("الرمز", 1.1f),
@@ -62,8 +61,7 @@ public static class InventoryExportTables
                 new("القيمة الإجمالية", 1.6f)
             ],
             Rows = rows,
-            TotalsRow = ["", "الإجمالي", totalQty.ToString(), "", Money.FormatPlain(totalValue, currency)],
-            FooterLines = [UnexpiredStockNote]
+            TotalsRow = ["", "الإجمالي", totalQty.ToString(), "", Money.FormatPlain(totalValue, currency)]
         };
     }
 
@@ -189,7 +187,7 @@ public static class InventoryExportTables
             Title = "تقرير الجرد (بعد الإدخال)",
             Subtitle = $"{session.Name} — {scope}",
             SummaryLine =
-                $"الجلسة: {sessionNo}  |  التاريخ: {dateText}  |  الزيادة: {surplusQty}  |  النقص: {shortageQty}  |  صافي الأثر المالي: {Money.FormatPlain(netImpact, currency)}",
+                $"الزيادة: {surplusQty}  |  النقص: {shortageQty}  |  صافي الأثر المالي: {Money.FormatPlain(netImpact, currency)}",
             HeaderLines =
             [
                 $"رقم الجلسة: {sessionNo}    التاريخ: {dateText}",
@@ -218,10 +216,6 @@ public static class InventoryExportTables
                 $"زيادة {surplusQty} / نقص {shortageQty}",
                 "",
                 Money.FormatPlain(netImpact, currency)
-            ],
-            FooterLines =
-            [
-                $"إجمالي الزيادة: {surplusQty} حبة    إجمالي النقص: {shortageQty} حبة    صافي الأثر المالي: {Money.FormatPlain(netImpact, currency)}"
             ]
         };
     }

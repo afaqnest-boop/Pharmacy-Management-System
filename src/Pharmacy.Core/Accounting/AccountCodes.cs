@@ -81,6 +81,7 @@ public static class JournalSourceTypes
     public const string SupplierOpeningBalance = "SupplierOpeningBalance";
     public const string FinancialAccountOpening = "FinancialAccountOpening";
     public const string FinancialTransfer = "FinancialTransfer";
+    public const string SaleShortage = "SaleShortage";
 }
 
 public static class JournalPurposes

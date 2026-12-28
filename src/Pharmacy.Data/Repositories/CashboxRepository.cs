@@ -43,31 +43,38 @@ public sealed class CashboxRepository
         };
     }
 
-    public CashStatement GetStatement(DateTime localFrom, DateTime localTo, string? responsibleUserId = null)
+    public CashStatement GetStatement(DateTime localFrom, DateTime localTo, string? responsibleUserId = null) =>
+        GetStatement(ReportPeriod.Days(localFrom, localTo), responsibleUserId);
+
+    /// <param name="foreignCashAccountId">A foreign cash box, listed in its own currency; null lists the main cashbox.</param>
+    public CashStatement GetStatement(ReportPeriod period, string? responsibleUserId = null, string? foreignCashAccountId = null)
     {
-        var from = LedgerWriter.BusinessDate(UtcClock.ToIso(DateTime.SpecifyKind(localFrom.Date, DateTimeKind.Local).ToUniversalTime()));
-        var to = localTo.Date.ToString("yyyy-MM-dd");
         using var conn = _factory.OpenConnection();
-        var statement = new CashStatement();
+        var box = foreignCashAccountId is null ? null : LoadForeignCashAccount(conn, null, foreignCashAccountId);
+        var code = box?.AccountCode ?? AccountCodes.Cash;
+        var (moneyIn, moneyOut) = box is null
+            ? ("l.DebitMinor", "l.CreditMinor")
+            : ("MAX(COALESCE(l.ForeignMinor, 0), 0)", "MAX(-COALESCE(l.ForeignMinor, 0), 0)");
+        var statement = new CashStatement { CurrencyCode = box?.CurrencyCode };
 
         using (var open = conn.CreateCommand())
         {
-            open.CommandText = """
-                SELECT COALESCE(SUM(l.DebitMinor), 0) - COALESCE(SUM(l.CreditMinor), 0)
+            open.CommandText = $"""
+                SELECT COALESCE(SUM({moneyIn}), 0) - COALESCE(SUM({moneyOut}), 0)
                 FROM JournalLines l
                 INNER JOIN Accounts a ON a.Id = l.AccountId
                 INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
-                WHERE a.Code = @Code AND e.BusinessDate < @From;
+                WHERE a.Code = @Code AND {period.Before("e.BusinessDate", "e.EntryDateUtc")};
                 """;
-            open.Parameters.AddWithValue("@Code", AccountCodes.Cash);
-            open.Parameters.AddWithValue("@From", from);
+            open.Parameters.AddWithValue("@Code", code);
+            period.Bind(open);
             statement.OpeningMinor = Convert.ToInt64(open.ExecuteScalar());
         }
 
         using var cmd = conn.CreateCommand();
         var userFilter = string.IsNullOrWhiteSpace(responsibleUserId) ? "" : "AND e.ResponsibleUserId = @UserId";
         cmd.CommandText = $"""
-            SELECT e.EntryDateUtc, e.BusinessDate, e.JournalSeq, l.DebitMinor, l.CreditMinor,
+            SELECT e.EntryDateUtc, e.BusinessDate, e.JournalSeq, {moneyIn}, {moneyOut},
                    e.Description, l.PaymentMethod, COALESCE(u.FullName, ''), e.SourceType, e.SourceId,
                    CASE e.SourceType
                        WHEN 'Sale' THEN (SELECT InvoiceNumber FROM Sales WHERE Id = e.SourceId)
@@ -90,13 +97,12 @@ public sealed class CashboxRepository
             INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
             LEFT JOIN Users u ON u.Id = e.ResponsibleUserId
             WHERE a.Code = @Code
-              AND e.BusinessDate >= @From AND e.BusinessDate <= @To
+              AND {period.In("e.BusinessDate", "e.EntryDateUtc")}
               {userFilter}
             ORDER BY e.JournalSeq, l.LineNo;
             """;
-        cmd.Parameters.AddWithValue("@Code", AccountCodes.Cash);
-        cmd.Parameters.AddWithValue("@From", from);
-        cmd.Parameters.AddWithValue("@To", to);
+        cmd.Parameters.AddWithValue("@Code", code);
+        period.Bind(cmd);
         if (!string.IsNullOrWhiteSpace(responsibleUserId))
             cmd.Parameters.AddWithValue("@UserId", responsibleUserId);
 
@@ -167,7 +173,8 @@ public sealed class CashboxRepository
             SELECT v.Id, v.VoucherNumber, v.VoucherType, v.VoucherDateUtc, v.BusinessDate, v.AmountMinor,
                    v.PaymentMethod, v.CategoryId, c.NameAr, v.PartyName, v.Description, v.ResponsibleUserId,
                    COALESCE(u.FullName, ''), v.ClientRequestId, v.ReversesVoucherId, v.ReversalReason, v.JournalEntryId,
-                   v.FinancialAccountId, fa.NameAr, fa.IsActive, fa.Code, COALESCE(u.Code, '')
+                   v.FinancialAccountId, fa.NameAr, fa.IsActive, fa.Code, COALESCE(u.Code, ''),
+                   v.CurrencyCode, v.ForeignMinor, v.ExchangeRate
             FROM CashVouchers v
             INNER JOIN VoucherCategories c ON c.Id = v.CategoryId
             LEFT JOIN Users u ON u.Id = v.ResponsibleUserId
@@ -247,7 +254,9 @@ public sealed class CashboxRepository
             if (existing is not null)
                 return existing;
 
-            var category = LoadCategory(conn, tx, request.VoucherType == CashVoucherTypes.Transfer ? "cat-xfer" : request.CategoryId);
+            var category = LoadCategory(conn, tx, request.VoucherType == CashVoucherTypes.Transfer ? "cat-xfer"
+                : string.IsNullOrWhiteSpace(request.CategoryId) ? FindOrAddCategory(conn, tx, request.VoucherType, request.CategoryName)
+                : request.CategoryId);
             if (request.VoucherType != CashVoucherTypes.Transfer && category.Kind != request.VoucherType)
                 throw new ArgumentException("تصنيف السند لا يطابق نوعه.");
 
@@ -264,19 +273,42 @@ public sealed class CashboxRepository
             var seq = SqliteUnitOfWork.NextSequence(conn, tx, $"{prefix}_{year}");
             var method = request.VoucherType == CashVoucherTypes.Transfer ? PaymentMethods.Cash : request.PaymentMethod.Trim();
             ResolvedPaymentAccount? resolved = null;
-            if (request.VoucherType != CashVoucherTypes.Transfer)
+            var amountMinor = request.AmountMinor;
+            decimal? rate = null;
+            if (request.VoucherType == CashVoucherTypes.Transfer)
+            {
+                if (request.ForeignMinor is not null)
+                    throw new ArgumentException(CashVoucherRules.ForeignAmountNotAllowedMessage);
+            }
+            else
             {
                 resolved = FinancialAccountPaymentResolver.Resolve(
                     conn, tx, method, request.FinancialAccountId, request.AmountMinor,
-                    outgoing: request.VoucherType == CashVoucherTypes.Payment);
+                    outgoing: request.VoucherType == CashVoucherTypes.Payment, allowForeign: true);
+                if (resolved.CurrencyCode is { } currency)
+                {
+                    var foreignMinor = request.ForeignMinor ?? throw new ArgumentException(CashVoucherRules.ForeignAmountRequiredMessage);
+                    // Only the manager chooses a rate; everyone else uses the one the manager set.
+                    if (actor.Role != UserRoles.Admin)
+                        SaleRateStore.RequireMatch(conn, tx, currency, request.ExchangeRate);
+                    rate = ExchangeRules.ValidateRate(request.ExchangeRate);
+                    amountMinor = ExchangeRules.ToBase(foreignMinor, rate.Value);
+                    ForeignLedger.RememberRate(conn, tx, currency, rate.Value);
+                }
+                else if (request.ForeignMinor is not null)
+                {
+                    throw new ArgumentException(CashVoucherRules.ForeignAmountNotAllowedMessage);
+                }
             }
 
             List<JournalLineDraft> lines = request.VoucherType switch
             {
-                CashVoucherTypes.Receipt => PostingRules.ReceiptVoucher(request.AmountMinor, method, category.AccountCode, resolved!.AccountCode),
-                CashVoucherTypes.Payment => PostingRules.PaymentVoucher(request.AmountMinor, method, category.AccountCode, resolved!.AccountCode),
-                _ => PostingRules.Transfer(request.AmountMinor, request.CashToBank)
+                CashVoucherTypes.Receipt => PostingRules.ReceiptVoucher(amountMinor, method, category.AccountCode, resolved!.AccountCode),
+                CashVoucherTypes.Payment => PostingRules.PaymentVoucher(amountMinor, method, category.AccountCode, resolved!.AccountCode),
+                _ => PostingRules.Transfer(amountMinor, request.CashToBank)
             };
+            if (resolved?.CurrencyCode is not null)
+                PostingRules.WithForeign(lines, resolved.AccountCode, request.ForeignMinor!.Value);
 
             var entryId = LedgerWriter.Post(conn, tx, new JournalEntryDraft
             {
@@ -296,7 +328,10 @@ public sealed class CashboxRepository
                 VoucherType = request.VoucherType,
                 VoucherDateUtc = now,
                 BusinessDate = LedgerWriter.BusinessDate(now),
-                AmountMinor = request.AmountMinor,
+                AmountMinor = amountMinor,
+                CurrencyCode = resolved?.CurrencyCode,
+                ForeignMinor = resolved?.CurrencyCode is null ? null : request.ForeignMinor,
+                ExchangeRate = rate,
                 PaymentMethod = method,
                 FinancialAccountId = resolved?.FinancialAccountId,
                 LedgerAccountCode = resolved?.AccountCode,
@@ -373,6 +408,9 @@ public sealed class CashboxRepository
                 VoucherDateUtc = now,
                 BusinessDate = LedgerWriter.BusinessDate(now),
                 AmountMinor = original.AmountMinor,
+                CurrencyCode = original.CurrencyCode,
+                ForeignMinor = original.ForeignMinor,
+                ExchangeRate = original.ExchangeRate,
                 PaymentMethod = original.PaymentMethod,
                 FinancialAccountId = original.FinancialAccountId,
                 CategoryId = original.CategoryId,
@@ -536,13 +574,13 @@ public sealed class CashboxRepository
         });
     }
 
-    private static FinancialAccount LoadForeignCashAccount(SqliteConnection conn, SqliteTransaction tx, string id)
+    private static FinancialAccount LoadForeignCashAccount(SqliteConnection conn, SqliteTransaction? tx, string id)
     {
         var account = FinancialAccountRepository.Load(conn, tx, id)
             ?? throw new ArgumentException(FinancialAccountRules.NotFoundMessage);
         return account is { IsForeign: true, IsActive: true, Kind: FinancialAccountKinds.Cash }
             ? account
-            : throw new ArgumentException("الجرد متاح للصندوق الرئيسي والصناديق النشطة بعملة أجنبية.");
+            : throw new ArgumentException("هذه العملية متاحة للصندوق الرئيسي والصناديق النشطة بعملة أجنبية.");
     }
 
     /// <summary>A shortage leaves at the average cost; a surplus enters at that cost, or at the last rate when the box is empty.</summary>
@@ -638,6 +676,37 @@ public sealed class CashboxRepository
         return Convert.ToInt64(cmd.ExecuteScalar());
     }
 
+    /// <summary>The category with this name, or a new one posted to other income or other expenses.</summary>
+    private static string FindOrAddCategory(SqliteConnection conn, SqliteTransaction tx, string kind, string? typedName)
+    {
+        var name = CashVoucherRules.CleanCategoryName(typedName);
+        if (name.Length > CashVoucherRules.MaxCategoryLength)
+            throw new ArgumentException(CashVoucherRules.CategoryTooLongMessage);
+        using (var find = conn.CreateCommand())
+        {
+            find.Transaction = tx;
+            find.CommandText = "SELECT Id FROM VoucherCategories WHERE Kind = @Kind AND NameAr = @Name COLLATE NOCASE ORDER BY IsActive DESC, IsSystem DESC LIMIT 1;";
+            find.Parameters.AddWithValue("@Kind", kind);
+            find.Parameters.AddWithValue("@Name", name);
+            if (find.ExecuteScalar() is string existing)
+                return existing;
+        }
+
+        var id = "cat-" + Guid.NewGuid().ToString("N");
+        using var add = conn.CreateCommand();
+        add.Transaction = tx;
+        add.CommandText = """
+            INSERT INTO VoucherCategories (Id, Kind, NameAr, AccountId, IsSystem, IsActive)
+            SELECT @Id, @Kind, @Name, a.Id, 0, 1 FROM Accounts a WHERE a.Code = @Code;
+            """;
+        add.Parameters.AddWithValue("@Id", id);
+        add.Parameters.AddWithValue("@Kind", kind);
+        add.Parameters.AddWithValue("@Name", name);
+        add.Parameters.AddWithValue("@Code", kind == CashVoucherTypes.Receipt ? AccountCodes.OtherIncome : AccountCodes.OtherExpense);
+        add.ExecuteNonQuery();
+        return id;
+    }
+
     private static VoucherCategory LoadCategory(SqliteConnection conn, SqliteTransaction tx, string id)
     {
         using var cmd = conn.CreateCommand();
@@ -671,11 +740,13 @@ public sealed class CashboxRepository
             INSERT INTO CashVouchers (
                 Id, VoucherNumber, VoucherType, VoucherDateUtc, BusinessDate, AmountMinor, PaymentMethod,
                 CategoryId, PartyName, Description, ResponsibleUserId, ClientRequestId,
-                ReversesVoucherId, ReversalReason, JournalEntryId, CreatedAtUtc, FinancialAccountId)
+                ReversesVoucherId, ReversalReason, JournalEntryId, CreatedAtUtc, FinancialAccountId,
+                CurrencyCode, ForeignMinor, ExchangeRate)
             VALUES (
                 @Id, @Number, @Type, @Date, @Business, @Amount, @Method,
                 @Category, @Party, @Description, @UserId, @Client,
-                @Reverses, @Reason, @Entry, @Date, @FinancialAccountId);
+                @Reverses, @Reason, @Entry, @Date, @FinancialAccountId,
+                @Currency, @Foreign, @Rate);
             """;
         cmd.Parameters.AddWithValue("@Id", voucher.Id);
         cmd.Parameters.AddWithValue("@Number", voucher.VoucherNumber);
@@ -693,6 +764,9 @@ public sealed class CashboxRepository
         cmd.Parameters.AddWithValue("@Reason", (object?)voucher.ReversalReason ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@Entry", (object?)voucher.JournalEntryId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@FinancialAccountId", (object?)voucher.FinancialAccountId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Currency", (object?)voucher.CurrencyCode ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Foreign", (object?)voucher.ForeignMinor ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@Rate", voucher.ExchangeRate is { } rate ? ExchangeRules.RateText(rate) : DBNull.Value);
         cmd.ExecuteNonQuery();
     }
 
@@ -714,7 +788,8 @@ public sealed class CashboxRepository
             SELECT v.Id, v.VoucherNumber, v.VoucherType, v.VoucherDateUtc, v.BusinessDate, v.AmountMinor,
                    v.PaymentMethod, v.CategoryId, c.NameAr, v.PartyName, v.Description, v.ResponsibleUserId,
                    COALESCE(u.FullName, ''), v.ClientRequestId, v.ReversesVoucherId, v.ReversalReason, v.JournalEntryId,
-                   v.FinancialAccountId, fa.NameAr, fa.IsActive, fa.Code, COALESCE(u.Code, '')
+                   v.FinancialAccountId, fa.NameAr, fa.IsActive, fa.Code, COALESCE(u.Code, ''),
+                   v.CurrencyCode, v.ForeignMinor, v.ExchangeRate
             FROM CashVouchers v
             INNER JOIN VoucherCategories c ON c.Id = v.CategoryId
             LEFT JOIN Users u ON u.Id = v.ResponsibleUserId
@@ -794,7 +869,10 @@ public sealed class CashboxRepository
         FinancialAccountNameAr = FinancialAccountLabelLookup.ReadName(reader, 18),
         FinancialAccountIsActive = FinancialAccountLabelLookup.ReadIsActive(reader, 19),
         FinancialAccountCode = FinancialAccountLabelLookup.ReadCode(reader, 20),
-        ResponsibleCode = reader.FieldCount > 21 && !reader.IsDBNull(21) ? reader.GetString(21) : null
+        ResponsibleCode = reader.FieldCount > 21 && !reader.IsDBNull(21) ? reader.GetString(21) : null,
+        CurrencyCode = reader.IsDBNull(22) ? null : reader.GetString(22),
+        ForeignMinor = reader.IsDBNull(23) ? null : reader.GetInt64(23),
+        ExchangeRate = reader.IsDBNull(24) ? null : ExchangeRules.ParseRate(reader.GetString(24))
     };
 
     private static CashReconciliationRecord MapReconciliation(SqliteDataReader reader) => new()

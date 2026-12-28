@@ -128,7 +128,8 @@ public sealed class InventoryCountRepository
                 ins.ExecuteNonQuery();
             }
 
-            // Book qty = batch on-hand (including expired physical stock). One line per batch with qty > 0.
+            // Book qty = batch on-hand (including expired physical stock). One line per batch with qty > 0, and the newest
+            // batch of a medicine that has none left: units on its shelf would otherwise never be found.
             using var batches = conn.CreateCommand();
             batches.Transaction = tx;
             batches.CommandText = """
@@ -137,6 +138,9 @@ public sealed class InventoryCountRepository
                 FROM MedicineBatches b
                 INNER JOIN Medicines m ON m.Id = b.MedicineId AND m.DeletedAtUtc IS NULL AND m.IsActive = 1
                 WHERE b.QuantityRemaining > 0
+                   OR (NOT EXISTS (SELECT 1 FROM MedicineBatches x WHERE x.MedicineId = b.MedicineId AND x.QuantityRemaining > 0)
+                       AND b.rowid = (SELECT x.rowid FROM MedicineBatches x WHERE x.MedicineId = b.MedicineId
+                                      ORDER BY x.CreatedAtUtc DESC, x.rowid DESC LIMIT 1))
                 ORDER BY m.ArabicName ASC, b.ExpiryDate ASC, b.BatchNumber ASC;
                 """;
             using var br = batches.ExecuteReader();

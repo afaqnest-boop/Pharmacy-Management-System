@@ -228,7 +228,7 @@ public sealed class PartiallyPaidReturnUiTests
 
                 Assert.StartsWith("QRET-", control.PostedReturnNumber);
                 Assert.Contains($"من الفاتورة المحددة فقط: {newer.InvoiceNumber}", confirmation);
-                var lines = ReturnReceiptLayout.Lines(control.PostedReceipt!, thermal: true, "ر.ي");
+                var lines = PrintedLines.Of(control.PostedReceipt!, thermal: true, "ر.ي");
                 Assert.Contains($"فاتورة أصلية: {newer.InvoiceNumber}", lines);
                 Assert.Contains(lines, line => line.Contains($"من الفاتورة المحددة فقط: {newer.InvoiceNumber}"));
                 Assert.DoesNotContain(lines, line => line.Contains(older.InvoiceNumber));

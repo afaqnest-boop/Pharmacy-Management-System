@@ -10,9 +10,13 @@ public enum PharmacyOperation
     QuickSaleReturn,
     CustomerWrite,
     CustomerDebtCollect,
+    /// <summary>Medicine data, prices, units and deletion.</summary>
     InventoryWrite,
+    /// <summary>Quantities and batches only.</summary>
+    StockAdjust,
     InventoryCountDraft,
     InventoryCountManage,
+    SaleShortageSettle,
     PurchaseReceive,
     PurchaseReturn,
     SupplierWrite,
@@ -48,27 +52,33 @@ public static class OperationAuthorization
         }
     }
 
-    private static bool IsAllowed(User user, PharmacyOperation operation)
+    /// <summary>For enabling a button. The operation itself checks the stored user again.</summary>
+    public static bool IsAllowed(User? user, PharmacyOperation operation)
     {
-        if (!user.IsActive || user.DeletedAtUtc is not null)
+        if (user is null || !user.IsActive || user.DeletedAtUtc is not null)
             return false;
 
         var tabs = AppNavKeys.ResolveFor(user);
         var admin = AccessPolicy.IsAdmin(user);
+        var manager = AccessPolicy.IsManager(user);
+        var warehouse = AccessPolicy.HasRole(user, UserRoles.Warehouse);
+        var purchasing = AccessPolicy.HasRole(user, UserRoles.Purchasing);
         return operation switch
         {
             PharmacyOperation.SaleCheckout => tabs.Contains(AppNavKeys.Pos),
-            PharmacyOperation.SaleVoid => admin,
-            PharmacyOperation.SaleReturn => admin,
-            PharmacyOperation.QuickSaleReturn => admin,
+            PharmacyOperation.SaleVoid => manager,
+            PharmacyOperation.SaleReturn => manager,
+            PharmacyOperation.QuickSaleReturn => manager,
             PharmacyOperation.CustomerWrite => tabs.Contains(AppNavKeys.Customers),
             PharmacyOperation.CustomerDebtCollect =>
                 tabs.Contains(AppNavKeys.DebtCollection) || tabs.Contains(AppNavKeys.Customers),
-            PharmacyOperation.InventoryWrite => admin && tabs.Contains(AppNavKeys.Inventory),
+            PharmacyOperation.InventoryWrite => manager && tabs.Contains(AppNavKeys.Inventory),
+            PharmacyOperation.StockAdjust => (manager || warehouse) && tabs.Contains(AppNavKeys.Inventory),
             PharmacyOperation.InventoryCountDraft => tabs.Contains(AppNavKeys.InventoryCount),
-            PharmacyOperation.InventoryCountManage => admin && tabs.Contains(AppNavKeys.InventoryCount),
+            PharmacyOperation.InventoryCountManage => (manager || warehouse) && tabs.Contains(AppNavKeys.InventoryCount),
+            PharmacyOperation.SaleShortageSettle => tabs.Contains(AppNavKeys.SaleShortages),
             PharmacyOperation.PurchaseReceive => tabs.Contains(AppNavKeys.Purchases),
-            PharmacyOperation.PurchaseReturn => admin,
+            PharmacyOperation.PurchaseReturn => manager || (purchasing && AccessPolicy.CanOpen(user, AppNavKeys.PurchaseReturn)),
             PharmacyOperation.SupplierWrite => tabs.Contains(AppNavKeys.Suppliers),
             PharmacyOperation.UserAdmin => AccessPolicy.CanOpen(user, AppNavKeys.Users),
             PharmacyOperation.SettingsWrite => AccessPolicy.CanOpen(user, AppNavKeys.Settings),
@@ -77,10 +87,10 @@ public static class OperationAuthorization
                 || tabs.Contains(AppNavKeys.Inventory),
             PharmacyOperation.CashboxView => tabs.Contains(AppNavKeys.Cashbox),
             PharmacyOperation.CashReceiptWrite => tabs.Contains(AppNavKeys.Cashbox),
-            PharmacyOperation.CashPaymentWrite => admin && tabs.Contains(AppNavKeys.Cashbox),
-            PharmacyOperation.CashVoucherReverse => admin && tabs.Contains(AppNavKeys.Cashbox),
+            PharmacyOperation.CashPaymentWrite => manager && tabs.Contains(AppNavKeys.Cashbox),
+            PharmacyOperation.CashVoucherReverse => manager && tabs.Contains(AppNavKeys.Cashbox),
             PharmacyOperation.CashCountWrite => tabs.Contains(AppNavKeys.Cashbox),
-            PharmacyOperation.CashReconciliationApprove => admin && tabs.Contains(AppNavKeys.Cashbox),
+            PharmacyOperation.CashReconciliationApprove => manager && tabs.Contains(AppNavKeys.Cashbox),
             PharmacyOperation.CashboxOpen => admin,
             PharmacyOperation.AccountingReports => admin && tabs.Contains(AppNavKeys.Accounting),
             PharmacyOperation.FinancialAccountsView => admin && tabs.Contains(AppNavKeys.Accounting),

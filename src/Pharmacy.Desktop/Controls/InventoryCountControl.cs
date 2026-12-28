@@ -1,4 +1,5 @@
 using Krypton.Toolkit;
+using Pharmacy.Core.Security;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Inventory;
@@ -15,7 +16,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     private const string CompositePlaceholder = "تحديد…";
     private const int CompositeMaxWidth = 300;
     private readonly AppServices _services;
-    private readonly bool _isAdmin;
+    private readonly bool _canManage;
     private readonly KryptonDataGridView _gridSessions;
     private readonly KryptonDataGridView _gridLines;
     private readonly KryptonTextBox _txtSearch;
@@ -47,7 +48,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     public InventoryCountControl(AppServices services)
     {
         _services = services;
-        _isAdmin = string.Equals(_services.CurrentUser?.Role, UserRoles.Admin, StringComparison.OrdinalIgnoreCase);
+        _canManage = OperationAuthorization.IsAllowed(_services.CurrentUser, PharmacyOperation.InventoryCountManage);
 
         Dock = DockStyle.Fill;
         BackColor = AppTheme.CanvasBg;
@@ -772,9 +773,9 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
 
     private void StartSession()
     {
-        if (!_isAdmin)
+        if (!_canManage)
         {
-            AppTheme.ShowRtlMessage(this, "بدء الجرد متاح لمدير النظام فقط.", "صلاحيات",
+            AppTheme.ShowRtlMessage(this, "بدء الجرد متاح للمدير وأمين المخازن فقط.", "صلاحيات",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
@@ -832,7 +833,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
 
     private void CompleteSession()
     {
-        if (_active is null || !_isAdmin)
+        if (_active is null || !_canManage)
             return;
         if (_recountRequired)
         {
@@ -889,7 +890,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             return;
         try
         {
-            ReportExportHelper.PrintTablePreview(BuildBlankCountSheet(), FindForm());
+            ReportExportHelper.PrintTablePreview(BuildBlankCountSheet(), _services.PrintContext, FindForm());
         }
         catch (Exception ex)
         {
@@ -907,7 +908,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         try
         {
             CopyNotesFromGrid();
-            ReportExportHelper.PrintTablePreview(BuildCountVarianceReport(variancesOnly.Value), FindForm());
+            ReportExportHelper.PrintTablePreview(BuildCountVarianceReport(variancesOnly.Value), _services.PrintContext, FindForm());
         }
         catch (Exception ex)
         {
@@ -956,8 +957,8 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     {
         var open = _active is not null && InventoryCountRules.CanEdit(_active);
         _btnSave.Enabled = open;
-        _btnComplete.Enabled = open && _isAdmin;
-        _btnCancel.Enabled = open && _isAdmin;
+        _btnComplete.Enabled = open && _canManage;
+        _btnCancel.Enabled = open && _canManage;
         _btnExport.Enabled = _active is not null;
         _btnPrintSheet.Enabled = _active is not null;
         _btnPrintReport.Enabled = _active is not null;
@@ -995,6 +996,19 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         if (_active is null)
             throw new InvalidOperationException("اختر جلسة جرد أولاً.");
         return InventoryExportTables.BuildCountVarianceReport(_active, _lines, variancesOnly, _services.CurrentSettings.CurrencySymbol);
+    }
+
+    public string? ActiveSessionIdForTests => _active?.Id;
+
+    /// <summary>Selects one session, on whichever page of the list it is.</summary>
+    public bool ShowSession(string sessionId)
+    {
+        var index = _sessions.FindIndex(s => s.Id == sessionId);
+        if (index < 0)
+            return false;
+        _sessionsPager.GoToIndex(index);
+        SelectSessionForTests(sessionId);
+        return _active?.Id == sessionId;
     }
 
     public void SelectSessionForTests(string sessionId)

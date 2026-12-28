@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Pharmacy.Core.Notifications;
 
 namespace Pharmacy.Desktop.Services;
 
@@ -13,6 +14,7 @@ public static class ShellPreferences
         public bool SidebarHidden { get; set; }
         /// <summary>Null until the user first opens or closes a section.</summary>
         public string[]? ExpandedSections { get; set; }
+        public DesktopAlertLevel DesktopAlerts { get; set; }
     }
 
     /// <summary>Lets tests avoid writing to the real user profile.</summary>
@@ -42,6 +44,12 @@ public static class ShellPreferences
 
     public static void SetExpandedSections(string? userId, string[] sectionIds) =>
         Update(userId, p => p.ExpandedSections = sectionIds);
+
+    public static DesktopAlertLevel GetDesktopAlerts(string? userId) =>
+        !string.IsNullOrEmpty(userId) && Load().TryGetValue(userId, out var p) ? p.DesktopAlerts : DesktopAlertLevel.Important;
+
+    public static void SetDesktopAlerts(string? userId, DesktopAlertLevel level) =>
+        Update(userId, p => p.DesktopAlerts = level);
 
     private static void Update(string? userId, Action<UserPrefs> change)
     {

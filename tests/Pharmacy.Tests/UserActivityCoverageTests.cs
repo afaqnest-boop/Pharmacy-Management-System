@@ -213,6 +213,11 @@ public sealed class UserActivityCoverageTests
         var entry = Assert.Single(activity.Search(new UserActivityQuery { Action = UserActivityActions.LoginFailed }));
         Assert.Equal("فشل", entry.Result);
         Assert.Equal(fx.Admin.Id, entry.UserId);
+        Assert.Contains("غير مطابق", entry.Details);
+
+        Assert.True(activity.LogFailedLogin("admin"));
+        Assert.Contains(activity.Search(new UserActivityQuery { Action = UserActivityActions.LoginFailed }),
+            e => e.Details!.Contains("كلمة المرور غير صحيحة"));
     }
 
     [Fact]

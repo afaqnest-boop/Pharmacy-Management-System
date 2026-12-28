@@ -31,17 +31,19 @@ public sealed class FinancialTransferRepository
         _uow = uow;
     }
 
-    public List<FinancialTransfer> List(DateTime fromDate, DateTime toDate, string? financialAccountId = null)
+    public List<FinancialTransfer> List(DateTime fromDate, DateTime toDate, string? financialAccountId = null) =>
+        List(ReportPeriod.Days(fromDate, toDate), financialAccountId);
+
+    public List<FinancialTransfer> List(ReportPeriod period, string? financialAccountId = null)
     {
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = SelectSql + """
-            WHERE t.BusinessDate >= @From AND t.BusinessDate <= @To
+        cmd.CommandText = SelectSql + $"""
+            WHERE {period.In("t.BusinessDate", "t.TransferDateUtc")}
               AND (@Account IS NULL OR t.FromFinancialAccountId = @Account OR t.ToFinancialAccountId = @Account)
             ORDER BY t.BusinessDate DESC, t.CreatedAtUtc DESC, t.TransferNumber DESC;
             """;
-        cmd.Parameters.AddWithValue("@From", fromDate.Date.ToString("yyyy-MM-dd"));
-        cmd.Parameters.AddWithValue("@To", toDate.Date.ToString("yyyy-MM-dd"));
+        period.Bind(cmd);
         cmd.Parameters.AddWithValue("@Account", string.IsNullOrWhiteSpace(financialAccountId) ? DBNull.Value : financialAccountId);
         var list = new List<FinancialTransfer>();
         using var reader = cmd.ExecuteReader();

@@ -1,3 +1,4 @@
+using Pharmacy.Core.Accounting;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
@@ -24,7 +25,9 @@ public sealed class SupplierEditorForm : KryptonForm
     private readonly Label _lblForeignOpening = new();
     private readonly KryptonComboBox _cmbForeign = new();
     private readonly KryptonNumericUpDown _numForeign = ExchangeUi.AmountBox();
+    private readonly Label _lblForeignAmount = new();
     private readonly Label _lblForeignRate = new();
+    private readonly Label _lblForeignSummary = new();
     private readonly KryptonNumericUpDown _numForeignRate = ExchangeUi.RateBox();
     private IReadOnlyList<CurrencyOption> _foreign = [];
     private readonly KryptonButton _btnSave = new() { Text = "حفظ" };
@@ -51,6 +54,8 @@ public sealed class SupplierEditorForm : KryptonForm
         _numForeign.Value = amount;
         _numForeignRate.Value = rate;
     }
+
+    public string ForeignSummaryForTests => _lblForeignSummary.Text;
 
     public void SaveForTests() => Save();
 
@@ -127,7 +132,9 @@ public sealed class SupplierEditorForm : KryptonForm
         _foreign = ExchangeUi.Foreign(_services.CurrentSettings).Where(c => !recorded.Any(o => CurrencyCatalog.Same(o.CurrencyCode, c.Symbol))).ToList();
         StyleFieldLabel(_lblForeignOpening, PopupStyle.Rtl("رصيد افتتاحي بعملة أخرى — اختياري"
             + (recorded.Count == 0 ? "" : " · المسجل: " + string.Join("، ", recorded.Select(o => Money.Format(o.NativeAmountMinor, o.CurrencyCode))))));
+        StyleFieldLabel(_lblForeignAmount, "");
         StyleFieldLabel(_lblForeignRate, "");
+        StyleFieldLabel(_lblForeignSummary, "", muted: true);
         AppTheme.StyleCombo(_cmbForeign);
         _cmbForeign.RightToLeft = RightToLeft.No;
         _cmbForeign.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
@@ -143,16 +150,28 @@ public sealed class SupplierEditorForm : KryptonForm
                 ExchangeUi.Set(_numForeignRate, _services.FinancialAccounts.LastRate(symbol) ?? 0);
             // The list is still closing here; moving or resizing it now can crash inside Windows, so wait until it is done.
             if (IsHandleCreated)
-                BeginInvoke(LayoutBody);
+                BeginInvoke(() =>
+                {
+                    LayoutBody();
+                    if (_lblForeignSummary.Visible)
+                        _body.ScrollControlIntoView(_lblForeignSummary);
+                });
             else
                 LayoutBody();
         };
 
         _body.Controls.Add(_lblForeignOpening);
         _body.Controls.Add(_cmbForeign);
+        _body.Controls.Add(_lblForeignAmount);
         _body.Controls.Add(_numForeign);
         _body.Controls.Add(_lblForeignRate);
         _body.Controls.Add(_numForeignRate);
+        _body.Controls.Add(_lblForeignSummary);
+        foreach (var box in new[] { _numOpeningBalance, _numForeign, _numForeignRate })
+        {
+            box.TextChanged += (_, _) => UpdateForeignSummary();
+            box.ValueChanged += (_, _) => UpdateForeignSummary();
+        }
         _body.Controls.Add(_lblSubtitle);
         _body.Controls.Add(_lblName);
         _body.Controls.Add(_txtName);
@@ -256,23 +275,59 @@ public sealed class SupplierEditorForm : KryptonForm
         Place(_lblNotes, _txtNotes);
         Place(_lblOpeningBalance, _numOpeningBalance);
 
-        // Currency on the right, its amount beside it.
         var foreign = ExchangeUi.Selected(_cmbForeign, _foreign);
-        _numForeign.Visible = _lblForeignRate.Visible = _numForeignRate.Visible = foreign is not null;
-        _lblForeignOpening.SetBounds(x, y, w, labelH);
-        y += labelH + gapLabelField;
-        var half = (w - 12) / 2;
-        _cmbForeign.SetBounds(foreign is null ? x : x + half + 12, y, foreign is null ? w : w - half - 12, inputH);
-        _numForeign.SetBounds(x, y, half, inputH);
-        y += inputH + gapFields;
+        _lblForeignAmount.Visible = _numForeign.Visible = _lblForeignRate.Visible = _numForeignRate.Visible = _lblForeignSummary.Visible = foreign is not null;
+        Place(_lblForeignOpening, _cmbForeign);
         if (foreign is not null)
         {
+            _lblForeignAmount.Text = PopupStyle.Rtl($"المبلغ المستحق للمورد ({foreign})");
+            Place(_lblForeignAmount, _numForeign);
             _lblForeignRate.Text = ExchangeUi.RateCaption(foreign, _services.CurrentSettings.CurrencySymbol);
             Place(_lblForeignRate, _numForeignRate);
+            UpdateForeignSummary();
+            _lblForeignSummary.SetBounds(x, y, w, labelH * 2);
+            y += labelH * 2 + gapFields;
         }
 
         _body.AutoScrollMinSize = new Size(0, y - _body.AutoScrollPosition.Y + pad.Bottom);
     }
+
+    /// <summary>Shows what will be recorded while the numbers are typed.</summary>
+    private void UpdateForeignSummary()
+    {
+        if (ExchangeUi.Selected(_cmbForeign, _foreign) is not { } symbol)
+            return;
+        var baseSymbol = _services.CurrentSettings.CurrencySymbol;
+        var amount = Money.FromDecimal(Typed(_numForeign));
+        var rate = Typed(_numForeignRate);
+        if (amount <= 0)
+        {
+            _lblForeignSummary.Text = PopupStyle.Rtl("المبلغ صفر، فلن يُسجَّل رصيد بهذه العملة.");
+            return;
+        }
+        if (rate <= 0)
+        {
+            _lblForeignSummary.Text = PopupStyle.Rtl("أدخل سعر الصرف لحساب قيمة هذا الرصيد.");
+            return;
+        }
+        try
+        {
+            var value = ExchangeRules.ToBase(amount, rate);
+            var text = $"قيمة {Money.Format(amount, symbol)} تساوي {Money.Format(value, baseSymbol)}";
+            // An existing supplier may already owe or have paid other amounts, so only a new one has a simple total.
+            if (_existing is null)
+                text += $"\nإجمالي المستحق للمورد: {Money.Format(value + Money.FromDecimal(Typed(_numOpeningBalance)), baseSymbol)}";
+            _lblForeignSummary.Text = PopupStyle.Rtl(text);
+        }
+        catch (ArgumentException ex)
+        {
+            _lblForeignSummary.Text = PopupStyle.Rtl(ex.Message);
+        }
+    }
+
+    /// <summary>Reads the text itself: asking the box for its value would reformat it under the cursor.</summary>
+    private static decimal Typed(KryptonNumericUpDown box) =>
+        decimal.TryParse(box.Text, out var value) ? Math.Clamp(value, box.Minimum, box.Maximum) : 0;
 
     private void LayoutFooter(int btnH)
     {
@@ -316,7 +371,7 @@ public sealed class SupplierEditorForm : KryptonForm
             supplier.Address = string.IsNullOrWhiteSpace(_txtAddress.Text) ? null : _txtAddress.Text.Trim();
             supplier.Notes = string.IsNullOrWhiteSpace(_txtNotes.Text) ? null : _txtNotes.Text.Trim();
             supplier.OpeningBalanceMinor = _numOpeningBalance.Enabled ? Money.FromDecimal(_numOpeningBalance.Value) : 0;
-            supplier.ForeignOpenings = ExchangeUi.Selected(_cmbForeign, _foreign) is { } symbol
+            supplier.ForeignOpenings = ExchangeUi.Selected(_cmbForeign, _foreign) is { } symbol && _numForeign.Value > 0
                 ? [new SupplierForeignOpening { CurrencyCode = symbol, AmountMinor = Money.FromDecimal(_numForeign.Value), ExchangeRate = _numForeignRate.Value }]
                 : [];
             SavedSupplier = _services.SupplierAccounts.RegisterOrUpdate(supplier, _services.RequireUserId());

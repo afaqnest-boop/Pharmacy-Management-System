@@ -207,7 +207,7 @@ public sealed class HumanReadableIdsTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(35L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(40L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(after, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 34 AND Name = 'HumanReadableEntityCodes';"));
 
         // Financial balances, journal entries, stock quantities, and existing document numbers are untouched.
@@ -325,7 +325,7 @@ public sealed class HumanReadableIdsTests
 
         fx.Initializer.Initialize();
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(35L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(40L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal("M-00001", Text(after, "SELECT Code FROM Medicines LIMIT 1;"));
     }
 
@@ -724,6 +724,9 @@ public sealed class HumanReadableIdsTests
     private static void RevertToSchema33(TestDatabaseFixture fx)
     {
         using var conn = fx.Factory.OpenConnection();
+        // The search index of version 37 refers to the columns that are dropped here.
+        Exec(conn, Text(conn, "SELECT group_concat('DROP TRIGGER ' || name, ';') FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'TR_Search%';"));
+        Exec(conn, "DROP TABLE SearchIndex; DROP TABLE SearchDocuments;");
         foreach (var (table, col, _, _) in DatabaseInitializer.HumanIdTargets)
         {
             Exec(conn, $"DROP TRIGGER IF EXISTS TR_{table}_{col}_NonEmpty;");

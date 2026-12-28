@@ -91,7 +91,7 @@ public sealed class CashboxOpeningWizard : KryptonForm
         Shown += (_, _) =>
         {
             AppTheme.ApplyFormHeader(this, lightChrome: true);
-            _countedCap.UseCompatibleTextRendering = true;
+            _countedCap.UseCompatibleTextRendering = false;
             StackHost(AppTheme.ClientHost(this));
             SizeButton(_btnConfirm, btnH, 160);
             SizeButton(_btnPreview, btnH, 150);
@@ -153,13 +153,13 @@ public sealed class CashboxOpeningWizard : KryptonForm
             var height = Math.Max(font.Height + 14, measured.Height + 8);
             var label = new Label
             {
-                Text = line.StartsWith('\u200F') ? line : "\u200F" + line,
+                Text = PopupStyle.Rtl(line),
                 Font = font,
                 ForeColor = AppTheme.TextPrimary,
                 AutoSize = false,
                 AutoEllipsis = false,
                 TextAlign = ContentAlignment.MiddleRight,
-                UseCompatibleTextRendering = true,
+                UseCompatibleTextRendering = false,
                 RightToLeft = RightToLeft.No,
                 BackColor = Color.White,
                 Bounds = new Rectangle(0, y, width, height)
@@ -190,7 +190,7 @@ public sealed class CashboxOpeningWizard : KryptonForm
         label.AutoSize = false;
         label.AutoEllipsis = false;
         label.TextAlign = ContentAlignment.MiddleRight;
-        label.UseCompatibleTextRendering = true;
+        label.UseCompatibleTextRendering = false;
         label.RightToLeft = RightToLeft.No;
         label.BackColor = Color.White;
         label.Padding = new Padding(4, 2, 4, 4);

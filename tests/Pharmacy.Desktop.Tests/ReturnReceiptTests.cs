@@ -12,13 +12,9 @@ public sealed class ReturnReceiptTests
     public void BothLayouts_ListEachPortion_AndOmitRefundMethodWhenNothingIsRefunded()
     {
         var document = Sample(refund: 0, method: null);
-        var thermal = ReturnReceiptLayout.Lines(document, thermal: true, "ر.ي");
-        var a5 = ReturnReceiptLayout.Lines(document, thermal: false, "ر.ي");
+        var thermal = PrintedLines.Of(document, thermal: true, "ر.ي");
+        var a5 = PrintedLines.Of(document, thermal: false, "ر.ي");
 
-        Assert.Equal((315, ReturnReceiptLayout.PageSize(true, 2).HeightHundredths), ReturnReceiptLayout.PageSize(true, 2));
-        Assert.Equal((583, 827), ReturnReceiptLayout.PageSize(false, 2));
-        Assert.Contains("حراري 80مم", thermal);
-        Assert.Contains("A5", a5);
         foreach (var lines in new[] { thermal, a5 })
         {
             Assert.Contains("سند مرتجع", lines);
@@ -39,7 +35,7 @@ public sealed class ReturnReceiptTests
     [Fact]
     public void RefundLayout_ShowsTheSelectedMethod()
     {
-        var lines = ReturnReceiptLayout.Lines(Sample(refund: 1_500, method: PaymentMethods.BankTransfer), thermal: true, "ر.ي");
+        var lines = PrintedLines.Of(Sample(refund: 1_500, method: PaymentMethods.BankTransfer), thermal: true, "ر.ي");
         Assert.Contains(lines, line => line.StartsWith("طريقة الرد: تحويل بنكي"));
     }
 
@@ -86,7 +82,7 @@ public sealed class ReturnReceiptTests
                 Assert.Equal(form.PostedReturnNumber, form.PostedReceipt.ReturnNumber);
                 Assert.Equal(sale.InvoiceNumber, form.PostedReceipt.InvoiceNumber);
                 Assert.Equal(0, form.PostedReceipt.RefundMinor);
-                var lines = ReturnReceiptLayout.Lines(form.PostedReceipt, thermal: false, "ر.ي");
+                var lines = PrintedLines.Of(form.PostedReceipt, thermal: false, "ر.ي");
                 Assert.Contains("سند مرتجع", lines);
                 Assert.Contains(lines, line => line.Contains("غير قابلة للبيع") && line.Contains("منتهي"));
                 Assert.DoesNotContain(lines, line => line.StartsWith("طريقة الرد:"));

@@ -21,6 +21,10 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
     private readonly Label _badgeClose = new();
     private readonly Label _empty = new();
     private readonly KryptonDataGridView _grid = new();
+    /// <summary>Which box the statement lists: the main cashbox first, then the foreign ones.</summary>
+    private readonly KryptonComboBox _box = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private List<PaymentAccountOption> _foreignBoxes = [];
+    private bool _fillingBoxes;
     private readonly KryptonButton _btnOpen = new() { Text = "تهيئة الصندوق" };
     private readonly KryptonButton _btnReceipt = new() { Text = "سند قبض" };
     private readonly KryptonButton _btnPayment = new() { Text = "سند صرف" };
@@ -74,6 +78,11 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         Controls.Add(_header);
         GridPageScrollHost.Wrap(this, null, _grid);
 
+        _box.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_fillingBoxes)
+                ShowStatement();
+        };
         _btnOpen.Click += (_, _) => OpenWizard();
         _btnReceipt.Click += (_, _) => OpenVoucher(CashVoucherTypes.Receipt);
         _btnPayment.Click += (_, _) => OpenVoucher(CashVoucherTypes.Payment);
@@ -94,6 +103,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         _lblBalance.Text = "\u202A" + Money.Format(snap.CurrentBalanceMinor, cur) + "\u202C";
         _lblBalance.ForeColor = negative ? AppTheme.PrimaryDark : AppTheme.TextPrimary;
         var foreign = PaymentAccountUi.Load(_services, PaymentMethods.Cash, allowForeign: true).Where(a => a.CurrencyCode is not null).ToList();
+        FillBoxes(foreign);
         _lblForeign.Visible = foreign.Count > 0;
         _lblForeign.Text = PopupStyle.Rtl("صناديق العملات: " + string.Join("  ·  ", foreign.Select(a => $"{a.NameAr}: {Money.Format(a.ForeignBalanceMinor, a.CurrencyCode)}")));
         _lblStatus.Text = snap.IsOpened
@@ -120,7 +130,43 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         HighlightOpenButton(!snap.IsOpened);
         _btnTransfer.Enabled = FinancialTransferService.CanTransfer(_services.CurrentUser);
 
-        var statement = _services.Cashbox.GetStatement(DateTime.Today.AddDays(-30), DateTime.Today);
+        ShowStatement();
+        FitStatusWidth();
+    }
+
+    private PaymentAccountOption? ForeignBox => _box.SelectedIndex > 0 && _box.SelectedIndex <= _foreignBoxes.Count ? _foreignBoxes[_box.SelectedIndex - 1] : null;
+
+    private void FillBoxes(List<PaymentAccountOption> foreign)
+    {
+        var chosen = ForeignBox?.Id;
+        _fillingBoxes = true;
+        try
+        {
+            _foreignBoxes = foreign;
+            _box.Items.Clear();
+            _box.Items.Add("كشف الصندوق الرئيسي");
+            foreach (var box in foreign)
+                _box.Items.Add("كشف " + PaymentAccountUi.Label(box));
+            _box.SelectedIndex = foreign.FindIndex(b => b.Id == chosen) + 1;
+            _box.Visible = foreign.Count > 0;
+            AppTheme.FitCombo(_box);
+        }
+        finally
+        {
+            _fillingBoxes = false;
+        }
+    }
+
+    public string? StatementCurrencyForTests => ForeignBox?.CurrencyCode;
+    public string StatementSummaryForTests => _statementSummary;
+    public void SelectBoxForTests(string financialAccountId) => SelectBox(financialAccountId);
+
+    private void SelectBox(string? financialAccountId) => _box.SelectedIndex = _foreignBoxes.FindIndex(b => b.Id == financialAccountId) + 1;
+
+    private void ShowStatement()
+    {
+        var statement = _services.Cashbox.GetStatement(ReportPeriod.Days(DateTime.Today.AddDays(-30), DateTime.Today), ForeignBox?.Id);
+        var cur = statement.CurrencyCode ?? _services.CurrentSettings.CurrencySymbol;
         _grid.DataSource = statement.Rows.Select(r => new
         {
             التاريخ = "\u202A" + UtcClock.FormatLocalDateTime(r.EntryDateUtc) + "\u202C",
@@ -137,7 +183,6 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         _pager.Capture(resetPage: true);
         AlignStatementColumns();
         ShowEmptyState(_pager.TotalCount == 0);
-        FitStatusWidth();
     }
 
     private Panel BuildHeader()
@@ -238,6 +283,11 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
             btn.Margin = new Padding(8, 4, 0, 4);
             admin.Controls.Add(btn);
         }
+        AppTheme.StyleCombo(_box, 10f);
+        _box.Width = 280;
+        _box.Margin = new Padding(8, 6, 0, 4);
+        _box.Visible = false;
+        admin.Controls.Add(_box);
 
         toolbar.Controls.Add(admin);
         toolbar.Controls.Add(operations);
@@ -350,7 +400,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         var to = DateTime.Today;
         var subtitle = $"الفترة من {from:yyyy-MM-dd} إلى {to:yyyy-MM-dd} - {_services.CurrentSettings.PharmacyName}";
         _pager.ShowAll();
-        try { ReportExportHelper.PrintGridPreview(_grid, "كشف الصندوق", subtitle, _statementSummary, FindForm()); }
+        try { ReportExportHelper.PrintGridPreview(_grid, ForeignBox is { } box ? "كشف " + PaymentAccountUi.Label(box) : "كشف الصندوق", subtitle, _statementSummary, _services.PrintContext, FindForm()); }
         finally { _pager.ShowPage(); }
     }
 
@@ -364,11 +414,14 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
 
     private void OpenVoucher(string type)
     {
-        using var dlg = new CashVoucherForm(_services, type);
+        using var dlg = new CashVoucherForm(_services, type, ForeignBox?.Id);
         AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(FindForm()) == DialogResult.OK && dlg.PostedVoucher is not null)
             ReceiptPrinter.PrintOrPreviewCashVoucher(CashVoucherReceiptDocument.From(dlg.PostedVoucher), _services.CurrentSettings, previewOnly: true, FindForm());
         RefreshData();
+        // Leave the new voucher in view: the statement moves to the box it was recorded on.
+        if (dlg.PostedVoucher is { PaymentMethod: PaymentMethods.Cash } posted)
+            SelectBox(posted.FinancialAccountId);
     }
 
     private void OpenTransfer()

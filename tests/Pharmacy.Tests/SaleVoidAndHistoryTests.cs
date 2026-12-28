@@ -274,7 +274,7 @@ public sealed class SaleVoidAndHistoryTests
         var holding = new ManualResetEventSlim(false);
         var release = new ManualResetEventSlim(false);
         Exception? writerError = null;
-        var writer = Task.Run(() =>
+        var writer = OwnThread.Run(() =>
         {
             try
             {
@@ -301,8 +301,9 @@ public sealed class SaleVoidAndHistoryTests
         });
 
         Assert.True(holding.Wait(TimeSpan.FromSeconds(4)));
-        var voidAttempt = Task.Run(() => fx.Sales.VoidSale(sale.Id, "أثناء الدفع", admin.Id));
-        await Task.Delay(300);
+        var voidAttempt = OwnThread.Run(() => fx.Sales.VoidSale(sale.Id, "أثناء الدفع", admin.Id));
+        // Not awaited: in a full run the continuation can queue behind other tests for longer than the 5 second lock timeout.
+        Thread.Sleep(300);
         release.Set();
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () => await voidAttempt);
         await writer.WaitAsync(TimeSpan.FromSeconds(8));
@@ -326,12 +327,12 @@ public sealed class SaleVoidAndHistoryTests
 
         Exception? firstError = null;
         Exception? secondError = null;
-        var first = Task.Run(() =>
+        var first = OwnThread.Run(() =>
         {
             try { fx.Sales.VoidSale(sale.Id, "الأول", admin.Id); }
             catch (Exception ex) { firstError = ex; }
         });
-        var second = Task.Run(() =>
+        var second = OwnThread.Run(() =>
         {
             try { fx.Sales.VoidSale(sale.Id, "الثاني", admin.Id); }
             catch (Exception ex) { secondError = ex; }

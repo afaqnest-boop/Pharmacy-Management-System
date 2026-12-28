@@ -62,6 +62,7 @@ public sealed class UserActivityRepository
     /// <summary>
     /// Records a rejected sign-in under the account it targeted. An unknown username belongs to no user
     /// (UserId is required by the table) and may even be a mistyped password, so nothing is stored for it.
+    /// Case is ignored only to find that account; sign-in itself needs the exact username.
     /// </summary>
     public bool LogFailedLogin(string? username)
     {
@@ -90,7 +91,9 @@ public sealed class UserActivityRepository
                 active = r.GetInt32(2) == 1;
             }
 
-            var reason = active ? "كلمة المرور غير صحيحة" : "الحساب معطّل";
+            var reason = !active ? "الحساب معطّل"
+                : storedName != username ? "اسم المستخدم غير مطابق تمامًا (حالة الأحرف أو المسافات)"
+                : "كلمة المرور غير صحيحة";
             Log(userId, UserActivityActions.LoginFailed, $"محاولة دخول باسم «{storedName}» — {reason}", "فشل");
             return true;
         }

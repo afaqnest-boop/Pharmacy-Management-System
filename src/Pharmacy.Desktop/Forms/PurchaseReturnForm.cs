@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Pharmacy.Core.Security;
 using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Accounting;
@@ -39,7 +40,7 @@ public sealed class PurchaseReturnForm : KryptonForm
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string ClientRequestId => _clientRequestId;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public bool CanPost => IsActiveAdmin && _workspace is not null && !_posted;
+    public bool CanPost => IsAuthorized && _workspace is not null && !_posted;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool PostButtonEnabled => _btnPost.Enabled;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -311,9 +312,9 @@ public sealed class PurchaseReturnForm : KryptonForm
 
         FlushVisibleQuantities();
 
-        if (!IsActiveAdmin)
+        if (!IsAuthorized)
         {
-            _lblPreview.Text = PopupStyle.Rtl("يمكن عرض المرتجع. تسجيل مرتجع المشتريات متاح للمدير النشط فقط.");
+            _lblPreview.Text = PopupStyle.Rtl("يمكن عرض المرتجع. تسجيل مرتجع المشتريات متاح للمدير وموظف المشتريات فقط.");
             _btnPost.Enabled = false;
             _previewRefundMinor = 0;
             RefreshAccounts();
@@ -379,7 +380,7 @@ public sealed class PurchaseReturnForm : KryptonForm
     {
         if (!CanPost || _workspace is null)
         {
-            StatusMessage = IsActiveAdmin ? "لا يمكن تسجيل المرتجع." : "ليست لديك صلاحية لهذه العملية.";
+            StatusMessage = IsAuthorized ? "لا يمكن تسجيل المرتجع." : "ليست لديك صلاحية لهذه العملية.";
             return;
         }
         if (_grid.IsCurrentCellDirty)
@@ -496,15 +497,5 @@ public sealed class PurchaseReturnForm : KryptonForm
         column.SortMode = DataGridViewColumnSortMode.NotSortable;
     }
 
-    private bool IsActiveAdmin
-    {
-        get
-        {
-            var user = _services.CurrentUser;
-            return user is not null
-                && user.IsActive
-                && user.DeletedAtUtc is null
-                && string.Equals(user.Role, UserRoles.Admin, StringComparison.OrdinalIgnoreCase);
-        }
-    }
+    private bool IsAuthorized => OperationAuthorization.IsAllowed(_services.CurrentUser, PharmacyOperation.PurchaseReturn);
 }

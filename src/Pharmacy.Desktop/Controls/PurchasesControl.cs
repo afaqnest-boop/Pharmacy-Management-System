@@ -3,6 +3,7 @@ using Krypton.Toolkit;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Notifications;
 using Pharmacy.Core.Inventory;
 using Pharmacy.Core.Purchases;
 using Pharmacy.Desktop.Forms;
@@ -128,7 +129,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         Padding = new Padding(16);
 
         const int actionBtnH = 40;
-        var tabs = new PharmacyTabHost { Dock = DockStyle.Fill };
+        var tabs = _tabs = new PharmacyTabHost { Dock = DockStyle.Fill };
 
         // === TAB 1: New Purchase Invoice ===
         // Follows the paper invoice: supplier, item entry, the items, then payment. Total and save stay pinned below.
@@ -929,6 +930,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         btn.TextChanged += (_, _) => Apply();
     }
 
+    private readonly PharmacyTabHost _tabs;
+
     public void RefreshData()
     {
         _suppliers = _services.Suppliers.GetAll();
@@ -987,6 +990,12 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         if (_gridRecentPurchases.SelectedRows.Count == 0) return;
         var purchaseId = _gridRecentPurchases.SelectedRows[0].Tag as string;
         if (string.IsNullOrWhiteSpace(purchaseId)) return;
+        OpenPurchase(purchaseId);
+    }
+
+    public void OpenPurchase(string purchaseId)
+    {
+        _tabs.SelectPage(1);
         using var detail = new PurchaseDetailForm(_services, purchaseId);
         AppTheme.PolishText(detail);
         detail.ShowDialog(FindForm());
@@ -1769,6 +1778,7 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         }
         catch (Exception ex)
         {
+            _services.Notifications.ReportFailure(NotificationOperations.Purchase, ex);
             AppTheme.ShowRtlMessage(this, ex.Message, "خطأ", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally

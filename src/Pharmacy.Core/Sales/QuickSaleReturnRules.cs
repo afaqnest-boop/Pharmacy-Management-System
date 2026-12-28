@@ -12,6 +12,7 @@ public sealed class QuickSaleReturnAllocatableLine
     public string? BatchId { get; init; }
     public string? BatchNumber { get; init; }
     public string? ExpiryDate { get; init; }
+    /// <summary>The batch link is lost. A line sold beyond the book stock has no batch yet, and that is not missing.</summary>
     public bool BatchMissing { get; init; }
     public bool BatchExpired { get; init; }
     public int SoldQuantity { get; init; }
@@ -286,7 +287,7 @@ public static class QuickSaleReturnRules
         {
             if (left == 0)
                 break;
-            if (string.IsNullOrWhiteSpace(line.BatchId) || line.BatchMissing)
+            if (line.BatchMissing)
                 throw new InvalidOperationException(MissingBatchMessage);
 
             var take = Math.Min(left, line.RemainingQuantity);

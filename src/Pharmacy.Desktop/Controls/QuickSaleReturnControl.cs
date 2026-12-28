@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Pharmacy.Core.Security;
 using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Accounting;
@@ -79,7 +80,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string ClientRequestId => _clientRequestId;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public bool CanPost => IsActiveAdmin && !_posted;
+    public bool CanPost => IsAuthorized && !_posted;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool PostButtonEnabled => _btnPost.Enabled;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -1369,11 +1370,11 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
     {
         _loadedSale = sale;
         _voidHost.Visible = sale is not null
-            && SaleVoidPrompt.IsAdmin(_services)
+            && SaleVoidPrompt.CanReverse(_services)
             && SaleVoidRules.IsEligible(sale.Status, sale.PaidAmountMinor)
             && !_services.SalesCheckout.HasPostedReturn(sale.Id);
         _invoiceReturnAvailable = sale is not null
-            && SaleVoidPrompt.IsAdmin(_services)
+            && SaleVoidPrompt.CanReverse(_services)
             && SaleReturnRoutes.UsesInvoiceReturn(sale.Status, sale.NetTotalMinor, sale.PaidAmountMinor);
         LayoutWarning();
     }
@@ -1580,7 +1581,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         _chkDebt.Enabled = editable;
         _txtCustomerSearch.Enabled = editable && _chkDebt.Checked;
         UpdatePostEnabled();
-        if (!IsActiveAdmin)
+        if (!IsAuthorized)
             StatusMessage = "يمكن عرض المرتجع السريع. تسجيل المرتجع متاح للمدير النشط فقط.";
     }
 
@@ -1874,17 +1875,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         AppTheme.ShowRtlMessage(this, text, title, MessageBoxButtons.OK, icon);
     }
 
-    private bool IsActiveAdmin
-    {
-        get
-        {
-            var user = _services.CurrentUser;
-            return user is not null
-                && user.IsActive
-                && user.DeletedAtUtc is null
-                && string.Equals(user.Role, UserRoles.Admin, StringComparison.OrdinalIgnoreCase);
-        }
-    }
+    private bool IsAuthorized => OperationAuthorization.IsAllowed(_services.CurrentUser, PharmacyOperation.QuickSaleReturn);
 
     private void AddResultColumn(string name, string header, float weight)
     {

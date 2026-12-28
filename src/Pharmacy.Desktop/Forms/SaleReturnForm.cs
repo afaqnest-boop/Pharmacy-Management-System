@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Pharmacy.Core.Security;
 using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Accounting;
@@ -38,7 +39,7 @@ public sealed class SaleReturnForm : KryptonForm
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string ClientRequestId => _clientRequestId;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public bool CanPost => IsActiveAdmin && _workspace?.Sale.Status == SaleStatuses.Completed && !_posted;
+    public bool CanPost => IsAuthorized && _workspace?.Sale.Status == SaleStatuses.Completed && !_posted;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool PostButtonEnabled => _btnPost.Enabled;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -775,7 +776,7 @@ public sealed class SaleReturnForm : KryptonForm
         _grid.ReadOnly = !editable;
         _txtReason.Enabled = editable;
         _btnPost.Enabled = editable;
-        if (!IsActiveAdmin)
+        if (!IsAuthorized)
             StatusMessage = "يمكن عرض المرتجع. تسجيل المرتجع متاح للمدير النشط فقط.";
         else if (_workspace?.Sale.Status == SaleStatuses.Voided)
             StatusMessage = SalesRepository.ReturnVoidedInvoiceMessage;
@@ -1003,17 +1004,7 @@ public sealed class SaleReturnForm : KryptonForm
         AppTheme.ShowRtlMessage(this, text, title, MessageBoxButtons.OK, icon);
     }
 
-    private bool IsActiveAdmin
-    {
-        get
-        {
-            var user = _services.CurrentUser;
-            return user is not null
-                && user.IsActive
-                && user.DeletedAtUtc is null
-                && string.Equals(user.Role, UserRoles.Admin, StringComparison.OrdinalIgnoreCase);
-        }
-    }
+    private bool IsAuthorized => OperationAuthorization.IsAllowed(_services.CurrentUser, PharmacyOperation.SaleReturn);
 
     private static string? MethodCode(int index) => index switch
     {

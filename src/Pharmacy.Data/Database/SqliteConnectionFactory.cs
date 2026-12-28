@@ -8,6 +8,11 @@ public sealed class SqliteConnectionFactory
     public string ConnectionString { get; }
 
     public SqliteConnectionFactory(string databasePath)
+        : this(databasePath, SqliteCacheMode.Shared)
+    {
+    }
+
+    private SqliteConnectionFactory(string databasePath, SqliteCacheMode cache)
     {
         DatabasePath = databasePath;
         var dir = Path.GetDirectoryName(databasePath);
@@ -18,7 +23,7 @@ public sealed class SqliteConnectionFactory
         {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared,
+            Cache = cache,
             DefaultTimeout = 5
         };
         ConnectionString = builder.ToString();
@@ -101,6 +106,12 @@ public sealed class SqliteConnectionFactory
         IsDemoDatabase ? GetDemoBackupDirectory()
         : IsLiveDatabasePath(DatabasePath) ? GetDefaultBackupDirectory()
         : Path.GetFullPath(DatabasePath) + ".backups";
+
+    /// <summary>
+    /// Same database for background reading. Shared-cache connections lock tables against each other, so a long read
+    /// would hold up a sale; with a private cache the reader works on its own WAL snapshot and blocks nobody.
+    /// </summary>
+    public SqliteConnectionFactory WithPrivateCache() => new(DatabasePath, SqliteCacheMode.Private);
 
     public SqliteConnection OpenConnection()
     {

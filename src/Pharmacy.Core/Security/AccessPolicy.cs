@@ -3,8 +3,14 @@ using Pharmacy.Core.Entities;
 namespace Pharmacy.Core.Security;
 
 /// <summary>Who may open a sidebar screen: the tab key, any tab that also grants it, and the role it requires.</summary>
-public sealed record ScreenAccessRule(string Key, string? RequiredRole, string[] AlsoGrantedBy)
+/// <param name="AssistantToo">The assistant manager may hold it as well.</param>
+public sealed record ScreenAccessRule(string Key, string? RequiredRole, string[] AlsoGrantedBy, bool AssistantToo = false)
 {
+    public bool AllowsRole(string? role) =>
+        RequiredRole is null
+        || string.Equals(role, RequiredRole, StringComparison.OrdinalIgnoreCase)
+        || (AssistantToo && string.Equals(role, UserRoles.AssistantManager, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>Screens with a required role are re-checked against the stored user, not only the signed-in copy.</summary>
     public bool RequiresDatabaseCheck => RequiredRole is not null;
 }
@@ -24,7 +30,8 @@ public static class AccessPolicy
         new(AppNavKeys.ReturnsLog, null, [AppNavKeys.Pos, AppNavKeys.SalesLog, AppNavKeys.QuickReturn, AppNavKeys.Purchases, AppNavKeys.PurchaseReturn, AppNavKeys.Reports]),
         new(AppNavKeys.DebtCollection, null, [AppNavKeys.Customers]),
         new(AppNavKeys.PurchaseReturn, null, [AppNavKeys.Purchases]),
-        new(AppNavKeys.Reports, UserRoles.Admin, []),
+        new(AppNavKeys.Reports, UserRoles.Admin, [], AssistantToo: true),
+        new(AppNavKeys.Accounting, UserRoles.Admin, []),
         new(AppNavKeys.Users, UserRoles.Admin, []),
         new(AppNavKeys.Settings, UserRoles.Admin, [])
     ];
@@ -40,6 +47,17 @@ public static class AccessPolicy
 
     public static bool IsAdmin(User? user) =>
         user is not null && string.Equals(user.Role, UserRoles.Admin, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The manager or the assistant manager. The assistant has no accounting, users or settings.</summary>
+    public static bool IsManager(User? user) =>
+        IsAdmin(user) || HasRole(user, UserRoles.AssistantManager);
+
+    /// <summary>
+    /// Who is shown stock quantities while searching or selling. Someone who sells and can see a wrong zero balance
+    /// could sell the shelf stock off the books.
+    /// </summary>
+    public static bool SeesStock(User? user) =>
+        IsManager(user) || HasRole(user, UserRoles.Warehouse);
 
     public static bool IsActive(User? user) =>
         user is not null && user.IsActive && user.DeletedAtUtc is null;
@@ -61,7 +79,7 @@ public static class AccessPolicy
         if (!IsActive(user) || !Rules.ContainsKey(key))
             return false;
         var rule = RuleFor(key);
-        return HasRole(user, rule.RequiredRole) && HasTab(AppNavKeys.ResolveFor(user), key);
+        return rule.AllowsRole(user!.Role) && HasTab(AppNavKeys.ResolveFor(user), key);
     }
 
     public static void RequireOpen(User? user, string key)
@@ -71,7 +89,5 @@ public static class AccessPolicy
     }
 
     /// <summary>Tabs a role is allowed to hold. Admin-only tabs are not offered to other roles.</summary>
-    public static bool IsTabAssignableTo(string role, string key) =>
-        RuleFor(key).RequiredRole is not { } required
-        || string.Equals(required, role, StringComparison.OrdinalIgnoreCase);
+    public static bool IsTabAssignableTo(string role, string key) => RuleFor(key).AllowsRole(role);
 }

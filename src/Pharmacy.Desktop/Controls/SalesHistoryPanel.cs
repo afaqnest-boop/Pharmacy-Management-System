@@ -537,7 +537,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
             return;
         }
 
-        var isAdmin = SaleVoidPrompt.IsAdmin(_services);
+        var isAdmin = SaleVoidPrompt.CanReverse(_services);
         // Only a void candidate needs the extra lookup: returns or debt deductions block the void.
         var hasReturn = isAdmin
             && SaleVoidRules.IsEligible(sale.Status, sale.PaidAmountMinor)
@@ -561,9 +561,13 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
 
     private void OpenDetails()
     {
-        var sale = SelectedSale();
-        if (sale is null) return;
-        using var dlg = new InvoiceDetailForm(_services, sale.Id);
+        if (SelectedSale() is { } sale)
+            OpenInvoice(sale.Id);
+    }
+
+    public void OpenInvoice(string saleId)
+    {
+        using var dlg = new InvoiceDetailForm(_services, saleId);
         AppTheme.PolishText(dlg);
         dlg.ShowDialog(FindForm());
         if (dlg.Changed)

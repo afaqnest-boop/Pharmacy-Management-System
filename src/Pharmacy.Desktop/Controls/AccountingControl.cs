@@ -13,6 +13,8 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
     private readonly KryptonComboBox _cmb = new();
     private readonly KryptonDateTimePicker _dtFrom = new();
     private readonly KryptonDateTimePicker _dtTo = new();
+    private readonly KryptonDateTimePicker _tmFrom = ReportsControl.CreateReportTimePicker(DateTime.Today, 124, AppTheme.InputHeight());
+    private readonly KryptonDateTimePicker _tmTo = ReportsControl.CreateReportTimePicker(DateTime.Today.AddDays(1).AddMinutes(-1), 124, AppTheme.InputHeight());
     private readonly KryptonButton _btnShow = new() { Text = "عرض" };
     private readonly KryptonButton _btnExportReport = new() { Text = "تصدير التقرير" };
     private readonly KryptonButton _btnPrintReport = new() { Text = "طباعة التقرير" };
@@ -46,6 +48,35 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
     private string _periodSummaryLine = "";
     private bool _loadingAccounts;
 
+    public const int LedgerTab = 1;
+    public const int AccountsTab = 2;
+    public const int TransfersTab = 3;
+    public static readonly string[] TabTitles = ["التقارير المحاسبية", "السجل الموحد", "الحسابات المالية", "التحويلات"];
+    public static readonly string[] ReportTitles =
+    [
+        "قائمة الدخل", "ميزان المراجعة", "كشف الصندوق", "المصروفات", "فحص السلامة",
+        "دفتر الأستاذ", "ملخص الصندوق اليومي", "القنوات غير النقدية", "مسؤولية الموظفين", "فحص الأرصدة التشغيلي",
+        "العملات وفروق الصرف"
+    ];
+    private readonly PharmacyTabHost _tabs;
+
+    public void ShowTab(int index) => _tabs.SelectPage(index);
+
+    public void ShowReport(int index)
+    {
+        _tabs.SelectPage(0);
+        _cmb.SelectedIndex = index;
+    }
+
+    public bool ShowAccount(string accountId)
+    {
+        _tabs.SelectPage(AccountsTab);
+        return _financialAccounts.ShowAccount(accountId);
+    }
+
+    public int SelectedReportForTests => _cmb.SelectedIndex;
+    public string? SelectedAccountIdForTests => _financialAccounts.SelectedAccountIdForTests;
+
     public AccountingControl(AppServices services)
     {
         _services = services;
@@ -71,13 +102,12 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
             RefreshLedger();
         };
 
-        var tabs = new PharmacyTabHost();
-        tabs.AddPage("التقارير المحاسبية", reportsPage);
-        tabs.AddPage("السجل الموحد", ledgerPage);
-        tabs.AddPage("الحسابات المالية", _financialAccounts);
-        tabs.AddPage("التحويلات", _transfers);
-        tabs.AlignTabsForArabic();
-        Controls.Add(tabs);
+        _tabs = new PharmacyTabHost();
+        Control[] pages = [reportsPage, ledgerPage, _financialAccounts, _transfers];
+        for (var i = 0; i < pages.Length; i++)
+            _tabs.AddPage(TabTitles[i], pages[i]);
+        _tabs.AlignTabsForArabic();
+        Controls.Add(_tabs);
         Controls.Add(periodBar);
     }
 
@@ -108,6 +138,11 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         _dtFrom.Value = DateTime.Today.AddDays(-30);
         _dtFrom.ValueChanged += (_, _) => RefreshPeriodViews();
         _dtTo.ValueChanged += (_, _) => RefreshPeriodViews();
+        foreach (var time in new[] { _tmFrom, _tmTo })
+        {
+            time.Margin = new Padding(6, 3, 6, 3);
+            time.ValueChanged += (_, _) => RefreshPeriodViews();
+        }
         AppTheme.StyleToolbarButton(_btnShow, emphasize: true);
         _btnShow.Margin = new Padding(6, 4, 6, 4);
         _btnShow.Click += (_, _) => RefreshPeriodViews();
@@ -123,9 +158,39 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
             RightToLeft = RightToLeft.No,
             Padding = new Padding(0, 2, 0, 2)
         };
-        dates.Controls.AddRange([Caption("من"), _dtFrom, Caption("إلى"), _dtTo, _btnShow]);
+        // Each date stays beside its time when the bar wraps.
+        dates.Controls.AddRange([
+            PeriodGroup(Caption("من"), _dtFrom, Caption("ساعة"), _tmFrom),
+            PeriodGroup(Caption("إلى"), _dtTo, Caption("ساعة"), _tmTo),
+            _btnShow
+        ]);
         periodBar.Controls.Add(dates);
+        // Rounded cards ignore AutoSize, so the bar follows the wrapped rows.
+        void FitBar()
+        {
+            var width = periodBar.ClientSize.Width - periodBar.Padding.Horizontal;
+            if (width <= 0)
+                return;
+            var height = dates.GetPreferredSize(new Size(width, 0)).Height + periodBar.Padding.Vertical;
+            if (periodBar.MinimumSize.Height != height)
+                periodBar.MinimumSize = new Size(0, height);
+            if (periodBar.Height != height)
+                periodBar.Height = height;
+        }
+        periodBar.SizeChanged += (_, _) => FitBar();
+        dates.Layout += (_, _) => FitBar();
         return periodBar;
+    }
+
+    private static FlowLayoutPanel PeriodGroup(params Control[] controls)
+    {
+        var group = CreateWrapBar();
+        group.Dock = DockStyle.None;
+        group.WrapContents = false;
+        group.Margin = Padding.Empty;
+        group.Padding = Padding.Empty;
+        group.Controls.AddRange(controls);
+        return group;
     }
 
     private Panel BuildReportsPage()
@@ -138,11 +203,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
 
         AppTheme.StyleCombo(_cmb);
         _cmb.DropDownStyle = ComboBoxStyle.DropDownList;
-        _cmb.Items.AddRange([
-            "قائمة الدخل", "ميزان المراجعة", "كشف الصندوق", "المصروفات", "فحص السلامة",
-            "دفتر الأستاذ", "ملخص الصندوق اليومي", "القنوات غير النقدية", "مسؤولية الموظفين", "فحص الأرصدة التشغيلي",
-            "العملات وفروق الصرف"
-        ]);
+        _cmb.Items.AddRange([.. ReportTitles]);
         _cmb.SelectedIndex = 0;
         _cmb.SelectedIndexChanged += (_, _) => RefreshReport();
         _cmb.Width = 290;
@@ -471,8 +532,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
 
     private void RefreshPeriodViews()
     {
-        var (from, to) = SelectedRange();
-        _transfers.SetPeriod(from, to);
+        _transfers.SetPeriod(SelectedPeriod());
         RefreshReport();
         RefreshLedger();
         _transfers.RefreshData();
@@ -517,11 +577,9 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
             return;
 
         var cur = _services.CurrentSettings.CurrencySymbol;
-        var (from, to) = SelectedRange();
         _ledger = _services.Cashbox.GetUnifiedLedger(new UnifiedLedgerQuery
         {
-            From = from,
-            To = to,
+            Period = SelectedPeriod(),
             FinancialAccountId = SelectedLedgerAccountId(),
             SourceType = (_cmbLedgerSource.SelectedItem as SourceItem)?.Id,
             Search = _txtLedgerSearch.Text
@@ -577,7 +635,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
     }
 
     /// <summary>Each foreign currency on its own: what is held, what is owed, and an estimate at the last used rate.</summary>
-    private void ShowCurrencies(DateTime from, DateTime to, string cur)
+    private void ShowCurrencies(ReportPeriod period, string cur)
     {
         var user = _services.CurrentUser;
         if (user is null)
@@ -602,7 +660,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         foreach (DataGridViewColumn column in _grid.Columns)
             column.HeaderText = column.HeaderText.Replace('_', ' ');
 
-        long Movement(string code) => _services.Cashbox.GetAccountLedger(code, from, to).Sum(l => l.CreditMinor - l.DebitMinor);
+        long Movement(string code) => _services.Cashbox.GetAccountLedger(code, period).Sum(l => l.CreditMinor - l.DebitMinor);
         var held = accounts.Sum(a => a.IsForeign ? Estimate(a.CurrencyCode!, a.ForeignBalanceMinor, a.BalanceMinor) : a.BalanceMinor);
         var owed = overview.TotalOutstandingMinor + overview.ForeignDebts.Sum(d => Estimate(d.CurrencyCode, d.ForeignMinor, d.BaseMinor) - d.BaseMinor);
         _reportSummaryLine = "أرباح الصرف في الفترة: " + Money.Format(Movement(AccountCodes.ExchangeGain), cur)
@@ -614,7 +672,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
     private void RefreshReport()
     {
         var cur = _services.CurrentSettings.CurrencySymbol;
-        var (from, to) = SelectedRange();
+        var period = SelectedPeriod();
         switch (_cmb.SelectedIndex)
         {
             case 1:
@@ -630,7 +688,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                 _reportSummaryLine = "ميزان المراجعة من دفتر اليومية";
                 break;
             case 2:
-                var statement = _services.Cashbox.GetStatement(from, to);
+                var statement = _services.Cashbox.GetStatement(period);
                 BindGrid(_grid, statement.Rows.Select(r => new
                 {
                     التاريخ = UtcClock.FormatLocalDateTime(r.EntryDateUtc),
@@ -643,7 +701,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                 _reportSummaryLine = "افتتاحي " + Money.Format(statement.OpeningMinor, cur) + " · ختامي " + Money.Format(statement.ClosingMinor, cur);
                 break;
             case 3:
-                var income = _services.Cashbox.GetIncomeStatement(from, to);
+                var income = _services.Cashbox.GetIncomeStatement(period);
                 BindGrid(_grid, income.ExpenseRows.Select(r => new
                 {
                     الرمز = r.AccountCode,
@@ -658,8 +716,8 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                 _reportSummaryLine = integrity.Ok ? "الفحص سليم" : "توجد ملاحظات";
                 break;
             case 5:
-                var ledger = _services.Cashbox.GetAccountLedger(AccountCodes.Cash, from, to);
-                var opening = _services.Cashbox.GetAccountOpeningMinor(AccountCodes.Cash, from);
+                var ledger = _services.Cashbox.GetAccountLedger(AccountCodes.Cash, period);
+                var opening = _services.Cashbox.GetAccountOpeningMinor(AccountCodes.Cash, period);
                 var closing = ledger.Count == 0 ? opening : ledger[^1].RunningBalanceMinor;
                 BindGrid(_grid, ledger.Select(r => new
                 {
@@ -674,7 +732,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                 _reportSummaryLine = "دفتر أستاذ الصندوق · افتتاحي " + Money.Format(opening, cur) + " · ختامي " + Money.Format(closing, cur);
                 break;
             case 6:
-                var z = _services.Cashbox.GetDailyCashSummary(to);
+                var z = _services.Cashbox.GetDailyCashSummary(period);
                 BindGrid(_grid, z.InBySource.Select(r => new { الاتجاه = "وارد", المصدر = r.AccountNameAr, المبلغ = Money.Format(r.BalanceMinor, cur) })
                     .Concat(z.OutBySource.Select(r => new { الاتجاه = "صادر", المصدر = r.AccountNameAr, المبلغ = Money.Format(r.BalanceMinor, cur) }))
                     .ToList());
@@ -683,7 +741,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                     + (z.CountedMinor is null ? "" : " · معدود " + Money.Format(z.CountedMinor.Value, cur));
                 break;
             case 7:
-                var channels = _services.Cashbox.GetNonCashSummary(from, to);
+                var channels = _services.Cashbox.GetNonCashSummary(period);
                 BindGrid(_grid, channels.Select(r => new
                 {
                     رمز_الحساب = string.IsNullOrWhiteSpace(r.FinancialAccountCode) ? "—" : r.FinancialAccountCode,
@@ -695,7 +753,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                 _reportSummaryLine = "حسابات غير الصندوق: بطاقة وبنك ومحافظ وأخرى";
                 break;
             case 8:
-                var staff = _services.Cashbox.GetEmployeeCashAccountability(from, to);
+                var staff = _services.Cashbox.GetEmployeeCashAccountability(period);
                 BindGrid(_grid, staff.Select(r => new
                 {
                     الرمز = string.IsNullOrWhiteSpace(r.EmployeeCode) ? "—" : r.EmployeeCode,
@@ -713,10 +771,10 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                 _reportSummaryLine = "فحص تشغيلي للقراءة فقط دون تصحيح تلقائي";
                 break;
             case 10:
-                ShowCurrencies(from, to, cur);
+                ShowCurrencies(period, cur);
                 break;
             default:
-                var pl = _services.Cashbox.GetIncomeStatement(from, to);
+                var pl = _services.Cashbox.GetIncomeStatement(period);
                 BindGrid(_grid, new[]
                 {
                     new { البند = "المبيعات", المبلغ = Money.Format(pl.SalesMinor, cur) },
@@ -732,6 +790,9 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
                 break;
         }
 
+        // Trial balance, integrity and operational checks describe the books as they are now.
+        if (_cmb.SelectedIndex is 1 or 4 or 9)
+            _reportSummaryLine += " · لا يتأثر بالفترة المحددة";
         _summary.Text = PopupStyle.Rtl(_reportSummaryLine);
         if (_pager is not null)
         {
@@ -741,11 +802,13 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         }
     }
 
-    private (DateTime From, DateTime To) SelectedRange()
+    private ReportPeriod SelectedPeriod()
     {
-        var from = _dtFrom.Value.Date <= _dtTo.Value.Date ? _dtFrom.Value.Date : _dtTo.Value.Date;
-        var to = _dtFrom.Value.Date <= _dtTo.Value.Date ? _dtTo.Value.Date : _dtFrom.Value.Date;
-        return (from, to);
+        // Reversed dates are swapped on their own, so 00:00 stays the start and 23:59 the end.
+        var (first, last) = _dtFrom.Value.Date <= _dtTo.Value.Date
+            ? (_dtFrom.Value.Date, _dtTo.Value.Date)
+            : (_dtTo.Value.Date, _dtFrom.Value.Date);
+        return ReportPeriod.Exact(first + _tmFrom.Value.TimeOfDay, last + _tmTo.Value.TimeOfDay);
     }
 
     private string? SelectedLedgerAccountId() => (_cmbLedgerAccount.SelectedItem as AccountItem)?.Id;
@@ -763,10 +826,9 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
 
     private void PrintGrid(DataGridView grid, CapturedGridPager pager, string title, string summary)
     {
-        var (from, to) = SelectedRange();
-        var subtitle = $"الفترة من {from:yyyy-MM-dd} إلى {to:yyyy-MM-dd} - {_services.CurrentSettings.PharmacyName}";
+        var subtitle = $"الفترة {SelectedPeriod().Describe()} - {_services.CurrentSettings.PharmacyName}";
         pager.ShowAll();
-        try { ReportExportHelper.PrintGridPreview(grid, title, subtitle, summary, FindForm()); }
+        try { ReportExportHelper.PrintGridPreview(grid, title, subtitle, summary, _services.PrintContext, FindForm()); }
         finally { pager.ShowPage(); }
     }
 

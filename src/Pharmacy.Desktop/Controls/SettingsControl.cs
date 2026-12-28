@@ -29,6 +29,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     // Sales controls
     private readonly KryptonNumericUpDown _numDiscountAlert = new();
     private readonly KryptonNumericUpDown _numExpiryAlertDays = new();
+    private readonly KryptonNumericUpDown _numMaxShortage = new();
     private readonly KryptonComboBox _cmbCreditLimitMode = new();
 
     // Cloud Sync
@@ -71,9 +72,9 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
         _tabs = new PharmacyTabHost(emphasized: true) { Dock = DockStyle.Fill };
         _tabs.SetBeforeSelect(ConfirmTabChange);
-        _tabs.AddPage("بيانات الصيدلية", BuildProfileTab());
-        _tabs.AddPage("المزامنة", BuildCloudSyncTab());
-        _tabs.AddPage("النسخ الاحتياطي", BuildBackupTab());
+        _tabs.AddPage(TabTitles[0], BuildProfileTab());
+        _tabs.AddPage(TabTitles[1], BuildCloudSyncTab());
+        _tabs.AddPage(TabTitles[2], BuildBackupTab());
         _tabs.AlignTabsForArabic();
 
         Controls.Add(_tabs);
@@ -88,7 +89,10 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         BeginInvoke(RefreshSyncOutbox);
     }
 
-    public void ShowSyncTab() => _tabs.SelectPage(1);
+    public static readonly string[] TabTitles = ["بيانات الصيدلية", "المزامنة", "النسخ الاحتياطي"];
+
+    public void ShowTab(int index) => _tabs.SelectPage(index);
+    public void ShowSyncTab() => ShowTab(1);
 
     public CurrencyPicker CurrencyForTests => _currency;
 
@@ -96,7 +100,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
     private Panel BuildProfileTab()
     {
-        var tab = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(0), RightToLeft = RightToLeft.No };
+        var tab = new PageScrollPanel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg };
         var card = AppTheme.CreateCardPanel(new Padding(20, 16, 20, 16));
 
         AppTheme.StyleTextBox(_txtPharmacyName);
@@ -105,38 +109,46 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         AppTheme.StyleTextBox(_txtFooter);
         _txtAddress.CueHint.CueHintText = "حي…، المدينة";
         _txtPhone.CueHint.CueHintText = "07xxxxxxxx";
+        _txtAddress.CueHint.Font = _txtPhone.CueHint.Font = AppTheme.FontRegular(10.5f);
 
         _cmbPaperFormat.DropDownStyle = ComboBoxStyle.DropDownList;
         _cmbPaperFormat.Items.AddRange(["إيصال حراري 80 مم", "فاتورة مختصرة على ورق A5"]);
-        AppTheme.StyleCombo(_cmbPaperFormat);
+        StyleSettingsCombo(_cmbPaperFormat);
 
         _cmbPrinter.DropDownStyle = ComboBoxStyle.DropDownList;
-        AppTheme.StyleCombo(_cmbPrinter);
+        StyleSettingsCombo(_cmbPrinter);
 
         _numDiscountAlert.DecimalPlaces = 1;
         _numDiscountAlert.Minimum = 1;
         _numDiscountAlert.Maximum = SaleAlertRules.MaxDiscountAlertPercent;
         _numDiscountAlert.Value = SaleAlertRules.DefaultDiscountAlertPercent;
-        AppTheme.StyleNumeric(_numDiscountAlert);
+        AppTheme.StyleNumericField(_numDiscountAlert);
         _numDiscountAlert.AccessibleName = "حد تنبيه الخصم بالنسبة المئوية";
 
         _numExpiryAlertDays.DecimalPlaces = 0;
         _numExpiryAlertDays.Minimum = 1;
         _numExpiryAlertDays.Maximum = SaleAlertRules.MaxExpiryAlertDays;
         _numExpiryAlertDays.Value = SaleAlertRules.DefaultExpiryAlertDays;
-        AppTheme.StyleNumeric(_numExpiryAlertDays);
+        AppTheme.StyleNumericField(_numExpiryAlertDays);
         _numExpiryAlertDays.AccessibleName = "مدة تنبيه قرب انتهاء الصلاحية بالأيام";
+
+        _numMaxShortage.DecimalPlaces = 0;
+        _numMaxShortage.Minimum = 0;
+        _numMaxShortage.Maximum = SaleShortageRules.MaxQuantityLimit;
+        _numMaxShortage.Value = SaleShortageRules.DefaultMaxQuantity;
+        AppTheme.StyleNumericField(_numMaxShortage);
+        _numMaxShortage.AccessibleName = "أقصى كمية تباع فوق الرصيد بالحبة";
 
         _cmbCreditLimitMode.DropDownStyle = ComboBoxStyle.DropDownList;
         _cmbCreditLimitMode.Items.AddRange(["تحذير مع إمكانية الإتمام", "منع البيع الآجل فوق الحد"]);
         _cmbCreditLimitMode.SelectedIndex = 0;
-        AppTheme.StyleCombo(_cmbCreditLimitMode);
+        StyleSettingsCombo(_cmbCreditLimitMode);
         _cmbCreditLimitMode.AccessibleName = "عند تجاوز حد ائتمان العميل";
 
         var captionH = AppTheme.FontBold(10.5f).Height + 4;
         var fieldH = AppTheme.InputHeight();
         var rowH = captionH + fieldH + 16;
-        const int rows = 5;
+        const int rows = 6;
         var table = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -161,6 +173,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         AddTableField(table, "تنبيه الخصم إذا تجاوز (%)", _numDiscountAlert, 1, 3, captionH, fieldH);
         AddTableField(table, "تنبيه قرب انتهاء الصلاحية قبل (يوم)", _numExpiryAlertDays, 0, 4, captionH, fieldH);
         AddTableField(table, "عند تجاوز حد ائتمان العميل", _cmbCreditLimitMode, 1, 4, captionH, fieldH);
+        AddTableField(table, "أقصى بيع فوق الرصيد للدواء (حبة، 0 = منع)", _numMaxShortage, 0, 5, captionH, fieldH);
 
         _btnSaveProfile = new KryptonButton { Text = "حفظ الإعدادات" };
         AppTheme.StylePrimaryButton(_btnSaveProfile, 10.5f);
@@ -199,16 +212,34 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         card.Controls.Add(saveRow);
         card.Controls.Add(table);
         tab.Controls.Add(card);
-        tab.Resize += (_, _) => PlaceContentCard(tab, card, 920);
+        FitPage(tab, card);
         return tab;
     }
 
-    private static void PlaceContentCard(Control host, Control card, int maxWidth)
+    /// <summary>Combo text starts at the right edge, like the text boxes; the arrow stays on the left.</summary>
+    private static void StyleSettingsCombo(KryptonComboBox combo)
     {
-        var width = Math.Min(maxWidth, Math.Max(520, host.ClientSize.Width));
-        card.Width = width;
-        card.Top = 0;
-        card.Left = Math.Max(0, host.ClientSize.Width - width);
+        AppTheme.StyleCombo(combo);
+        combo.RightToLeft = RightToLeft.Yes;
+        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
+    }
+
+    /// <summary>
+    /// Every settings page uses the full width under the tabs and scrolls when the window is too short,
+    /// so the save button can always be reached.
+    /// </summary>
+    private static void FitPage(PageScrollPanel tab, Control content)
+    {
+        void Fit()
+        {
+            var gap = tab.VerticalScroll.Visible ? 8 : 0;
+            content.Width = Math.Max(520, tab.ClientSize.Width - gap);
+            tab.AutoScrollMinSize = new Size(0, content.Height);
+        }
+        content.Location = Point.Empty;
+        tab.ClientSizeChanged += (_, _) => Fit();
+        content.SizeChanged += (_, _) => Fit();
+        tab.HandleCreated += (_, _) => tab.BeginInvoke(Fit);
     }
 
     private Panel BuildCloudSyncTab()
@@ -217,21 +248,20 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         var tab = new PageScrollPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = AppTheme.CanvasBg,
-            Padding = new Padding(4),
-            RightToLeft = RightToLeft.Yes
+            BackColor = AppTheme.CanvasBg
         };
 
-        var fieldStack = AppTheme.FieldStackHeight() + 10;
-        var pairH = AppTheme.InputHeight() + 28;
+        // Caption, input, and the 4 + 8 padding of the field host.
+        var fieldStack = AppTheme.CaptionHeight() + SyncInputHeight + 12;
+        var pairH = SyncInputHeight + 16;
         var btnH = Math.Max(34, AppTheme.InputHeight() - 4);
-        var identityH = AppTheme.FontRegular(9f).Height + 6;
-        var statsH = AppTheme.FontBold(9.5f).Height + 6;
-        var feedbackH = AppTheme.FontRegular(9.5f).Height + 8;
-        var checkH = 32;
+        var identityH = AppTheme.FontRegular(10.5f).Height + 6;
+        var statsH = AppTheme.FontBold(10.5f).Height + 6;
+        var feedbackH = AppTheme.FontRegular(10.5f).Height + 8;
+        var checkH = AppTheme.FontRegular(10.5f).Height + 14;
         var actionsH = btnH + 12;
         var configPad = 28;
-        var configH = identityH + statsH + feedbackH + pairH + (fieldStack * 2) + checkH + actionsH + configPad;
+        int ConfigHeight() => identityH + statsH + (_lblSyncFeedback.Text.Length > 0 ? feedbackH : 0) + pairH + (fieldStack * 2) + checkH + actionsH + configPad;
         // Starting height only; LayoutStack sizes the queue card to the rows on the current page.
         const int queueH = 480;
         const int stackGap = 10;
@@ -240,37 +270,37 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         {
             Location = Point.Empty,
             Width = 800,
-            Height = configH + stackGap + queueH,
+            Height = ConfigHeight() + stackGap + queueH,
             BackColor = AppTheme.CanvasBg,
             RightToLeft = RightToLeft.Yes
         };
 
         var configCard = AppTheme.CreateCardPanel(new Padding(14, 10, 14, 10));
         configCard.Dock = DockStyle.Top;
-        configCard.Height = configH;
-        configCard.MinimumSize = new Size(0, configH);
+        configCard.Height = ConfigHeight();
 
-        _lblSyncIdentity.Font = AppTheme.FontRegular(9f);
+        _lblSyncIdentity.Font = AppTheme.FontRegular(10.5f);
         _lblSyncIdentity.ForeColor = AppTheme.TextMuted;
         _lblSyncIdentity.Dock = DockStyle.Top;
         _lblSyncIdentity.Height = identityH;
         _lblSyncIdentity.RightToLeft = RightToLeft.Yes;
         _lblSyncIdentity.TextAlign = ContentAlignment.MiddleRight;
 
-        _lblSyncStats.Font = AppTheme.FontBold(9.5f);
+        _lblSyncStats.Font = AppTheme.FontBold(10.5f);
         _lblSyncStats.ForeColor = AppTheme.PrimaryDark;
         _lblSyncStats.Dock = DockStyle.Top;
         _lblSyncStats.Height = statsH;
         _lblSyncStats.RightToLeft = RightToLeft.Yes;
         _lblSyncStats.TextAlign = ContentAlignment.MiddleRight;
 
-        _lblSyncFeedback.Font = AppTheme.FontRegular(9.5f);
+        _lblSyncFeedback.Font = AppTheme.FontRegular(10.5f);
         _lblSyncFeedback.ForeColor = AppTheme.TextMuted;
         _lblSyncFeedback.Dock = DockStyle.Top;
         _lblSyncFeedback.Height = feedbackH;
         _lblSyncFeedback.RightToLeft = RightToLeft.Yes;
         _lblSyncFeedback.TextAlign = ContentAlignment.MiddleRight;
         _lblSyncFeedback.Text = "";
+        _lblSyncFeedback.Visible = false;
 
         var pairRow = new Panel
         {
@@ -278,7 +308,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             Height = pairH,
             BackColor = AppTheme.PrimaryLight,
             Padding = new Padding(10, 8, 10, 8),
-            RightToLeft = RightToLeft.Yes
+            RightToLeft = RightToLeft.No
         };
         StyleSyncTextBox(_txtPairingToken, "الصق رمز الربط هنا…");
         var pairingFrame = FrameSyncInput(_txtPairingToken);
@@ -289,15 +319,16 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         btnPair.Click += (_, _) => ApplyPairingToken();
         var lblPair = new Label
         {
-            Text = "الربط السريع:",
+            Text = "الربط السريع",
             Dock = DockStyle.Right,
-            Width = 120,
+            Width = TextRenderer.MeasureText("الربط السريع", AppTheme.FontBold(10.5f)).Width + 28,
             Font = AppTheme.FontBold(10.5f),
             ForeColor = AppTheme.PrimaryDark,
             TextAlign = ContentAlignment.MiddleRight,
             RightToLeft = RightToLeft.Yes
         };
         pairRow.Controls.Add(pairingFrame);
+        pairRow.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 8, BackColor = AppTheme.PrimaryLight });
         pairRow.Controls.Add(btnPair);
         pairRow.Controls.Add(lblPair);
 
@@ -321,12 +352,28 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             Dock = DockStyle.Top,
             Height = checkH,
             BackColor = Color.White,
-            Padding = new Padding(4, 4, 4, 0),
-            RightToLeft = RightToLeft.Yes
+            Padding = new Padding(4, 2, 4, 2),
+            RightToLeft = RightToLeft.No
         };
-        _chkSyncEnabled.Text = "تفعيل المزامنة التلقائية عند توفر الإنترنت";
-        _chkSyncEnabled.Dock = DockStyle.Fill;
+        // Krypton clips the last Arabic letter of a mirrored check box, so a label carries the text.
+        _chkSyncEnabled.Text = "";
+        _chkSyncEnabled.AccessibleName = "تفعيل المزامنة التلقائية عند توفر الإنترنت";
         AppTheme.StyleCheck(_chkSyncEnabled);
+        _chkSyncEnabled.AutoSize = false;
+        _chkSyncEnabled.Width = 28;
+        _chkSyncEnabled.Dock = DockStyle.Right;
+        var checkLabel = new Label
+        {
+            Text = PopupStyle.Rtl("تفعيل المزامنة التلقائية عند توفر الإنترنت"),
+            Font = AppTheme.FontRegular(10.5f),
+            ForeColor = AppTheme.TextPrimary,
+            Dock = DockStyle.Right,
+            Width = TextRenderer.MeasureText("تفعيل المزامنة التلقائية عند توفر الإنترنت", AppTheme.FontRegular(10.5f)).Width + 28,
+            TextAlign = ContentAlignment.MiddleRight,
+            Cursor = Cursors.Hand
+        };
+        checkLabel.Click += (_, _) => _chkSyncEnabled.Checked = !_chkSyncEnabled.Checked;
+        checkRow.Controls.Add(checkLabel);
         checkRow.Controls.Add(_chkSyncEnabled);
 
         var actionsRow = new TableLayoutPanel
@@ -337,11 +384,12 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             RowCount = 1,
             BackColor = Color.White,
             Padding = new Padding(0, 6, 0, 2),
-            RightToLeft = RightToLeft.Yes
+            // Krypton clips the last letter of button text in a mirrored table.
+            RightToLeft = RightToLeft.No
         };
-        actionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));
-        actionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33f));
-        actionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33f));
+        actionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.4f));
+        actionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f));
+        actionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f));
         actionsRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         _btnSaveSync = new KryptonButton { Text = "حفظ إعدادات السحابة", Dock = DockStyle.Fill, Margin = new Padding(4, 0, 4, 0) };
@@ -359,10 +407,10 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         UniformSyncActionButton(_btnRetryDead, btnH, 150);
         _btnRetryDead.Click += async (_, _) => await RetryDeadLettersAsync();
 
-        // RTL columns: col0 = rightmost.
-        actionsRow.Controls.Add(_btnSaveSync, 0, 0);
+        // Left to right columns: the last one is the rightmost.
+        actionsRow.Controls.Add(_btnRetryDead, 0, 0);
         actionsRow.Controls.Add(_btnSyncNow, 1, 0);
-        actionsRow.Controls.Add(_btnRetryDead, 2, 0);
+        actionsRow.Controls.Add(_btnSaveSync, 2, 0);
 
         // Dock.Top: last added = topmost.
         configCard.Controls.Add(actionsRow);
@@ -387,11 +435,11 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
         var queueTitle = new Label
         {
-            Text = "قائمة انتظار المزامنة (تُسجَّل محلياً وتُرفع عند الاتصال)",
-            Font = AppTheme.FontBold(10f),
+            Text = PopupStyle.Rtl("قائمة انتظار المزامنة (تسجل محلياً وترفع عند الاتصال)"),
+            Font = AppTheme.FontBold(10.5f),
             ForeColor = AppTheme.TextPrimary,
             Dock = DockStyle.Top,
-            Height = 28,
+            Height = AppTheme.CaptionHeight() + 4,
             TextAlign = ContentAlignment.MiddleRight,
             RightToLeft = RightToLeft.Yes
         };
@@ -414,19 +462,21 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
         void LayoutStack()
         {
-            var w = Math.Max(320, tab.ClientSize.Width - tab.Padding.Horizontal);
-            // Reserve scrollbar gutter so content width is stable when scroll appears.
-            w = Math.Max(280, w - SystemInformation.VerticalScrollBarWidth);
-            stack.Width = w;
+            var configH = ConfigHeight();
             configCard.Height = configH;
             var rows = Math.Max(1, _gridOutbox.Rows.GetRowCount(DataGridViewElementStates.Visible));
             var queueCardH = queueCard.Padding.Vertical + queueTitle.Height + _outboxPager.Height
                              + AppTheme.GridHeightForRows(_gridOutbox, rows);
             queueCard.Height = queueCardH;
             stack.Height = configH + stackGap + queueCardH;
-            tab.AutoScrollMinSize = new Size(0, stack.Height + 8);
         }
-        tab.Resize += (_, _) => LayoutStack();
+        FitPage(tab, stack);
+        stack.SizeChanged += (_, _) => LayoutStack();
+        _lblSyncFeedback.TextChanged += (_, _) =>
+        {
+            _lblSyncFeedback.Visible = _lblSyncFeedback.Text.Length > 0;
+            LayoutStack();
+        };
         _gridOutbox.RowsAdded += (_, _) => LayoutStack();
         _gridOutbox.RowsRemoved += (_, _) => LayoutStack();
         tab.HandleCreated += (_, _) => tab.BeginInvoke(LayoutStack);
@@ -436,48 +486,25 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     private static void StyleSyncTextBox(KryptonTextBox txt, string cue)
     {
         AppTheme.StyleTextBox(txt);
-        if (txt.RightToLeft != RightToLeft.No)
-            txt.RightToLeft = RightToLeft.Yes;
+        txt.RightToLeft = RightToLeft.Yes;
         txt.CueHint.CueHintText = cue;
+        txt.CueHint.Font = AppTheme.FontRegular(10.5f);
         txt.AlwaysActive = false;
     }
 
-    /// <summary>
-    /// Painted 4-side frame + inset bounds (not Dock.Fill) so Krypton cannot cover the top stroke.
-    /// </summary>
+    /// <summary>A Krypton text box is a little taller than InputHeight; less room cuts its bottom border.</summary>
+    private static int SyncInputHeight => AppTheme.InputHeight() + 6;
+
+    /// <summary>Holds a sync text box at the standard input height, with the same rounded border as the other pages.</summary>
     private static Panel FrameSyncInput(KryptonTextBox txt)
     {
-        AppTheme.HideInputBorder(txt);
-        try { txt.TextBox.BorderStyle = BorderStyle.None; } catch { /* designer/runtime */ }
-
         var shell = new Panel
         {
             Dock = DockStyle.Fill,
             BackColor = Color.White,
             MinimumSize = new Size(0, AppTheme.InputHeight())
         };
-        txt.Dock = DockStyle.None;
-        const int inset = 5;
-        void LayoutInner()
-        {
-            var w = Math.Max(8, shell.ClientSize.Width - inset * 2);
-            var h = Math.Max(8, shell.ClientSize.Height - inset * 2);
-            txt.SetBounds(inset, inset, w, h);
-        }
-        void PaintFrame(object? _, PaintEventArgs e)
-        {
-            var focused = txt.ContainsFocus;
-            var color = focused ? AppTheme.Primary : AppTheme.InputBorder;
-            var rect = new Rectangle(1, 1, Math.Max(2, shell.ClientSize.Width - 3), Math.Max(2, shell.ClientSize.Height - 3));
-            using var pen = new Pen(color, 2f);
-            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
-            e.Graphics.DrawRectangle(pen, rect);
-        }
-        shell.Paint += PaintFrame;
-        shell.Resize += (_, _) => LayoutInner();
-        shell.HandleCreated += (_, _) => LayoutInner();
-        txt.Enter += (_, _) => shell.Invalidate();
-        txt.Leave += (_, _) => shell.Invalidate();
+        txt.Dock = DockStyle.Fill;
         shell.Controls.Add(txt);
         return shell;
     }
@@ -489,14 +516,15 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _gridOutbox.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
         _gridOutbox.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
         AppTheme.UseHorizontalGridScroll(_gridOutbox);
-        _gridOutbox.ColumnHeadersHeight = 40;
-        _gridOutbox.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-        _gridOutbox.RowTemplate.Height = 36;
         _gridOutbox.AllowUserToResizeRows = false;
         _gridOutbox.AllowUserToOrderColumns = false;
         _gridOutbox.DefaultCellStyle.WrapMode = DataGridViewTriState.False;
-        _gridOutbox.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
-        _gridOutbox.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+        // The grid is mirrored, so "left" is the right edge.
+        _gridOutbox.RightToLeft = RightToLeft.Yes;
+        _gridOutbox.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        _gridOutbox.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        _gridOutbox.StateCommon.DataCell.Content.TextH = PaletteRelativeAlign.Near;
+        _gridOutbox.StateCommon.HeaderColumn.Content.TextH = PaletteRelativeAlign.Near;
         _gridOutbox.Columns.Clear();
 
         // Fixed readable RTL widths; Error fills leftover so text is not clipped.
@@ -504,8 +532,8 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         {
             Name = "Seq",
             HeaderText = "#",
-            Width = 56,
-            MinimumWidth = 52,
+            Width = 70,
+            MinimumWidth = 64,
             AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
             Resizable = DataGridViewTriState.False,
             DefaultCellStyle =
@@ -518,32 +546,32 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         {
             Name = "Type",
             HeaderText = "الكيان",
-            Width = 104,
-            MinimumWidth = 96,
+            Width = 150,
+            MinimumWidth = 130,
             AutoSizeMode = DataGridViewAutoSizeColumnMode.None
         });
         _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "Op",
             HeaderText = "العملية",
-            Width = 92,
-            MinimumWidth = 84,
+            Width = 120,
+            MinimumWidth = 110,
             AutoSizeMode = DataGridViewAutoSizeColumnMode.None
         });
         _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "Status",
             HeaderText = "الحالة",
-            Width = 124,
-            MinimumWidth = 112,
+            Width = 150,
+            MinimumWidth = 140,
             AutoSizeMode = DataGridViewAutoSizeColumnMode.None
         });
         _gridOutbox.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "Retries",
             HeaderText = "المحاولات",
-            Width = 90,
-            MinimumWidth = 84,
+            Width = 120,
+            MinimumWidth = 110,
             AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
             DefaultCellStyle = { Alignment = DataGridViewContentAlignment.MiddleCenter }
         });
@@ -551,15 +579,14 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         {
             Name = "Created",
             HeaderText = "وقت التسجيل",
-            Width = 168,
-            MinimumWidth = 160,
+            Width = 200,
+            MinimumWidth = 190,
             AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
             Resizable = DataGridViewTriState.False,
             DefaultCellStyle =
             {
                 Alignment = DataGridViewContentAlignment.MiddleCenter,
                 Padding = new Padding(6, 0, 6, 0),
-                Font = AppTheme.FontRegular(9.5f),
                 WrapMode = DataGridViewTriState.False
             }
         });
@@ -609,7 +636,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         host.Controls.Add(ctrl);
         host.Controls.Add(new Label
         {
-            Text = label,
+            Text = PopupStyle.Rtl(label),
             Font = AppTheme.FontBold(10.5f),
             ForeColor = AppTheme.TextPrimary,
             Dock = DockStyle.Top,
@@ -628,7 +655,8 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         {
             Dock = DockStyle.Fill,
             BackColor = Color.White,
-            RightToLeft = RightToLeft.Yes,
+            // Krypton clips the last letter of a button inside a mirrored panel.
+            RightToLeft = RightToLeft.No,
             MinimumSize = new Size(0, AppTheme.InputHeight())
         };
         _btnToggleToken = new KryptonButton
@@ -645,6 +673,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         var framed = FrameSyncInput(_txtCloudToken);
         framed.Dock = DockStyle.Fill;
         host.Controls.Add(framed);
+        host.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 8, BackColor = Color.White });
         host.Controls.Add(_btnToggleToken);
         return host;
     }
@@ -708,17 +737,9 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
     private Panel BuildBackupTab()
     {
-        var tab = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = AppTheme.CanvasBg,
-            Padding = new Padding(4),
-            RightToLeft = RightToLeft.No,
-            AutoScroll = true
-        };
+        var tab = new PageScrollPanel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg };
 
         var card = AppTheme.CreateCardPanel(new Padding(20, 18, 20, 20));
-        card.Dock = DockStyle.Top;
         card.RightToLeft = RightToLeft.No;
 
         var titleFont = AppTheme.FontBold(12f);
@@ -742,22 +763,19 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
         var dbPath = _services.ConnectionFactory.DatabasePath;
         var pathValue = MakeBackupLabel(
-            "\u200F" + dbPath,
+            PopupStyle.Ltr(dbPath),
             pathFont,
             AppTheme.TextPrimary,
             ContentAlignment.TopRight,
-            MeasureBackupMultiline(dbPath, pathFont, 520) + 8);
-        pathValue.Padding = new Padding(4, 4, 4, 8);
+            pathFont.Height + 8);
+        pathValue.Padding = new Padding(4, 2, 4, 8);
 
         var hint = MakeBackupLabel(
-            "\u200Fيقوم النظام تلقائياً بأخذ نسخة احتياطية يومية صامتة، ويحتفظ بآخر 14 نسخة في مجلد النسخ الاحتياطي.",
+            PopupStyle.Rtl("يقوم النظام تلقائياً بأخذ نسخة احتياطية يومية صامتة، ويحتفظ بآخر 14 نسخة في مجلد النسخ الاحتياطي."),
             bodyFont,
             AppTheme.TextPrimary,
             ContentAlignment.TopRight,
-            MeasureBackupMultiline(
-                "يقوم النظام تلقائياً بأخذ نسخة احتياطية يومية صامتة، ويحتفظ بآخر 14 نسخة في مجلد النسخ الاحتياطي.",
-                bodyFont,
-                520) + 12);
+            bodyFont.Height + 12);
         hint.Padding = new Padding(4, 4, 4, 10);
 
         var actionsCaption = MakeBackupLabel(
@@ -767,35 +785,24 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             ContentAlignment.MiddleRight,
             AppTheme.CaptionHeight(10.5f));
 
-        const int actionBtnH = 44;
-        const int actionGap = 12;
-        var actionsRow = new Panel
+        // Same button size and spacing as the actions on the sync page.
+        var actionBtnH = Math.Max(34, AppTheme.InputHeight() - 4);
+        var actionsRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             Height = actionBtnH + 8,
+            ColumnCount = 3,
+            RowCount = 1,
             BackColor = Color.White,
             Padding = new Padding(0, 4, 0, 4),
             RightToLeft = RightToLeft.No
         };
+        for (var i = 0; i < 3; i++)
+            actionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f));
+        actionsRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        var flow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Right,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            BackColor = Color.White,
-            Margin = Padding.Empty,
-            Padding = Padding.Empty,
-            RightToLeft = RightToLeft.No
-        };
-
-        var btnMargin = new Padding(actionGap, 0, 0, 0);
-
-        var btnOpenDir = new KryptonButton { Text = "فتح مجلد النسخ التلقائية", Margin = btnMargin };
+        var btnOpenDir = new KryptonButton { Text = "فتح مجلد النسخ التلقائية", Dock = DockStyle.Fill, Margin = new Padding(4, 0, 4, 0) };
         AppTheme.StyleSecondaryButton(btnOpenDir, 10f);
-        FitBackupActionButton(btnOpenDir, actionBtnH);
         btnOpenDir.Click += (_, _) =>
         {
             var dir = _services.ConnectionFactory.AutoBackupDirectory;
@@ -803,21 +810,18 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
         };
 
-        var btnRestore = new KryptonButton { Text = "استعادة نسخة احتياطية", Margin = btnMargin };
+        var btnRestore = new KryptonButton { Text = "استعادة نسخة احتياطية", Dock = DockStyle.Fill, Margin = new Padding(4, 0, 4, 0) };
         AppTheme.StyleDangerButton(btnRestore, 10f);
-        FitBackupActionButton(btnRestore, actionBtnH);
         btnRestore.Click += (_, _) => RestoreManualBackup();
 
-        var btnBackup = new KryptonButton { Text = "إنشاء نسخة احتياطية الآن", Margin = btnMargin };
+        var btnBackup = new KryptonButton { Text = "إنشاء نسخة احتياطية الآن", Dock = DockStyle.Fill, Margin = new Padding(4, 0, 4, 0) };
         AppTheme.StylePrimaryButton(btnBackup, 10f);
-        FitBackupActionButton(btnBackup, actionBtnH);
         btnBackup.Click += (_, _) => CreateManualBackup();
 
-        // LTR + Dock.Right: last added sits under the Arabic title (rightmost).
-        flow.Controls.Add(btnOpenDir);
-        flow.Controls.Add(btnRestore);
-        flow.Controls.Add(btnBackup);
-        actionsRow.Controls.Add(flow);
+        // Left to right columns: the last one is the rightmost.
+        actionsRow.Controls.Add(btnOpenDir, 0, 0);
+        actionsRow.Controls.Add(btnRestore, 1, 0);
+        actionsRow.Controls.Add(btnBackup, 2, 0);
 
         // Dock.Top stack: last added = top → title, path caption, path, hint, actions caption, buttons.
         card.Controls.Add(actionsRow);
@@ -827,16 +831,16 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         card.Controls.Add(pathCaption);
         card.Controls.Add(title);
 
-        card.Height = title.Height
-            + pathCaption.Height
-            + pathValue.Height
-            + hint.Height
-            + actionsCaption.Height
-            + actionsRow.Height
-            + card.Padding.Vertical
-            + 8;
+        void FitCard() => card.Height = card.Controls.Cast<Control>().Sum(c => c.Height) + card.Padding.Vertical;
+        foreach (var text in new[] { pathValue, hint })
+        {
+            PopupStyle.AutoHeight(text);
+            text.SizeChanged += (_, _) => FitCard();
+        }
+        FitCard();
 
         tab.Controls.Add(card);
+        FitPage(tab, card);
         return tab;
     }
 
@@ -859,47 +863,6 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         Padding = new Padding(4, 0, 4, 0),
         BackColor = Color.White
     };
-
-    private static int MeasureBackupMultiline(string text, Font font, int maxWidth)
-    {
-        var size = TextRenderer.MeasureText(
-            text,
-            font,
-            new Size(maxWidth, int.MaxValue),
-            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding);
-        return Math.Max(font.Height + 8, size.Height);
-    }
-
-    private static void FitBackupActionButton(KryptonButton btn, int height)
-    {
-        var font = btn.StateCommon.Content.ShortText.Font ?? AppTheme.FontBold(10.5f);
-        var textW = TextRenderer.MeasureText(
-            btn.Text,
-            font,
-            new Size(int.MaxValue, int.MaxValue),
-            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
-        var pad = new Padding(18, 6, 18, 6);
-        var width = Math.Max(140, textW + pad.Horizontal + 16);
-        btn.MinimumSize = new Size(width, height);
-        btn.Size = new Size(width, height);
-
-        foreach (var content in new[]
-                 {
-                     btn.StateCommon.Content,
-                     btn.StateNormal.Content,
-                     btn.StateTracking.Content,
-                     btn.StatePressed.Content,
-                     btn.StateDisabled.Content,
-                     btn.OverrideDefault.Content,
-                     btn.OverrideFocus.Content
-                 })
-        {
-            content.Padding = pad;
-            content.ShortText.Trim = PaletteTextTrim.Character;
-            content.ShortText.TextH = PaletteRelativeAlign.Center;
-            content.ShortText.TextV = PaletteRelativeAlign.Center;
-        }
-    }
 
     private static void AddTableField(TableLayoutPanel table, string label, Control ctrl, int col, int row)
         => AddTableField(table, label, ctrl, col, row, AppTheme.FontBold(10.5f).Height + 4, AppTheme.InputHeight());
@@ -926,7 +889,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         p.Controls.Add(ctrl);
         p.Controls.Add(new Label
         {
-            Text = label,
+            Text = PopupStyle.Rtl(label),
             Font = AppTheme.FontBold(10.5f),
             ForeColor = AppTheme.TextPrimary,
             Dock = DockStyle.Top,
@@ -961,6 +924,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             _numDiscountAlert.Minimum, _numDiscountAlert.Maximum);
         _numExpiryAlertDays.Value = Math.Clamp(SaleAlertRules.NormalizeExpiryAlertDays(s.ExpiryAlertDays),
             (int)_numExpiryAlertDays.Minimum, (int)_numExpiryAlertDays.Maximum);
+        _numMaxShortage.Value = SaleShortageRules.NormalizeMaxQuantity(s.MaxSaleShortageQuantity);
         _cmbCreditLimitMode.SelectedIndex = CustomerCreditRules.NormalizeMode(s.CreditLimitMode) == CustomerCreditRules.ModeBlock ? 1 : 0;
 
         _txtCloudUrl.Text = s.CloudBaseUrl;
@@ -1012,10 +976,10 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         var snap = _services.SyncCoordinator.GetCurrentStatus();
         var total = pending + dead + synced;
 
-        _lblSyncIdentity.Text =
-            $"معرف الصيدلية: {state.PharmacyId}   |   كود الجهاز: {state.DeviceCode}   |   آخر مزامنة ناجحة: {(string.IsNullOrEmpty(state.LastSuccessfulSyncAtUtc) ? "لم تتم بعد" : UtcClock.FormatLocalDateTime(state.LastSuccessfulSyncAtUtc))}";
-        _lblSyncStats.Text = $"بانتظار الرفع: {pending}   |   تمت مزامنتها: {synced}   |   مرفوضة: {dead}"
-            + (snap.IsSyncing ? "   |   جاري المزامنة…" : "");
+        _lblSyncIdentity.Text = PopupStyle.Rtl(
+            $"معرف الصيدلية: {state.PharmacyId}   |   كود الجهاز: {state.DeviceCode}   |   آخر مزامنة ناجحة: {(string.IsNullOrEmpty(state.LastSuccessfulSyncAtUtc) ? "لم تتم بعد" : UtcClock.FormatLocalDateTime(state.LastSuccessfulSyncAtUtc))}");
+        _lblSyncStats.Text = PopupStyle.Rtl($"بانتظار الرفع: {pending}   |   تمت مزامنتها: {synced}   |   مرفوضة: {dead}"
+            + (snap.IsSyncing ? "   |   جاري المزامنة…" : ""));
 
         if (_btnRetryDead is not null)
             _btnRetryDead.Enabled = dead > 0;
@@ -1040,13 +1004,14 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
                 string.IsNullOrWhiteSpace(item.LastError) ? "-" : item.LastError);
             _gridOutbox.Rows[rowIndex].Tag = item.Status;
         }
+        _gridOutbox.ClearSelection();
 
     }
 
     private void SetSyncFeedback(string message, Color color)
     {
         var isError = color == AppTheme.SidebarBg;
-        _lblSyncFeedback.Text = isError ? "خطأ: " + message : message;
+        _lblSyncFeedback.Text = string.IsNullOrEmpty(message) ? "" : PopupStyle.Rtl(isError ? "خطأ: " + message : message);
         _lblSyncFeedback.ForeColor = isError ? Color.White : color;
         _lblSyncFeedback.BackColor = isError ? AppTheme.SidebarBg : Color.White;
     }
@@ -1082,6 +1047,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             s.SyncEnabled = _chkSyncEnabled.Checked;
             s.DiscountAlertPercent = _numDiscountAlert.Value;
             s.ExpiryAlertDays = (int)_numExpiryAlertDays.Value;
+            s.MaxSaleShortageQuantity = (int)_numMaxShortage.Value;
             s.CreditLimitMode = _cmbCreditLimitMode.SelectedIndex == 1 ? CustomerCreditRules.ModeBlock : CustomerCreditRules.ModeWarn;
 
             _services.Settings.SaveSettings(s, actingUserId: _services.RequireUserId());
@@ -1113,7 +1079,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
     private void ShowSaveResult(string text, bool success)
     {
-        _lblSaveState.Text = success || string.IsNullOrEmpty(text) ? text : "خطأ: " + text;
+        _lblSaveState.Text = string.IsNullOrEmpty(text) ? "" : PopupStyle.Rtl(success ? text : "خطأ: " + text);
         _lblSaveState.ForeColor = success ? AppTheme.PrimaryDark : Color.White;
         _lblSaveState.BackColor = success || string.IsNullOrEmpty(text) ? Color.White : AppTheme.SidebarBg;
     }
@@ -1144,7 +1110,8 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _chkSyncEnabled.Checked,
         _numDiscountAlert.Value,
         (int)_numExpiryAlertDays.Value,
-        _cmbCreditLimitMode.SelectedIndex);
+        _cmbCreditLimitMode.SelectedIndex,
+        (int)_numMaxShortage.Value);
 
     private readonly record struct ProfileSnapshot(
         string Name,
@@ -1160,9 +1127,10 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         bool Sync,
         decimal DiscountAlert,
         int ExpiryDays,
-        int CreditMode)
+        int CreditMode,
+        int MaxShortage)
     {
-        public static ProfileSnapshot Empty { get; } = new("", "", "", "", "", "", -1, -1, "", "", false, 0, 0, -1);
+        public static ProfileSnapshot Empty { get; } = new("", "", "", "", "", "", -1, -1, "", "", false, 0, 0, -1, 0);
     }
 
     private void ApplyPairingToken()
@@ -1366,7 +1334,11 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
         try
         {
-            _services.BackupService.RestoreBackup(ofd.FileName, _services.RequireUserId());
+            // The database file is replaced: no notification or search query may have it open meanwhile.
+            using (_services.Notifications.Pause())
+            using (_services.Search.Pause())
+                _services.BackupService.RestoreBackup(ofd.FileName, _services.RequireUserId());
+            _services.Notifications.RequestRefresh();
             RefreshData();
             _onSettingsSaved();
             KryptonMessageBox.Show(this, "تمت استعادة النسخة الاحتياطية بنجاح.", "تم", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);

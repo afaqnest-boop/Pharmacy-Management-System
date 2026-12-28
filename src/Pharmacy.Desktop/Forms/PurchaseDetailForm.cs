@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Pharmacy.Core.Security;
 using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Accounting;
@@ -20,14 +21,15 @@ public sealed class PurchaseDetailForm : KryptonForm
     private readonly KryptonDataGridView _gridLines;
     private readonly KryptonDataGridView _gridReturns;
     private readonly KryptonButton _btnReturn = new() { Text = "إرجاع للمورد" };
-    private readonly KryptonButton _btnPrint = new() { Text = "طباعة السند" };
+    private readonly KryptonButton _btnPrint = new() { Text = "طباعة سند المرتجع" };
+    private readonly KryptonButton _btnPrintInvoice = new() { Text = "طباعة الفاتورة" };
     private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
     private PurchaseReturnWorkspace? _workspace;
     private CapturedGridPager _linesPager = null!;
     private CapturedGridPager _returnsPager = null!;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public bool CanReturn => IsActiveAdmin && _workspace is not null;
+    public bool CanReturn => IsAuthorized && _workspace is not null;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool CanPrint => SelectedReturn() is not null;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -91,12 +93,15 @@ public sealed class PurchaseDetailForm : KryptonForm
         var footer = new Panel { Dock = DockStyle.Bottom, Height = 64, BackColor = Color.White, Padding = new Padding(12) };
         AppTheme.StylePrimaryButton(_btnReturn, 10f);
         AppTheme.StyleSecondaryButton(_btnPrint, 10f);
+        AppTheme.StyleSecondaryButton(_btnPrintInvoice, 10f);
         AppTheme.StyleSecondaryButton(_btnClose, 10f);
         _btnReturn.Click += (_, _) => OpenReturn();
         _btnPrint.Click += (_, _) => PrintSelected();
+        _btnPrintInvoice.Click += (_, _) => PrintInvoice();
         _btnClose.Click += (_, _) => Close();
         footer.Controls.Add(_btnClose);
         footer.Controls.Add(_btnPrint);
+        footer.Controls.Add(_btnPrintInvoice);
         footer.Controls.Add(_btnReturn);
         footer.Resize += (_, _) => LayoutFooter(footer);
 
@@ -120,6 +125,16 @@ public sealed class PurchaseDetailForm : KryptonForm
         AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(this) == DialogResult.OK)
             Reload();
+    }
+
+    private void PrintInvoice()
+    {
+        if (_services.Purchases.GetById(_purchaseId) is not { } purchase)
+            return;
+        // The stored lines hold only the medicine's id.
+        foreach (var item in purchase.Items)
+            item.MedicineArabicName = _services.Medicines.GetById(item.MedicineId)?.ArabicName ?? "—";
+        ReceiptPrinter.PrintOrPreview(PrintDocuments.Purchase(purchase, _services.PrintContext), previewOnly: true, this);
     }
 
     private void PrintSelected()
@@ -149,6 +164,7 @@ public sealed class PurchaseDetailForm : KryptonForm
         {
             _lblHeader.Text = "فاتورة المشتريات غير موجودة.";
             _btnReturn.Enabled = false;
+            _btnPrintInvoice.Enabled = false;
             _linesPager.Capture(resetPage: true);
             _returnsPager.Capture(resetPage: true);
             return;
@@ -215,7 +231,7 @@ public sealed class PurchaseDetailForm : KryptonForm
     private static void LayoutFooter(Panel footer)
     {
         var x = footer.ClientSize.Width - 16;
-        foreach (Control control in new Control[] { footer.Controls[2], footer.Controls[1], footer.Controls[0] })
+        foreach (Control control in footer.Controls.Cast<Control>().Reverse().ToArray())
         {
             control.Height = 40;
             control.Top = 12;
@@ -237,15 +253,5 @@ public sealed class PurchaseDetailForm : KryptonForm
         return grid;
     }
 
-    private bool IsActiveAdmin
-    {
-        get
-        {
-            var user = _services.CurrentUser;
-            return user is not null
-                && user.IsActive
-                && user.DeletedAtUtc is null
-                && string.Equals(user.Role, UserRoles.Admin, StringComparison.OrdinalIgnoreCase);
-        }
-    }
+    private bool IsAuthorized => OperationAuthorization.IsAllowed(_services.CurrentUser, PharmacyOperation.PurchaseReturn);
 }

@@ -4,6 +4,7 @@ using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
 using Pharmacy.Desktop.Controls;
+using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -18,6 +19,7 @@ public sealed class CustomerAccountForm : KryptonForm
     private readonly KryptonDataGridView _gridOutstanding;
     private readonly KryptonDataGridView _gridPayments;
     private readonly KryptonButton _btnPay = new() { Text = "تسجيل دفعة على الفاتورة المحددة" };
+    private readonly KryptonButton _btnPrintPayment = new() { Text = "طباعة سند الدفعة المحددة", Visible = false };
     private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
     private readonly Panel _payBar = new();
     private readonly Panel _footer = new();
@@ -111,6 +113,8 @@ public sealed class CustomerAccountForm : KryptonForm
         tabs.AddPage("سجل الدفعات", paymentsHost);
         tabs.AddPage("كشف الحساب", statementPanel);
         tabs.UseDialogLayout();
+        // The receipt button belongs to the payments tab.
+        paymentsHost.VisibleChanged += (_, _) => _btnPrintPayment.Visible = paymentsHost.Visible && _account.Payments.Count > 0;
         PopupStyle.PrepareGrid(_gridSales, openOnDoubleClick: false);
         PopupStyle.PrepareGrid(_gridOutstanding, openOnDoubleClick: true);
         PopupStyle.PrepareGrid(_gridPayments, openOnDoubleClick: true);
@@ -131,12 +135,21 @@ public sealed class CustomerAccountForm : KryptonForm
         AppTheme.StyleSecondaryButton(_btnClose, 10f);
         FitActionButton(_btnClose, btnH, minWidth: 110);
         _btnClose.Click += (_, _) => Close();
+        AppTheme.StyleSecondaryButton(_btnPrintPayment, 10f);
+        FitActionButton(_btnPrintPayment, btnH, minWidth: 220);
+        _btnPrintPayment.Click += (_, _) => PrintSelectedPayment();
         _footer.Controls.Add(_btnClose);
+        _footer.Controls.Add(_btnPrintPayment);
         _footer.Resize += (_, _) =>
         {
             _btnClose.Top = _footer.Padding.Top;
             _btnClose.Left = _footer.Padding.Left;
+            _btnPrintPayment.Top = _footer.Padding.Top;
+            PlacePrintButton();
         };
+        // It also gets wider once the window's own text style is applied.
+        _btnPrintPayment.SizeChanged += (_, _) => PlacePrintButton();
+        void PlacePrintButton() => _btnPrintPayment.Left = _footer.ClientSize.Width - _footer.Padding.Right - _btnPrintPayment.Width;
 
         var host = AppTheme.ClientHost(this);
         host.Controls.Add(tabs);
@@ -283,6 +296,7 @@ public sealed class CustomerAccountForm : KryptonForm
                 FinancialAccountDisplay.AccountColumn(p.FinancialAccountId, p.FinancialAccountNameAr, p.FinancialAccountIsActive),
                 string.IsNullOrWhiteSpace(alloc) ? "-" : alloc,
                 p.Notes ?? "-");
+            _gridPayments.Rows[^1].Tag = p.Id;
         }
 
         foreach (var grid in new[] { _gridSales, _gridOutstanding, _gridPayments })
@@ -312,6 +326,16 @@ public sealed class CustomerAccountForm : KryptonForm
         dlg.ShowDialog(this);
         if (dlg.Changed)
             LoadAccount();
+    }
+
+    private void PrintSelectedPayment()
+    {
+        if (_gridPayments.SelectedRows.Count == 0
+            || _account.Payments.FirstOrDefault(p => p.Id == _gridPayments.SelectedRows[0].Tag as string) is not { } payment)
+            return;
+        payment.CustomerName ??= _account.Customer.Name;
+        payment.CustomerCode ??= _account.Customer.Code;
+        ReceiptPrinter.PrintOrPreview(PrintDocuments.CustomerPayment(payment, _services.PrintContext), previewOnly: true, this);
     }
 
     private void CollectPayment()

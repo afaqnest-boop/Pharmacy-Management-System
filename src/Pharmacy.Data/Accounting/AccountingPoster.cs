@@ -9,6 +9,9 @@ namespace Pharmacy.Data.Accounting;
 /// <summary>Builds and posts journal entries for operational documents inside the same transaction.</summary>
 public static class AccountingPoster
 {
+    /// <summary>Reference of the stock added to a batch while settling a sale shortage.</summary>
+    public const string ShortageCorrectionReference = "ShortageCorrection";
+
     public static string? FaultForTests { get; set; }
 
     public static void PostSale(SqliteConnection conn, SqliteTransaction tx, Sale sale)
@@ -270,6 +273,42 @@ public static class AccountingPoster
             ResponsibleUserId = userId,
             EntryDateUtc = movement.OccurredAtUtc,
             Lines = PostingRules.StockChange(movement.QuantityDelta, movement.UnitCostMinor, movement.MovementType)
+        });
+    }
+
+    /// <summary>The sale was posted with an estimated cost; only the difference is posted when the real batch is known.</summary>
+    public static void PostShortageSettlement(
+        SqliteConnection conn, SqliteTransaction tx, string settlementId, string invoiceNumber, long costDifferenceMinor, string userId, string occurredAtUtc)
+    {
+        if (costDifferenceMinor == 0)
+            return;
+        LedgerWriter.Post(conn, tx, new JournalEntryDraft
+        {
+            SourceType = JournalSourceTypes.SaleShortage,
+            SourceId = settlementId,
+            Description = "فرق تكلفة تسوية نقص الفاتورة " + invoiceNumber,
+            ResponsibleUserId = userId,
+            EntryDateUtc = occurredAtUtc,
+            Lines = PostingRules.ShortageCostDifference(costDifferenceMinor)
+        });
+    }
+
+    public static void ReverseShortageSettlement(
+        SqliteConnection conn, SqliteTransaction tx, string settlementId, string invoiceNumber, string userId, string occurredAtUtc)
+    {
+        var originalId = LedgerWriter.FindEntryId(conn, tx, JournalSourceTypes.SaleShortage, settlementId, JournalPurposes.Post);
+        if (originalId is null)
+            return;
+        LedgerWriter.Post(conn, tx, new JournalEntryDraft
+        {
+            SourceType = JournalSourceTypes.SaleShortage,
+            SourceId = settlementId,
+            SourcePurpose = JournalPurposes.Reverse,
+            Description = "إلغاء فرق تكلفة الفاتورة " + invoiceNumber,
+            ResponsibleUserId = userId,
+            EntryDateUtc = occurredAtUtc,
+            ReversesEntryId = originalId,
+            Lines = PostingRules.Reverse(LedgerWriter.LoadLines(conn, tx, originalId))
         });
     }
 

@@ -171,7 +171,7 @@ public sealed class CustomerDebtReportsForm : KryptonForm
         var summary = aging ? PopupStyle.Plain(_agingSummary.Text) : PopupStyle.Plain(_collectionSummary.Text);
         var subtitle = $"من {_dtFrom.Value:yyyy/MM/dd} إلى {_dtTo.Value:yyyy/MM/dd} - {_services.CurrentSettings.PharmacyName}";
         pager.ShowAll();
-        try { ReportExportHelper.PrintGridPreview(grid, title, subtitle, summary, this); }
+        try { ReportExportHelper.PrintGridPreview(grid, title, subtitle, summary, _services.PrintContext, this); }
         finally { pager.ShowPage(); }
     }
 

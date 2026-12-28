@@ -41,6 +41,7 @@ public sealed class UserRepository
         return reader.Read() ? Map(reader) : null;
     }
 
+    /// <summary>Username and password must match character for character: "Admin" is not "admin", and nothing is trimmed.</summary>
     public User? Authenticate(string username, string password)
     {
         if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
@@ -50,10 +51,10 @@ public sealed class UserRepository
         using var cmd = conn.CreateCommand();
         cmd.CommandText = $"""
             {UserSelect}
-            WHERE LOWER(Username) = LOWER(@Username) AND IsActive = 1 AND DeletedAtUtc IS NULL
+            WHERE Username = @Username COLLATE BINARY AND IsActive = 1 AND DeletedAtUtc IS NULL
             LIMIT 1;
             """;
-        cmd.Parameters.AddWithValue("@Username", username.Trim());
+        cmd.Parameters.AddWithValue("@Username", username);
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) return null;
 
@@ -88,7 +89,7 @@ public sealed class UserRepository
         string? actingUserId = null)
     {
         ValidateUserFields(username, fullName, password, requirePassword: true);
-        var normalizedRole = role == UserRoles.Admin ? UserRoles.Admin : UserRoles.Cashier;
+        var normalizedRole = UserRoles.Normalize(role);
         var tabs = NormalizeAllowedTabs(normalizedRole, allowedTabs);
 
         return _uow.ExecuteImmediate((conn, tx) =>
@@ -166,7 +167,7 @@ public sealed class UserRepository
         if (!string.IsNullOrWhiteSpace(newPassword) && newPassword.Length < MinPasswordLength)
             throw new ArgumentException($"كلمة المرور يجب أن تكون {MinPasswordLength} أحرف على الأقل.");
 
-        var normalizedRole = role == UserRoles.Admin ? UserRoles.Admin : UserRoles.Cashier;
+        var normalizedRole = UserRoles.Normalize(role);
         var tabs = NormalizeAllowedTabs(normalizedRole, allowedTabs);
 
         _uow.ExecuteImmediate((conn, tx) =>
@@ -253,13 +254,13 @@ public sealed class UserRepository
         });
     }
 
-    private static string RoleLabel(string role) => role == UserRoles.Admin ? "مدير" : "كاشير";
+    private static string RoleLabel(string role) => UserRoles.Title(role);
 
     private static void AddTabChanges(ActivityChanges changes, string? before, string? after)
     {
         var (old, now) = (AppNavKeys.Parse(before), AppNavKeys.Parse(after));
-        var granted = AppNavKeys.All.Where(x => now.Contains(x.Key) && !old.Contains(x.Key)).Select(x => x.Title).ToList();
-        var revoked = AppNavKeys.All.Where(x => old.Contains(x.Key) && !now.Contains(x.Key)).Select(x => x.Title).ToList();
+        var granted = AppNavKeys.Permissions.Where(x => now.Contains(x.Key) && !old.Contains(x.Key)).Select(x => x.Title).ToList();
+        var revoked = AppNavKeys.Permissions.Where(x => old.Contains(x.Key) && !now.Contains(x.Key)).Select(x => x.Title).ToList();
         if (granted.Count > 0)
             changes.Add($"صلاحيات مضافة: {string.Join(" + ", granted)}");
         if (revoked.Count > 0)
@@ -309,11 +310,11 @@ public sealed class UserRepository
             return AppNavKeys.DefaultsCsvForRole(role);
 
         // Keep only known keys the role may hold (admin-only tabs are dropped for other roles).
-        var known = AppNavKeys.All.Select(x => x.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var known = AppNavKeys.Permissions.Select(x => x.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         parsed.RemoveWhere(k => !known.Contains(k) || !AccessPolicy.IsTabAssignableTo(role, k));
-        if (parsed.Count == 0)
+        if (!AppNavKeys.HasScreen(parsed))
             return AppNavKeys.DefaultsCsvForRole(role);
-        return AppNavKeys.Serialize(AppNavKeys.All.Select(x => x.Key).Where(parsed.Contains));
+        return AppNavKeys.Serialize(AppNavKeys.Permissions.Select(x => x.Key).Where(parsed.Contains));
     }
 
     private static string? NormalizeJob(string? jobDescription)
@@ -323,6 +324,7 @@ public sealed class UserRepository
         return jobDescription.Trim();
     }
 
+    /// <summary>Ignores case on purpose: sign-in is exact, but two accounts that differ only in case would be easy to confuse.</summary>
     private static void EnsureUsernameAvailable(SqliteConnection conn, SqliteTransaction tx, string username)
     {
         using var cmd = conn.CreateCommand();

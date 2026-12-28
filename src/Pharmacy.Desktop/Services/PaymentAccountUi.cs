@@ -23,13 +23,17 @@ internal static class PaymentAccountUi
         }
     }
 
+    /// <summary>Account name, with its currency when the name does not say it. The mark keeps the last bracket in its place.</summary>
+    public static string Label(PaymentAccountOption account) =>
+        account.CurrencyCode is null || account.NameAr.Contains(account.CurrencyCode, StringComparison.Ordinal)
+            ? account.NameAr
+            : $"{account.NameAr} ({account.CurrencyCode})\u200F";
+
     public static void Fill(KryptonComboBox combo, IReadOnlyList<PaymentAccountOption> accounts, Label? issue, bool enabled)
     {
         combo.Items.Clear();
         foreach (var account in accounts)
-            combo.Items.Add(account.CurrencyCode is null || account.NameAr.Contains(account.CurrencyCode, StringComparison.Ordinal)
-                ? account.NameAr
-                : $"{account.NameAr} ({account.CurrencyCode})");
+            combo.Items.Add(Label(account));
 
         var index = FinancialAccountPaymentRules.PreferredIndex(accounts);
         combo.SelectedIndex = accounts.Count == 0 ? -1 : index;

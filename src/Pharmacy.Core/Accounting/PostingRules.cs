@@ -196,6 +196,16 @@ public static class PostingRules
         return Compact(lines);
     }
 
+    /// <summary>Real cost minus the estimate the sale was posted with; negative when the real cost is lower.</summary>
+    public static List<JournalLineDraft> ShortageCostDifference(long differenceMinor)
+    {
+        var value = Math.Abs(differenceMinor);
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.Cogs, differenceMinor > 0 ? value : 0, differenceMinor > 0 ? 0 : value, memo: "فرق تكلفة بضاعة مباعة");
+        Add(lines, AccountCodes.Inventory, differenceMinor > 0 ? 0 : value, differenceMinor > 0 ? value : 0, memo: "فرق تكلفة مخزون");
+        return Compact(lines);
+    }
+
     public static List<JournalLineDraft> ReceiptVoucher(long amountMinor, string method, string incomeAccountCode, string? moneyAccountCode = null)
     {
         var lines = new List<JournalLineDraft>();
