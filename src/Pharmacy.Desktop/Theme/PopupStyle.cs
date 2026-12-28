@@ -87,6 +87,17 @@ public static partial class PopupStyle
         return new Size(Math.Min(width, area.Width - 20), Math.Min(height, area.Height - 20));
     }
 
+    /// <summary>Shrinks and moves an open window so that all of it, its buttons included, is above the taskbar.</summary>
+    public static void KeepOnScreen(Form form)
+    {
+        var area = Screen.FromControl(form).WorkingArea;
+        var size = new Size(Math.Min(form.Width, area.Width), Math.Min(form.Height, area.Height));
+        form.Bounds = new Rectangle(
+            Math.Clamp(form.Left, area.Left, area.Right - size.Width),
+            Math.Clamp(form.Top, area.Top, area.Bottom - size.Height),
+            size.Width, size.Height);
+    }
+
     public static KryptonButton Button(string text, Action click, bool primary = false)
     {
         var button = new KryptonButton { Text = text };

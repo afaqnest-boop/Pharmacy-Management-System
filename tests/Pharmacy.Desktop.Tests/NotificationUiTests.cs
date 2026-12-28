@@ -75,19 +75,44 @@ public sealed class NotificationUiTests
     }
 
     [Fact]
-    public void Cashier_WithoutPermission_SeesAnEmptyBell()
+    public void Cashier_WithoutTheScreens_SeesAnEmptyBell()
     {
         Run(services =>
         {
             Stock(services, "أول", 3);
             services.CurrentUser = services.Users.Create("bell-pos", "1234", "كاشير", UserRoles.Cashier,
-                allowedTabs: AppNavKeys.Pos, actingUserId: services.CurrentUser!.Id);
+                allowedTabs: AppNavKeys.Serialize([AppNavKeys.Pos, AppNavKeys.Notifications]), actingUserId: services.CurrentUser!.Id);
             using var main = new MainForm(services);
             main.Show();
             Wait(services.Notifications.RefreshAsync());
             Application.DoEvents();
             Assert.Equal(0, main.UnreadNotificationsForTests);
             Assert.Empty(main.OpenNotificationPopupForTests().ListForTests.Items);
+            main.Close();
+        });
+    }
+
+    [Fact]
+    public void Bell_IsShownOnlyWithTheNotificationsPermission()
+    {
+        Run(services =>
+        {
+            var user = services.CurrentUser = services.Users.Create("no-bell", "1234", "كاشير", UserRoles.Cashier,
+                allowedTabs: AppNavKeys.Pos, actingUserId: services.CurrentUser!.Id);
+            using var main = new MainForm(services);
+            main.Show();
+            Application.DoEvents();
+            var bell = Assert.Single(main.Controls.Find("notification_bell", true));
+            var search = Assert.Single(main.Controls.Find("global_search", true));
+            Assert.False(bell.Visible);
+            Assert.True(search.Visible);
+            Assert.Null(main.OpenNotificationPopupForTests());
+
+            user.AllowedTabs = AppNavKeys.Serialize([AppNavKeys.Pos, AppNavKeys.Notifications]);
+            main.ReloadNavigationForCurrentUser();
+            Assert.True(bell.Visible);
+            Assert.False(bell.Bounds.IntersectsWith(search.Bounds));
+            Assert.True(search.Right <= search.Parent!.Width);
             main.Close();
         });
     }
@@ -145,7 +170,7 @@ public sealed class NotificationUiTests
             toasts.Shown.Clear();
 
             // Refused sale: rolled back, so no alert.
-            Assert.ThrowsAny<Exception>(() => { Sell(services, medicine, 12); });
+            Assert.ThrowsAny<Exception>(() => { Sell(services, medicine, 500); });
             Pump(500);
             Assert.Empty(toasts.Shown);
 

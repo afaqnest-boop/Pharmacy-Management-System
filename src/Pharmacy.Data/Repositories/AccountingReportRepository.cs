@@ -283,7 +283,7 @@ public sealed class AccountingReportRepository
         CheckMissingAnyPurpose(conn, report, "CashVouchers", "CashVoucher", "SELECT Id FROM CashVouchers");
         CheckMissingAnyPurpose(conn, report, "FinancialTransfers", JournalSourceTypes.FinancialTransfer, "SELECT Id FROM FinancialTransfers");
         CheckMissing(conn, report, "StockMovements", "StockMovement",
-            "SELECT Id FROM StockMovements WHERE OccurredAtUtc >= @Cutover AND QuantityDelta <> 0 AND UnitCostMinor <> 0 AND ReferenceType IN ('Manual','InventoryCount')");
+            "SELECT Id FROM StockMovements WHERE OccurredAtUtc >= @Cutover AND QuantityDelta <> 0 AND UnitCostMinor <> 0 AND ReferenceType IN ('Manual','InventoryCount','ShortageCorrection')");
 
         var receivables = LedgerWriter.AccountBalance(conn, null, AccountCodes.Receivables);
         var derivedAr = Scalar(conn, "SELECT " + ReceivablesSql.Derived + ";");
@@ -305,7 +305,11 @@ public sealed class AccountingReportRepository
             report.Findings.Add(new IntegrityFinding { Code = "AP", Message = $"ذمم الموردين في الدفتر {payablesCredit} والمستندات {derivedAp}.", IsError = false });
 
         var inventory = LedgerWriter.AccountBalance(conn, null, AccountCodes.Inventory);
-        var batches = Scalar(conn, "SELECT COALESCE(SUM(QuantityRemaining * UnitCostMinor), 0) FROM MedicineBatches WHERE QuantityRemaining > 0;");
+        // Units sold beyond the book stock left the ledger at an estimated cost, but no batch yet.
+        var batches = Scalar(conn, """
+            SELECT (SELECT COALESCE(SUM(QuantityRemaining * UnitCostMinor), 0) FROM MedicineBatches WHERE QuantityRemaining > 0)
+                 - (SELECT COALESCE(SUM(OpenQuantity * EstimatedUnitCostMinor), 0) FROM SaleShortages);
+            """);
         if (LedgerWriter.CashboxOpened(conn, null) && inventory != batches)
             report.Findings.Add(new IntegrityFinding { Code = "INV", Message = $"المخزون الدفتري {inventory} وتقييم التشغيلات {batches}. الفرق معروض دون تصحيح تلقائي.", IsError = false });
 
@@ -682,6 +686,8 @@ public sealed class AccountingReportRepository
                        WHEN 'FinancialTransfer' THEN (SELECT TransferNumber FROM FinancialTransfers WHERE Id = e.SourceId)
                        WHEN 'CashReconciliation' THEN (SELECT ReconciliationNumber FROM CashReconciliations WHERE Id = e.SourceId)
                        WHEN 'StockMovement' THEN (SELECT AdjustmentNumber FROM StockMovements WHERE Id = e.SourceId)
+                       WHEN 'SaleShortage' THEN (SELECT s.InvoiceNumber FROM SaleShortageSettlements t
+                           INNER JOIN SaleShortages sh ON sh.Id = t.ShortageId INNER JOIN Sales s ON s.Id = sh.SaleId WHERE t.Id = e.SourceId)
                        WHEN 'FinancialAccountOpening' THEN (SELECT Code FROM FinancialAccounts WHERE Id = e.SourceId)
                        ELSE e.EntryNumber
                    END AS RefNumber,

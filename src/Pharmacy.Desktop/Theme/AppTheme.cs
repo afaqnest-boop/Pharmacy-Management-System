@@ -291,7 +291,7 @@ public static class AppTheme
                 AutoEllipsis = false,
                 TextAlign = ContentAlignment.MiddleRight,
                 RightToLeft = RightToLeft.No,
-                UseCompatibleTextRendering = true,
+                UseCompatibleTextRendering = false,
                 Font = font,
                 ForeColor = TextPrimary,
                 BackColor = Color.White,
@@ -565,7 +565,9 @@ public static class AppTheme
             }
             finally
             {
-                    }
+                // Without this the box keeps its old width when the page narrows, and its right edge is cut off.
+                txt.ResumeLayout(false);
+            }
         }
 
         void Schedule()
@@ -617,7 +619,9 @@ public static class AppTheme
             }
             finally
             {
-                    }
+                // Without this the box keeps its old width when the page narrows, and its right edge is cut off.
+                txt.ResumeLayout(false);
+            }
         }
 
         void Schedule()
@@ -857,6 +861,66 @@ public static class AppTheme
         input.MinimumSize = new Size(Math.Max(input.MinimumSize.Width, 72), height);
         if (input.Height < height)
             input.Height = height;
+    }
+
+    /// <summary>
+    /// A number field that looks like the text boxes and combos beside it: same border, value on the right,
+    /// spinner on the left, both centred vertically.
+    /// </summary>
+    public static void StyleNumericField(KryptonNumericUpDown input)
+    {
+        StyleNumeric(input);
+        ApplyInputBorder(input.StateCommon.Border, InputBorder);
+        ApplyInputBorder(input.StateNormal.Border, InputBorder);
+        ApplyInputBorder(input.StateActive.Border, Primary);
+        ApplyInputBorder(input.StateDisabled.Border, InputBorder);
+        input.AlwaysActive = false;
+        foreach (var content in new[] { input.StateCommon.Content, input.StateNormal.Content, input.StateActive.Content, input.StateDisabled.Content })
+            content.TextH = PaletteRelativeAlign.Far;
+
+        var pinning = false;
+        void Pin()
+        {
+            if (pinning || input.IsDisposed)
+                return;
+            pinning = true;
+            var inner = input.NumericUpDown;
+            if (inner.RightToLeft != RightToLeft.No)
+                inner.RightToLeft = RightToLeft.No;
+            if (inner.UpDownAlign != LeftRightAlignment.Left)
+                inner.UpDownAlign = LeftRightAlignment.Left;
+            if (inner.TextAlign != HorizontalAlignment.Right)
+                inner.TextAlign = HorizontalAlignment.Right;
+            // The inner box is as tall as one line and Krypton pins it to the top.
+            var top = Math.Max(2, (input.Height - inner.Height) / 2);
+            var bounds = new Rectangle(10, top, Math.Max(8, input.Width - 22), inner.Height);
+            if (inner.Bounds != bounds)
+            {
+                // Suspended: Krypton would answer the move with a layout that puts the box back, without end.
+                input.SuspendLayout();
+                inner.Bounds = bounds;
+                input.ResumeLayout(false);
+            }
+            pinning = false;
+        }
+
+        // After Krypton has placed the inner box itself.
+        var pending = false;
+        void Schedule()
+        {
+            if (pending || !input.IsHandleCreated)
+                return;
+            pending = true;
+            input.BeginInvoke(() =>
+            {
+                pending = false;
+                Pin();
+            });
+        }
+
+        input.Layout += (_, _) => Schedule();
+        input.HandleCreated += (_, _) => Schedule();
+        Pin();
     }
 
     public static void StyleCheck(KryptonCheckBox check, float fontSize = 9.5f)

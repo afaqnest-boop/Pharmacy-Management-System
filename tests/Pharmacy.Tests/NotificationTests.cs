@@ -347,6 +347,38 @@ public sealed class NotificationTests
     }
 
     [Fact]
+    public void WithoutThePermission_NothingIsShown_EvenToAManager()
+    {
+        using var fx = new TestDatabaseFixture();
+        Stock(fx, "منخفض", 3, 400);
+        var service = Service(fx);
+        service.Refresh();
+        foreach (var (role, tabs) in new[] { (UserRoles.Cashier, new[] { AppNavKeys.Inventory }), (UserRoles.Admin, AppNavKeys.All.Select(x => x.Key).ToArray()) })
+        {
+            var user = fx.Users.Create("n-" + role, "1234", "مستخدم", role, allowedTabs: AppNavKeys.Serialize(tabs), actingUserId: fx.Admin.Id);
+            Assert.False(NotificationRules.IsGranted(user));
+            Assert.Empty(All(fx, service, Active, user));
+            Assert.Equal(0, service.GetSnapshot(user.Id).UnreadCount);
+            fx.Users.Update(user.Id, user.FullName, role, isActive: true, allowedTabs: AppNavKeys.Serialize([.. tabs, AppNavKeys.Notifications]), actingUserId: fx.Admin.Id);
+            Assert.NotEmpty(All(fx, service, Active, user));
+        }
+    }
+
+    [Fact]
+    public void Migration39_KeepsNotificationsForExistingUsers_Once()
+    {
+        using var fx = new TestDatabaseFixture();
+        var user = Cashier(fx, AppNavKeys.Pos);
+        Exec(fx, $"UPDATE Users SET AllowedTabs = 'pos,inventory' WHERE Id = '{user.Id}'; DELETE FROM SchemaMigrations WHERE Version >= 39;");
+        fx.Initializer.Initialize();
+        Assert.Equal(1L, Scalar(fx, $"SELECT COUNT(*) FROM Users WHERE Id = '{user.Id}' AND AllowedTabs = 'pos,inventory,notifications';"));
+        // Taken away by the manager: the next start does not give it back.
+        Exec(fx, $"UPDATE Users SET AllowedTabs = 'pos' WHERE Id = '{user.Id}';");
+        fx.Initializer.Initialize();
+        Assert.Equal(1L, Scalar(fx, $"SELECT COUNT(*) FROM Users WHERE Id = '{user.Id}' AND AllowedTabs = 'pos';"));
+    }
+
+    [Fact]
     public void Permission_FollowsTheStoredUser_NotTheSignedInCopy()
     {
         using var fx = new TestDatabaseFixture();
@@ -356,9 +388,9 @@ public sealed class NotificationTests
         service.Refresh();
         Assert.NotEmpty(All(fx, service, Active, cashier));
 
-        Exec(fx, $"UPDATE Users SET AllowedTabs = 'pos' WHERE Id = '{cashier.Id}';");
+        Exec(fx, $"UPDATE Users SET AllowedTabs = 'pos,notifications' WHERE Id = '{cashier.Id}';");
         Assert.Empty(All(fx, service, Active, cashier));
-        Exec(fx, $"UPDATE Users SET AllowedTabs = 'inventory', IsActive = 0 WHERE Id = '{cashier.Id}';");
+        Exec(fx, $"UPDATE Users SET AllowedTabs = 'inventory,notifications', IsActive = 0 WHERE Id = '{cashier.Id}';");
         Assert.Empty(All(fx, service, Active, cashier));
     }
 
@@ -724,7 +756,7 @@ public sealed class NotificationTests
 
     private static User Cashier(TestDatabaseFixture fx, params string[] tabs) =>
         fx.Users.Create("c" + Guid.NewGuid().ToString("N")[..8], "1234", "كاشير", UserRoles.Cashier,
-            allowedTabs: AppNavKeys.Serialize(tabs), actingUserId: fx.Admin.Id);
+            allowedTabs: AppNavKeys.Serialize([.. tabs, AppNavKeys.Notifications]), actingUserId: fx.Admin.Id);
 
     /// <summary>Takes money out of an account through the ledger, against expenses.</summary>
     private static void Post(TestDatabaseFixture fx, string accountCode, long amount) =>

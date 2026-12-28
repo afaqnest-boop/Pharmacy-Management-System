@@ -75,6 +75,7 @@ public sealed class NonNegativeBatchQuantityTests
         fx.AdjustBatch(first.Id, "A", expiry, 4, Money.FromDecimal(10m), StockMovementTypes.Adjustment);
         fx.AdjustBatch(second.Id, "B", expiry, 1, Money.FromDecimal(10m), StockMovementTypes.Adjustment);
 
+        ForbidShortages(fx);
         var pendingBefore = fx.SyncRepo.GetOutboxCounts().PendingCount;
         var error = Assert.Throws<InvalidOperationException>(() =>
             fx.Sales.CompleteSale(new SaleCheckoutRequest
@@ -191,6 +192,7 @@ public sealed class NonNegativeBatchQuantityTests
             med.Id, "RACE", DateTime.Today.AddMonths(5).ToString("yyyy-MM-dd"),
             5, Money.FromDecimal(18m), StockMovementTypes.Adjustment);
 
+        ForbidShortages(fx);
         var sales = new System.Collections.Concurrent.ConcurrentBag<int>();
         var failures = new System.Collections.Concurrent.ConcurrentBag<Exception>();
         var tasks = Enumerable.Range(0, 2).Select(_ => Task.Run(() =>
@@ -312,6 +314,13 @@ public sealed class NonNegativeBatchQuantityTests
             TryDelete(dbPath + "-wal");
             TryDelete(dbPath + "-shm");
         }
+    }
+
+    private static void ForbidShortages(TestDatabaseFixture fx)
+    {
+        var settings = fx.Settings.GetSettings();
+        settings.MaxSaleShortageQuantity = 0;
+        fx.Settings.SaveSettings(settings, actingUserId: fx.Admin.Id);
     }
 
     private static void CreateVersion1DatabaseWithInventory(SqliteConnectionFactory factory)

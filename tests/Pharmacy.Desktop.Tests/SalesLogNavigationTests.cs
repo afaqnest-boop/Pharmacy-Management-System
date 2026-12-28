@@ -84,8 +84,8 @@ public sealed class SalesLogNavigationTests
 
             main.NavigateTo(AppNavKeys.Dashboard);
             Application.DoEvents();
-            var dashboard = Single<DashboardControl>(main);
-            Flatten(dashboard).OfType<KryptonButton>().Single(b => b.Text == "عرض السجل").PerformClick();
+            Assert.DoesNotContain(Flatten(Single<DashboardControl>(main)), c => c is KryptonButton);
+            main.NavigateTo(AppNavKeys.SalesLog);
             Application.DoEvents();
             Assert.Same(log, Single<SalesHistoryPanel>(main));
             Assert.True(log.Visible);

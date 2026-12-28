@@ -233,7 +233,7 @@ public sealed class UsersControl : UserControl, IRefreshableScreen
                 string.IsNullOrWhiteSpace(u.Code) ? "-" : u.Code,
                 u.Username,
                 u.FullName,
-                u.Role == UserRoles.Admin ? "مدير (صلاحية كاملة)" : "كاشير / صيدلي",
+                UserRoles.Title(u.Role),
                 u.IsActive ? "نشط" : "معطّل");
             _gridUsers.Rows[rowIndex].Tag = u;
         }

@@ -107,6 +107,105 @@ public sealed class ForeignCurrencyTests
         AssertHealthy(fx);
     }
 
+    // ── Vouchers ────────────────────────────────────────────────────────────
+
+    [Fact]
+    public void Vouchers_OnARiyalBox_MoveItsBalance_AppearInItsStatement_AndReverse()
+    {
+        using var fx = new TestDatabaseFixture();
+        OpenCashbox(fx, M(10_000));
+        var box = Box(fx, Sar, 100, 400);
+        var cashboxes = new CashboxRepository(fx.Factory, fx.UnitOfWork);
+
+        var receipt = cashboxes.PostVoucher(Voucher(fx, CashVoucherTypes.Receipt, box, 50, 410));
+        Assert.Equal((M(20_500), Sar, (long?)M(50), (decimal?)410m), (receipt.AmountMinor, receipt.CurrencyCode, receipt.ForeignMinor, receipt.ExchangeRate));
+        Assert.Equal((M(60_500), M(150)), Balances(fx, box));
+
+        // Leaves at the average cost; the gap from the voucher rate is an exchange gain.
+        var payment = cashboxes.PostVoucher(Voucher(fx, CashVoucherTypes.Payment, box, 150, 410));
+        Assert.Equal((0L, 0L), Balances(fx, box));
+        Assert.Equal(M(1_000), Income(fx));
+
+        var statement = cashboxes.GetStatement(ReportPeriod.Days(DateTime.Today, DateTime.Today), foreignCashAccountId: box.Id);
+        Assert.Equal((Sar, 0L), (statement.CurrencyCode, statement.ClosingMinor));
+        Assert.Equal(("وارد", M(50)), Assert.Single(statement.Rows, r => r.ReferenceNumber == receipt.VoucherNumber) is var i ? (i.Direction, i.AmountMinor) : default);
+        Assert.Equal(("صادر", M(150)), Assert.Single(statement.Rows, r => r.ReferenceNumber == payment.VoucherNumber) is var o ? (o.Direction, o.AmountMinor) : default);
+        Assert.DoesNotContain(cashboxes.GetStatement(DateTime.Today, DateTime.Today).Rows, r => r.SourceId == receipt.Id);
+
+        var reversal = cashboxes.ReverseVoucher(new CashVoucherReverseRequest
+        {
+            VoucherId = payment.Id, Reason = "خطأ", ActingUserId = fx.Admin.Id, ClientRequestId = "rev"
+        });
+        Assert.Equal((Sar, (long?)M(150)), (reversal.CurrencyCode, reversal.ForeignMinor));
+        Assert.Equal((M(60_500), M(150)), Balances(fx, box));
+        Assert.Equal(0, Income(fx));
+        Assert.Equal((decimal?)410m, cashboxes.ListVouchers().Single(v => v.Id == receipt.Id).ExchangeRate);
+        Assert.Equal(M(10_000), Cash(fx).BalanceMinor);
+        AssertHealthy(fx);
+    }
+
+    [Fact]
+    public void Vouchers_RefuseOverdraft_MissingAmounts_AndACashierRate()
+    {
+        using var fx = new TestDatabaseFixture();
+        OpenCashbox(fx, M(10_000));
+        var box = Box(fx, Sar, 100, 400);
+        var cashboxes = new CashboxRepository(fx.Factory, fx.UnitOfWork);
+
+        Assert.Throws<InvalidOperationException>(() => cashboxes.PostVoucher(Voucher(fx, CashVoucherTypes.Payment, box, 101, 400)));
+        Assert.Throws<ArgumentException>(() => cashboxes.PostVoucher(Voucher(fx, CashVoucherTypes.Receipt, box, 10, 0)));
+        Assert.Throws<ArgumentException>(() => cashboxes.PostVoucher(Voucher(fx, CashVoucherTypes.Receipt, Cash(fx), 10, 400)));
+        var baseOnly = Voucher(fx, CashVoucherTypes.Receipt, box, 10, 400);
+        (baseOnly.AmountMinor, baseOnly.ForeignMinor) = (M(4_000), null);
+        Assert.Throws<ArgumentException>(() => cashboxes.PostVoucher(baseOnly));
+
+        var cashier = fx.Users.Create("fx-cashier", "1234", "كاشير", UserRoles.Cashier, actingUserId: fx.Admin.Id);
+        CashVoucherRequest ByCashier(decimal rate)
+        {
+            var request = Voucher(fx, CashVoucherTypes.Receipt, box, 10, rate);
+            request.ActingUserId = cashier.Id;
+            return request;
+        }
+        Assert.Throws<InvalidOperationException>(() => cashboxes.PostVoucher(ByCashier(400)));
+        SetRate(fx, 400);
+        Assert.Throws<InvalidOperationException>(() => cashboxes.PostVoucher(ByCashier(390)));
+        Assert.Equal((M(40_000), M(100)), Balances(fx, box));
+        cashboxes.PostVoucher(ByCashier(400));
+        Assert.Equal((M(44_000), M(110)), Balances(fx, box));
+        AssertHealthy(fx);
+    }
+
+    [Fact]
+    public void Voucher_WithATypedCategory_AddsItOnce_AndReusesKnownNames()
+    {
+        using var fx = new TestDatabaseFixture();
+        OpenCashbox(fx, M(10_000));
+        var cashboxes = new CashboxRepository(fx.Factory, fx.UnitOfWork);
+        CashVoucher Post(string type, string? category) => cashboxes.PostVoucher(new CashVoucherRequest
+        {
+            VoucherType = type, AmountMinor = M(100), CategoryName = category, Description = "سند",
+            ActingUserId = fx.Admin.Id, ClientRequestId = Guid.NewGuid().ToString("D")
+        });
+
+        var first = Post(CashVoucherTypes.Payment, "  ضيافة   الموظفين ");
+        Assert.Equal("ضيافة الموظفين", first.CategoryNameAr);
+        Assert.Equal(first.CategoryId, Post(CashVoucherTypes.Payment, "ضيافة الموظفين").CategoryId);
+        Assert.Equal("cat-rent", Post(CashVoucherTypes.Payment, "إيجار").CategoryId);
+        Assert.NotEqual(first.CategoryId, Post(CashVoucherTypes.Receipt, "ضيافة الموظفين").CategoryId);
+        Assert.Equal(AccountCodes.OtherExpense, Assert.Single(cashboxes.ListCategories(VoucherCategoryKinds.Payment), c => c.NameAr == "ضيافة الموظفين").AccountCode);
+        Assert.Equal(AccountCodes.OtherIncome, Assert.Single(cashboxes.ListCategories(VoucherCategoryKinds.Receipt), c => c.NameAr == "ضيافة الموظفين").AccountCode);
+        Assert.Throws<ArgumentException>(() => Post(CashVoucherTypes.Payment, "  "));
+        Assert.Throws<ArgumentException>(() => Post(CashVoucherTypes.Payment, new string('ا', 61)));
+        AssertHealthy(fx);
+    }
+
+    private static CashVoucherRequest Voucher(TestDatabaseFixture fx, string type, FinancialAccount account, decimal amount, decimal rate) => new()
+    {
+        VoucherType = type, ForeignMinor = M(amount), ExchangeRate = rate, FinancialAccountId = account.Id, Description = "سند",
+        CategoryId = new CashboxRepository(fx.Factory, fx.UnitOfWork).ListCategories(type)[0].Id,
+        ActingUserId = fx.Admin.Id, ClientRequestId = Guid.NewGuid().ToString("D")
+    };
+
     // ── Collections ─────────────────────────────────────────────────────────
 
     [Fact]

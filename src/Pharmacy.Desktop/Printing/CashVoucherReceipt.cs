@@ -10,6 +10,9 @@ public sealed class CashVoucherReceiptDocument
     public string VoucherType { get; init; } = string.Empty;
     public string VoucherDateUtc { get; init; } = string.Empty;
     public long AmountMinor { get; init; }
+    public string? CurrencyCode { get; init; }
+    public long? ForeignMinor { get; init; }
+    public decimal? ExchangeRate { get; init; }
     public string PaymentMethod { get; init; } = string.Empty;
     public string? FinancialAccountId { get; init; }
     public string? FinancialAccountCode { get; init; }
@@ -28,6 +31,9 @@ public sealed class CashVoucherReceiptDocument
         VoucherType = voucher.VoucherType,
         VoucherDateUtc = voucher.VoucherDateUtc,
         AmountMinor = voucher.AmountMinor,
+        CurrencyCode = voucher.CurrencyCode,
+        ForeignMinor = voucher.ForeignMinor,
+        ExchangeRate = voucher.ExchangeRate,
         PaymentMethod = voucher.PaymentMethod,
         FinancialAccountId = voucher.FinancialAccountId,
         FinancialAccountCode = voucher.FinancialAccountCode,

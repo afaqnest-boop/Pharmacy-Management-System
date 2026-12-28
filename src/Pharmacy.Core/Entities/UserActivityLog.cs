@@ -49,6 +49,7 @@ public static class UserActivityActions
     public const string SupplierUpdated = "SupplierUpdated";
     public const string SupplierDeleted = "SupplierDeleted";
     public const string CountLineCleared = "CountLineCleared";
+    public const string SaleShortageSettled = "SaleShortageSettled";
     public const string SettingsUpdated = "SettingsUpdated";
     public const string CloudPairingApplied = "CloudPairingApplied";
     public const string BackupCreated = "BackupCreated";

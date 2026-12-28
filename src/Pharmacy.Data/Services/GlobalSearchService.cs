@@ -309,6 +309,9 @@ public sealed partial class GlobalSearchService
         var today = DateTime.Today.ToString("yyyy-MM-dd");
         string Money(long minor, string? currency = null) => Core.Common.Money.Format(minor, currency ?? run.Currency);
 
+        // The same rule as on the sales screen.
+        var showsStock = AccessPolicy.SeesStock(run.User);
+
         var (sql, map) = kind switch
         {
             SearchKinds.Medicine => ($"""
@@ -317,9 +320,9 @@ public sealed partial class GlobalSearchService
                                  WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0 AND b.ExpiryDate >= '{today}'), 0)
                 FROM Medicines m WHERE m.DeletedAtUtc IS NULL AND m.Id {Ids};
                 """, (Func<SqliteDataReader, GlobalSearchResult>)(r => Row(r, Text(r, 1),
-                    Join(Text(r, 2), Text(r, 3), $"المتاح {r.GetInt64(9)}", Money(r.GetInt64(6))),
+                    Join(Text(r, 2), Text(r, 3), showsStock ? $"المتاح {r.GetInt64(9)}" : null, Money(r.GetInt64(6))),
                     Join(Text(r, 5), Text(r, 4)),
-                    r.GetInt64(7) == 0 ? "موقوف" : r.GetInt64(9) <= 0 ? "نفد المخزون" : r.GetInt64(9) <= r.GetInt64(8) ? "نقص مخزون" : "متوفر"))),
+                    r.GetInt64(7) == 0 ? "موقوف" : !showsStock ? "" : r.GetInt64(9) <= 0 ? "نفد المخزون" : r.GetInt64(9) <= r.GetInt64(8) ? "نقص مخزون" : "متوفر"))),
 
             SearchKinds.Batch => ($"""
                 SELECT b.Id, m.ArabicName, b.BatchNumber, b.ExpiryDate, b.QuantityRemaining
@@ -377,9 +380,9 @@ public sealed partial class GlobalSearchService
                 """, r => Row(r, Text(r, 1), Join(Money(r.GetInt64(2)), Date(r, 3)), Text(r, 4), PurchasePaymentRules.DescribePaymentMethod(Text(r, 5)))),
 
             SearchKinds.Voucher => ($"""
-                SELECT v.Id, COALESCE(NULLIF(TRIM(v.PartyName), ''), c.NameAr), v.Description, v.AmountMinor, v.VoucherDateUtc, v.VoucherNumber, v.VoucherType
+                SELECT v.Id, COALESCE(NULLIF(TRIM(v.PartyName), ''), c.NameAr), v.Description, COALESCE(v.ForeignMinor, v.AmountMinor), v.VoucherDateUtc, v.VoucherNumber, v.VoucherType, v.CurrencyCode
                 FROM CashVouchers v INNER JOIN VoucherCategories c ON c.Id = v.CategoryId WHERE v.Id {Ids};
-                """, r => Row(r, Text(r, 1), Join(Money(r.GetInt64(3)), Date(r, 4), Text(r, 2)), Text(r, 5), VoucherLabel(Text(r, 6)))),
+                """, r => Row(r, Text(r, 1), Join(Money(r.GetInt64(3), r.IsDBNull(7) ? null : Text(r, 7)), Date(r, 4), Text(r, 2)), Text(r, 5), VoucherLabel(Text(r, 6)))),
 
             SearchKinds.FinancialAccount => ($"""
                 SELECT f.Id, f.NameAr, f.Kind, f.BankName, f.AccountNumber, f.Code, f.IsActive, f.CurrencyCode, a.Code
@@ -402,7 +405,7 @@ public sealed partial class GlobalSearchService
                 r => Row(r, Text(r, 1), Date(r, 2), Text(r, 3), InventoryCountRules.DescribeStatus(Text(r, 4)))),
 
             SearchKinds.User => ($"SELECT Id, FullName, Username, Role, Code, IsActive FROM Users WHERE DeletedAtUtc IS NULL AND Id {Ids};",
-                r => Row(r, Text(r, 1), Join(Text(r, 2), Text(r, 3) == UserRoles.Admin ? "مدير" : "كاشير / صيدلي"), Text(r, 4),
+                r => Row(r, Text(r, 1), Join(Text(r, 2), UserRoles.Title(Text(r, 3))), Text(r, 4),
                     r.GetInt64(5) == 1 ? "نشط" : "معطّل")),
 
             SearchKinds.Notification => ($"SELECT Id, Title, Message, Type, EntityId, Severity FROM Notifications WHERE State = 'Active' AND Id {Ids};",
@@ -502,9 +505,9 @@ public sealed partial class GlobalSearchService
             using var cmd = Command(conn, tx, kind switch
             {
                 SearchKinds.Voucher => """
-                    SELECT v.VoucherNumber, v.VoucherType, v.VoucherDateUtc, v.AmountMinor, c.NameAr, v.PartyName, v.Description,
+                    SELECT v.VoucherNumber, v.VoucherType, v.VoucherDateUtc, COALESCE(v.ForeignMinor, v.AmountMinor), c.NameAr, v.PartyName, v.Description,
                            v.PaymentMethod, f.NameAr, u.FullName, r.VoucherNumber, v.ReversalReason, e.EntryNumber,
-                           (SELECT x.VoucherNumber FROM CashVouchers x WHERE x.ReversesVoucherId = v.Id)
+                           (SELECT x.VoucherNumber FROM CashVouchers x WHERE x.ReversesVoucherId = v.Id), v.CurrencyCode, v.ExchangeRate, v.AmountMinor
                     FROM CashVouchers v INNER JOIN VoucherCategories c ON c.Id = v.CategoryId
                     LEFT JOIN FinancialAccounts f ON f.Id = v.FinancialAccountId LEFT JOIN Users u ON u.Id = v.ResponsibleUserId
                     LEFT JOIN CashVouchers r ON r.Id = v.ReversesVoucherId LEFT JOIN JournalEntries e ON e.Id = v.JournalEntryId
@@ -535,7 +538,12 @@ public sealed partial class GlobalSearchService
                         Add("رقم السند", Text(r, 0));
                         Add("النوع", VoucherLabel(Text(r, 1)));
                         Add("التاريخ", Date(r, 2));
-                        Add("المبلغ", Money(r.GetInt64(3)));
+                        Add("المبلغ", Money(r.GetInt64(3), r.IsDBNull(14) ? null : Text(r, 14)));
+                        if (!r.IsDBNull(14))
+                        {
+                            Add("سعر الصرف", Text(r, 15));
+                            Add("القيمة بالعملة الأساسية", Money(r.GetInt64(16)));
+                        }
                         Add("البند", Text(r, 4));
                         Add("الطرف", Text(r, 5));
                         Add("البيان", Text(r, 6));

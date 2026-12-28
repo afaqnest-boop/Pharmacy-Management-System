@@ -470,9 +470,9 @@ public sealed partial class SalesRepository
         using (var cmd = conn.CreateCommand())
         {
             cmd.Transaction = tx;
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT si.Id, si.MedicineId, m.ArabicName, m.Barcode, si.BatchId, b.BatchNumber, b.ExpiryDate,
-                       si.Quantity, si.LineTotalMinor, si.UnitCostMinor, b.Id, m.Code
+                       si.Quantity, si.LineTotalMinor, si.UnitCostMinor, b.Id, m.Code, {OpenShortageSql("si.Id")}
                 FROM SaleItems si
                 INNER JOIN Medicines m ON m.Id = si.MedicineId
                 LEFT JOIN MedicineBatches b ON b.Id = si.BatchId
@@ -498,7 +498,7 @@ public sealed partial class SalesRepository
                     SoldQuantity = reader.GetInt32(7),
                     LineTotalMinor = reader.GetInt64(8),
                     UnitCostMinor = reader.GetInt64(9),
-                    BatchMissing = batchId is not null && !batchFound,
+                    BatchMissing = !batchFound && (batchId is not null || reader.GetInt32(12) == 0),
                     BatchExpired = batchFound && expiry is not null && string.CompareOrdinal(expiry, today) < 0,
                     MedicineCode = reader.FieldCount > 11 && !reader.IsDBNull(11) ? reader.GetString(11) : null
                 });
@@ -649,7 +649,14 @@ public sealed partial class SalesRepository
         string now,
         List<StockMovement> movements)
     {
-        var batchId = item.BatchId ?? throw new InvalidOperationException(QuickSaleReturnRules.MissingBatchMessage);
+        if (item.BatchId is not { } batchId)
+        {
+            if (item.Disposition == SaleReturnDispositions.Resellable)
+                ReturnToShortage(conn, tx, record.Allocations.Single(a => a.QuickSaleReturnItemId == item.Id).SaleItemId,
+                    item.Quantity, QuickSaleReturnRules.MissingBatchMessage);
+            return;
+        }
+
         AddBatchQuantity(conn, tx, batchId, item.Quantity, now);
         movements.Add(WriteQuickReturnMovement(conn, tx, pharmacyId, deviceId, record, item, batchId, item.Quantity, StockMovementTypes.SaleReturnIn, now));
         if (item.Disposition == SaleReturnDispositions.Resellable)

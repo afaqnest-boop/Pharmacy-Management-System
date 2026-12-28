@@ -193,7 +193,7 @@ public static partial class PrintDocuments
         {
             Blocks =
             [
-                Amount("المبلغ", Money.Format(document.AmountMinor, context.Settings.CurrencySymbol)),
+                Amount("المبلغ", Money.Format(document.ForeignMinor ?? document.AmountMinor, document.CurrencyCode ?? context.Settings.CurrencySymbol)),
                 new PrintFields(
                 [
                     new("التاريخ", UtcClock.FormatLocalDateTime(document.VoucherDateUtc)),
@@ -201,6 +201,8 @@ public static partial class PrintDocuments
                     new("الطرف", Text(document.PartyName)),
                     .. Payment("طريقة الدفع", document.AmountMinor, document.PaymentMethod, document.FinancialAccountId,
                         document.FinancialAccountCode, document.FinancialAccountNameAr, document.FinancialAccountIsActive),
+                    new("سعر الصرف", document.ExchangeRate is { } rate ? ExchangeRules.RateText(rate) : null),
+                    new("القيمة بالعملة الأساسية", document.ForeignMinor is null ? null : Money.Format(document.AmountMinor, context.Settings.CurrencySymbol)),
                     new("الموظف", Person(document.ResponsibleName, document.ResponsibleCode) ?? "—")
                 ]),
                 .. string.IsNullOrWhiteSpace(document.Description) ? Array.Empty<PrintBlock>() : [new PrintNote(document.Description, "البيان")],

@@ -1,4 +1,5 @@
 using System.Globalization;
+using Pharmacy.Core.Security;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
@@ -44,7 +45,8 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         RightToLeft = RightToLeft.No;
         Padding = new Padding(16);
 
-        var isAdmin = _services.CurrentUser?.Role == UserRoles.Admin;
+        var canEdit = OperationAuthorization.IsAllowed(_services.CurrentUser, PharmacyOperation.InventoryWrite);
+        var canAdjust = OperationAuthorization.IsAllowed(_services.CurrentUser, PharmacyOperation.StockAdjust);
         var inputH = AppTheme.InputHeight();
 
         _txtSearch = new KryptonTextBox { Dock = DockStyle.Fill };
@@ -89,7 +91,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             toolbar.Controls.Add(control, toolbar.ColumnCount++, 0);
         }
         toolbar.ColumnCount = 0;
-        if (isAdmin)
+        if (canEdit)
             AddTool(btnAdd, new ColumnStyle(SizeType.Absolute, ButtonWidth(btnAdd)));
         AddTool(_btnExport, new ColumnStyle(SizeType.Absolute, ButtonWidth(_btnExport) + 8));
         AddTool(_btnPrint, new ColumnStyle(SizeType.Absolute, ButtonWidth(_btnPrint) + 8));
@@ -119,18 +121,18 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             UpdateActionButtons();
             LoadBatchesForSelected();
         };
-        if (isAdmin)
+        if (canAdjust)
         {
             _gridMedicines.CellDoubleClick += (_, e) =>
             {
                 if (e.RowIndex < 0) return;
-                if (_gridMedicines.Columns[e.ColumnIndex].Name == "Stock")
+                if (_gridMedicines.Columns[e.ColumnIndex].Name == "Stock" || !canEdit)
                     OpenQuantityDialog();
                 else
                     EditSelectedMedicine();
             };
         }
-        GridCopyHelper.Attach(_gridMedicines, openOnDoubleClick: !isAdmin,
+        GridCopyHelper.Attach(_gridMedicines, openOnDoubleClick: !canAdjust,
             "Code", "Barcode", "ScientificName", "Strength", "Unit", "Category", "PurchasePrice", "Reorder", "NearestExpiry");
 
         var medCard = AppTheme.CreateCardPanel(new Padding(12));
@@ -157,13 +159,13 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             _gridBatches.Columns.Add(name, header);
         ShowOnly(_gridBatches, ("BatchNumber", 38, 90), ("Quantity", 29, 75), ("DaysLeft", 33, 80));
         _gridBatches.CellPainting += PaintBatchCell;
-        if (isAdmin)
+        if (canAdjust)
             _gridBatches.CellDoubleClick += (_, e) =>
             {
                 if (e.RowIndex < 0) return;
                 OpenQuantityDialog(_gridBatches.Rows[e.RowIndex].Cells["Id"].Value?.ToString());
             };
-        GridCopyHelper.Attach(_gridBatches, openOnDoubleClick: !isAdmin, "ExpiryDate", "UnitCost");
+        GridCopyHelper.Attach(_gridBatches, openOnDoubleClick: !canAdjust, "ExpiryDate", "UnitCost");
 
         var batchHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Color.White, RightToLeft = RightToLeft.No };
         batchHost.Controls.Add(_gridBatches);
@@ -173,12 +175,12 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         details.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         details.RowStyles.Add(new RowStyle(SizeType.Absolute, _lblSelected.Font.Height * 2 + 6));
         details.RowStyles.Add(new RowStyle(SizeType.Absolute, _lblFacts.Font.Height * 4 + 10));
-        details.RowStyles.Add(new RowStyle(SizeType.Absolute, isAdmin ? 2 * ActionRowHeight : 0));
+        details.RowStyles.Add(new RowStyle(SizeType.Absolute, canAdjust ? (canEdit ? 2 : 1) * ActionRowHeight : 0));
         details.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         details.Controls.Add(_lblSelected, 0, 0);
         details.Controls.Add(_lblFacts, 0, 1);
-        if (isAdmin)
-            details.Controls.Add(BuildSelectedActions(), 0, 2);
+        if (canAdjust)
+            details.Controls.Add(BuildSelectedActions(canEdit), 0, 2);
         details.Controls.Add(batchHost, 0, 3);
 
         var detailCard = AppTheme.CreateCardPanel(new Padding(12));
@@ -207,13 +209,14 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         GridPageScrollHost.Wrap(this, null, _gridMedicines, _gridBatches);
     }
 
-    private TableLayoutPanel BuildSelectedActions()
+    private TableLayoutPanel BuildSelectedActions(bool canEdit)
     {
-        var actions = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = 2, BackColor = Color.White, RightToLeft = RightToLeft.No };
-        KryptonButton[] buttons = [_btnQty, _btnEdit, _btnDelete, _btnBatch];
+        var actions = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = canEdit ? 2 : 1, BackColor = Color.White, RightToLeft = RightToLeft.No };
+        KryptonButton[] buttons = canEdit ? [_btnQty, _btnEdit, _btnDelete, _btnBatch] : [_btnBatch, _btnQty];
         for (var i = 0; i < 2; i++)
-        {
             actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        for (var i = 0; i < actions.RowCount; i++)
+        {
             actions.RowStyles.Add(new RowStyle(SizeType.Absolute, ActionRowHeight));
         }
         for (var i = 0; i < buttons.Length; i++)

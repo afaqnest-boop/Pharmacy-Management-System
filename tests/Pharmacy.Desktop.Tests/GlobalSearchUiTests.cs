@@ -19,6 +19,7 @@ public sealed class GlobalSearchUiTests
             var medicine = Stock(services, "بنادول");
             Stock(services, "أموكسيسيلين");
             using var main = Show(services);
+            main.NavigateTo(AppNavKeys.Pos);
             Assert.True(main.PressShortcutForTests(Keys.Control | Keys.K));
             var search = main.OpenSearchForTests();
             search.KeepOpenForTests = true;
@@ -33,6 +34,42 @@ public sealed class GlobalSearchUiTests
             search.PressForTests(Keys.Enter);
             WaitFor(() => search.IsDisposed && main.ActiveScreenForTests == AppNavKeys.Inventory);
             WaitFor(() => ((InventoryControl)main.ScreenForTests).SelectedMedicineIdForTests == medicine.Id);
+            main.Close();
+        });
+    }
+
+    [Fact]
+    public void Dashboard_IsOnlyTheSearchBox_ResultsDropUnderIt_AndOpen()
+    {
+        Run(services =>
+        {
+            var medicine = Stock(services, "بنادول");
+            using var main = Show(services);
+            Assert.Equal(AppNavKeys.Dashboard, main.ActiveScreenForTests);
+            var dashboard = Assert.IsType<DashboardControl>(main.ScreenForTests);
+            var search = dashboard.Search;
+            Assert.Same(search, Assert.Single(dashboard.Controls.Cast<Control>()));
+            Assert.False(search.ResultsVisibleForTests);
+            Assert.InRange(search.BoxForTests.Left + search.BoxForTests.Width / 2, search.Width / 2 - 1, search.Width / 2 + 1);
+
+            // The shortcut stays on the page instead of opening the window.
+            Assert.True(main.PressShortcutForTests(Keys.Control | Keys.K));
+            Assert.Null(main.OpenSearchForTests());
+
+            search.TypeForTests("نادول");
+            Assert.True(search.ResultsVisibleForTests);
+            WaitFor(() => !search.IsSearching);
+            Assert.Equal(medicine.Id, search.ListForTests.Selected?.Id);
+            search.PressForTests(Keys.Escape);
+            Assert.False(search.ResultsVisibleForTests);
+
+            search.TypeForTests("نادول");
+            search.PressForTests(Keys.Enter);
+            WaitFor(() => main.ActiveScreenForTests == AppNavKeys.Inventory);
+            WaitFor(() => ((InventoryControl)main.ScreenForTests).SelectedMedicineIdForTests == medicine.Id);
+
+            main.NavigateTo(AppNavKeys.Dashboard);
+            Assert.False(search.ResultsVisibleForTests);
             main.Close();
         });
     }
@@ -162,6 +199,7 @@ public sealed class GlobalSearchUiTests
             using var form = new GlobalSearchForm((text, _, _) => text switch
             {
                 "خطأ" => Task.FromException<GlobalSearchResponse>(new InvalidOperationException("x")),
+                "معطل" => Task.FromException<GlobalSearchResponse>(new UnauthorizedAccessException("x")),
                 "فارغ" => Task.FromResult(GlobalSearchResponse.Empty),
                 _ => Task.FromResult(Response("ok"))
             });
@@ -173,6 +211,9 @@ public sealed class GlobalSearchUiTests
             form.TypeForTests("خطأ");
             WaitFor(() => !form.IsSearching);
             Assert.Contains("تعذر", form.ListForTests.Message);
+            form.TypeForTests("معطل");
+            WaitFor(() => !form.IsSearching);
+            Assert.Equal("لا يمكنك استخدام البحث", form.ListForTests.Message);
             form.TypeForTests("سليم");
             WaitFor(() => !form.IsSearching);
             Assert.Equal("", form.ListForTests.Message);
@@ -319,10 +360,16 @@ public sealed class GlobalSearchUiTests
     [Theory]
     [InlineData(1100)]
     [InlineData(1360)]
-    public void HeaderEntry_FitsBesideTheTitle(int width)
+    public void HeaderEntry_IsForUsersWithoutTheDashboard_AndFitsBesideTheTitle(int width)
     {
         Run(services =>
         {
+            using (var admin = Show(services))
+            {
+                Assert.False(Assert.Single(Flatten(admin).OfType<SearchEntry>()).Visible);
+                admin.Close();
+            }
+            services.CurrentUser = services.Users.Create("pos-only", "1234", "كاشير", UserRoles.Cashier, allowedTabs: AppNavKeys.Pos, actingUserId: services.CurrentUser!.Id);
             using var main = Show(services);
             main.WindowState = FormWindowState.Normal;
             main.Width = width;
@@ -330,7 +377,7 @@ public sealed class GlobalSearchUiTests
             var entry = Assert.Single(Flatten(main).OfType<SearchEntry>());
             Assert.True(entry.Visible);
             Assert.True(entry.Right <= entry.Parent!.ClientSize.Width);
-            foreach (var other in entry.Parent.Controls.Cast<Control>().Where(c => c != entry))
+            foreach (var other in entry.Parent.Controls.Cast<Control>().Where(c => c != entry && c.Visible))
                 Assert.False(entry.Bounds.IntersectsWith(other.Bounds), other.Name);
             main.Close();
         });

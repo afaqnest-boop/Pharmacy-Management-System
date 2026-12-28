@@ -393,7 +393,7 @@ public sealed class MedicineRepository
 
         return _uow.ExecuteImmediate((conn, tx) =>
         {
-            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.InventoryWrite);
+            var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.StockAdjust);
             var now = UtcClock.NowIso();
             var (pharmacyId, deviceId, _) = SqliteUnitOfWork.GetSyncIdentity(conn, tx);
             var cleanBatch = string.IsNullOrWhiteSpace(batchNumber) ? $"B-{DateTime.UtcNow:yyyyMMdd}" : batchNumber.Trim();

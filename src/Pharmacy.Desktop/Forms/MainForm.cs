@@ -317,6 +317,7 @@ public sealed partial class MainForm : Form
         AddNavSection(_navPanel, "inventory");
         AddNav(_navPanel, AppNavKeys.Inventory, "\uE8F1", "المخزون");
         AddNav(_navPanel, AppNavKeys.InventoryCount, "\uE9D9", "الجرد");
+        AddNav(_navPanel, AppNavKeys.SaleShortages, "\uE9F3", "تسوية النقص");
 
         AddNavSection(_navPanel, "purchasing");
         AddNav(_navPanel, AppNavKeys.Purchases, "\uE7B8", "المشتريات");
@@ -392,7 +393,7 @@ public sealed partial class MainForm : Form
         _lblPageTitle.Height = _lblPageTitle.Font.Height + 8;
         _lblPageSubtitle = new Label
         {
-            Text = "ملخص تشغيل الصيدلية",
+            Text = "ابحث في كل سجلات الصيدلية",
             Font = AppTheme.FontRegular(11f),
             ForeColor = AppTheme.TextMuted,
             RightToLeft = RightToLeft.No,
@@ -417,7 +418,7 @@ public sealed partial class MainForm : Form
         _lblDate.Height = _lblDate.Font.Height + 4;
         _lblUserRole = new Label
         {
-            Text = _services.CurrentUser?.Role == UserRoles.Admin ? "مدير النظام" : "كاشير",
+            Text = UserRoles.Title(_services.CurrentUser?.Role),
             Font = AppTheme.FontRegular(10.5f),
             ForeColor = AppTheme.PrimaryDark,
             RightToLeft = RightToLeft.No,
@@ -522,12 +523,17 @@ public sealed partial class MainForm : Form
         if (_header is null || _statusBar is null || _btnHelp is null)
             return;
 
+        // The search bar lives on the dashboard; the header keeps one only for users who cannot open it.
+        var showsSearch = !CanOpenNav(AppNavKeys.Dashboard);
+        _searchEntry.Visible = showsSearch;
         _searchEntry.Compact = _header.ClientSize.Width < 1000;
-        _helpHost.Width = _btnHelp.Width + _bell.Width + _searchEntry.Width + 40;
+        var showsBell = NotificationRules.IsGranted(_services.CurrentUser);
+        _bell.Visible = showsBell;
+        _helpHost.Width = _btnHelp.Width + (showsBell ? _bell.Width + 8 : 0) + (showsSearch ? _searchEntry.Width + 8 : 0) + 24;
         _btnHelp.Left = 12;
         _btnHelp.Top = Math.Max(0, (_helpHost.ClientSize.Height - _btnHelp.Height) / 2);
         _bell.Location = new Point(_btnHelp.Right + 8, Math.Max(0, (_helpHost.ClientSize.Height - _bell.Height) / 2));
-        _searchEntry.Location = new Point(_bell.Right + 8, Math.Max(0, (_helpHost.ClientSize.Height - _searchEntry.Height) / 2));
+        _searchEntry.Location = new Point((showsBell ? _bell : (Control)_btnHelp).Right + 8, Math.Max(0, (_helpHost.ClientSize.Height - _searchEntry.Height) / 2));
         var profileText = Math.Max(MeasureLabel(_lblUserName), Math.Max(MeasureLabel(_lblUserRole), MeasureLabel(_lblDate)));
         _profileHost.Width = profileText + 12;
         var profileBlock = _lblUserName.Height + _lblUserRole.Height + _lblDate.Height;
@@ -766,6 +772,7 @@ public sealed partial class MainForm : Form
     {
         ApplyNavLayout();
         ApplyMenuPermissions();
+        LayoutChrome();
         _services.Notifications.RequestRefresh();
         if (!string.IsNullOrEmpty(_activeKey) && !CanOpenNav(_activeKey))
         {
@@ -834,7 +841,7 @@ public sealed partial class MainForm : Form
 
         (_lblPageTitle.Text, _lblPageSubtitle.Text) = key switch
         {
-            "dashboard" => ("لوحة التحكم", "ملخص تشغيل الصيدلية"),
+            "dashboard" => ("لوحة التحكم", "ابحث في كل سجلات الصيدلية"),
             "pos" => ("نقطة البيع", "مسح الباركود أو البحث عن الدواء"),
             "sales-log" => ("سجل المبيعات", "البحث في الفواتير وعرض تفاصيلها وإعادة طباعتها"),
             "quick-return" => ("مرتجع سريع", "إرجاع أصناف مدفوعة بالكامل مع خصم دين اختياري"),
@@ -842,6 +849,7 @@ public sealed partial class MainForm : Form
             "customer-debt-collection" => ("تحصيل ديون العملاء", "تحصيل الدين المستحق دون اختيار فاتورة"),
             "inventory" => ("المخزون", "الأدوية والتشغيلات والصلاحية"),
             "inventory-count" => ("الجرد", "مطابقة الكمية الدفترية مع الفعلي وتسوية الفروقات"),
+            "sale-shortages" => ("تسوية النقص", "مبيعات تجاوزت الرصيد وتحتاج تشغيلة"),
             "purchases" => ("المشتريات", "فواتير الشراء وتوريد المخزون"),
             "purchase-return" => ("مرتجع للموردين", "اختيار فاتورة مشتريات ثم تسجيل المرتجع من تفاصيلها"),
             "customers" => ("العملاء", "حسابات العملاء والديون والدفعات"),
@@ -851,7 +859,7 @@ public sealed partial class MainForm : Form
             "accounting" => ("المحاسبة", "القوائم المالية وميزان المراجعة وسلامة القيود"),
             "users" => ("المستخدمون", "الحسابات والصلاحيات وسجل النشاط"),
             "settings" => ("الإعدادات", "الصيدلية والمزامنة والنسخ الاحتياطي"),
-            _ => ("لوحة التحكم", "ملخص تشغيل الصيدلية")
+            _ => ("لوحة التحكم", "ابحث في كل سجلات الصيدلية")
         };
         var titleSize = key == "settings" ? 18f : 16f;
         _lblPageTitle.Font = AppTheme.FontHeading(titleSize);
@@ -866,7 +874,7 @@ public sealed partial class MainForm : Form
         {
             screen = screenKey switch
             {
-                "dashboard" => new DashboardControl(_services, NavigateTo),
+                "dashboard" => CreateDashboard(),
                 "pos" => new PosControl(_services),
                 "sales-log" => new SalesHistoryPanel(_services),
                 "quick-return" => new QuickSaleReturnControl(_services),
@@ -874,6 +882,7 @@ public sealed partial class MainForm : Form
                 "customer-debt-collection" => new CustomerDebtCollectionControl(_services),
                 "inventory" => new InventoryControl(_services),
                 "inventory-count" => new InventoryCountControl(_services),
+                "sale-shortages" => new SaleShortagesControl(_services),
                 "purchases" => new PurchasesControl(_services),
                 "purchase-return" => new SupplierReturnControl(_services),
                 "suppliers" => new SuppliersControl(_services),
@@ -883,7 +892,7 @@ public sealed partial class MainForm : Form
                 "accounting" => new AccountingControl(_services),
                 "users" => new UsersControl(_services),
                 "settings" => new SettingsControl(_services, RefreshBrandHeader),
-                _ => new DashboardControl(_services, NavigateTo)
+                _ => CreateDashboard()
             };
             // Start at the final size, so the screen is not laid out once at its default size and again when shown.
             screen.Size = _contentHost.DisplayRectangle.Size;
@@ -1434,6 +1443,8 @@ public sealed partial class MainForm : Form
 
     private void ShowNotificationPopup()
     {
+        if (!NotificationRules.IsGranted(_services.CurrentUser))
+            return;
         if (_notificationPopup is null)
         {
             _notificationPopup = new NotificationPopup();
@@ -1489,6 +1500,8 @@ public sealed partial class MainForm : Form
 
     private void OpenNotificationCenter()
     {
+        if (!NotificationRules.IsGranted(_services.CurrentUser))
+            return;
         Notification? chosen;
         using (var center = new NotificationCenterForm(_services))
         {

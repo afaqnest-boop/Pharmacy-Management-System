@@ -36,7 +36,8 @@ public sealed class CashboxService
     public DailyCashSummary GetDailyCashSummary(DateTime day) => _reports.GetDailyCashSummary(day);
     public List<ChannelTotalRow> GetNonCashSummary(DateTime from, DateTime to) => _reports.GetNonCashSummary(from, to);
     public List<EmployeeCashRow> GetEmployeeCashAccountability(DateTime from, DateTime to) => _reports.GetEmployeeCashAccountability(from, to);
-    public CashStatement GetStatement(ReportPeriod period) => _cashbox.GetStatement(period);
+    public CashStatement GetStatement(ReportPeriod period, string? foreignCashAccountId = null) =>
+        _cashbox.GetStatement(period, foreignCashAccountId: foreignCashAccountId);
     public IncomeStatement GetIncomeStatement(ReportPeriod period) => _reports.GetIncomeStatement(period);
     public List<LedgerLineRow> GetAccountLedger(string code, ReportPeriod period) => _reports.GetAccountLedger(code, period);
     public long GetAccountOpeningMinor(string code, ReportPeriod period) => _reports.GetAccountOpeningMinor(code, period);

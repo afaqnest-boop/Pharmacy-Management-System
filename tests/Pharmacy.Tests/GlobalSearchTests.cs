@@ -251,7 +251,7 @@ public sealed class GlobalSearchTests
         var before = (Text(fx, data), Text(fx, documents), Text(fx, columns));
 
         var triggers = Text(fx, "SELECT group_concat('DROP TRIGGER ' || name, ';') FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'TR_Search%';");
-        Exec(fx, triggers + "; DROP TABLE SearchIndex; DROP TABLE SearchDocuments; DELETE FROM SchemaMigrations WHERE Version = 37;");
+        Exec(fx, triggers + "; DROP TABLE SearchIndex; DROP TABLE SearchDocuments; DELETE FROM SchemaMigrations WHERE Version >= 37;");
         fx.Initializer.Initialize();
         fx.Initializer.Initialize();
 
@@ -261,6 +261,23 @@ public sealed class GlobalSearchTests
     }
 
     // ── Permissions ─────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Medicine_StockLevel_IsShownToTheAdminOnly()
+    {
+        using var fx = new TestDatabaseFixture();
+        var med = fx.SaveMedicine(new Medicine { ArabicName = "دواء الرصيد", SalePriceMinor = 800, IsActive = true });
+        fx.AdjustBatch(med.Id, "LOT", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"), 7, 400, StockMovementTypes.Adjustment);
+        var admin = fx.Users.Authenticate("admin", "1234")!;
+
+        async Task<GlobalSearchResult> Find(User user) =>
+            Assert.Single(Assert.Single((await Search(fx, "دواء الرصيد", user, SearchKinds.Medicine)).Groups).Results);
+
+        Assert.Contains("المتاح 7", (await Find(admin)).Details);
+        var seen = await Find(Cashier(fx, AppNavKeys.CashierDefaults));
+        Assert.DoesNotContain("المتاح", seen.Details);
+        Assert.Equal("", seen.Status);
+    }
 
     [Fact]
     public async Task Cashier_FindsOnlyWhatTheScreensAllow()
@@ -330,6 +347,10 @@ public sealed class GlobalSearchTests
         var service = new GlobalSearchService(fx.Factory);
         Assert.NotNull(service.FindNotification(allowed.Id, sample.Id));
         Assert.Null(service.FindNotification(Cashier(fx, AppNavKeys.Pos).Id, sample.Id));
+        var ungranted = Cashier(fx, AppNavKeys.Inventory);
+        Exec(fx, $"UPDATE Users SET AllowedTabs = 'inventory' WHERE Id = '{ungranted.Id}';");
+        Assert.Empty((await Search(fx, sample.Text, ungranted, SearchKinds.Notification)).Groups);
+        Assert.Null(service.FindNotification(ungranted.Id, sample.Id));
         Exec(fx, "UPDATE Notifications SET State = 'Resolved', ResolvedAtUtc = UpdatedAtUtc;");
         Assert.Empty((await Search(fx, sample.Text, kind: SearchKinds.Notification)).Groups);
     }
@@ -522,7 +543,7 @@ public sealed class GlobalSearchTests
 
     private static User Cashier(TestDatabaseFixture fx, params string[] tabs) =>
         fx.Users.Create("c" + Guid.NewGuid().ToString("N")[..8], "1234", "كاشير", UserRoles.Cashier,
-            allowedTabs: AppNavKeys.Serialize(tabs), actingUserId: fx.Admin.Id);
+            allowedTabs: AppNavKeys.Serialize([.. tabs, AppNavKeys.Notifications]), actingUserId: fx.Admin.Id);
 
     private static void Exec(TestDatabaseFixture fx, string sql)
     {

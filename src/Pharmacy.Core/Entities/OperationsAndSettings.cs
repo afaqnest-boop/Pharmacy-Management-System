@@ -38,6 +38,27 @@ public static class UserRoles
 {
     public const string Admin = "Admin";
     public const string Cashier = "Cashier";
+    public const string Warehouse = "Warehouse";
+    public const string Purchasing = "Purchasing";
+    public const string DebtCollector = "DebtCollector";
+    public const string AssistantManager = "AssistantManager";
+
+    /// <summary>In the order the manager chooses from. What each may do is in <c>OperationAuthorization</c>.</summary>
+    public static readonly (string Key, string Title)[] All =
+    [
+        (Cashier, "كاشير"),
+        (Warehouse, "أمين مخازن"),
+        (Purchasing, "موظف مشتريات"),
+        (DebtCollector, "محصّل ديون"),
+        (AssistantManager, "مدير ثانوي"),
+        (Admin, "مدير النظام")
+    ];
+
+    /// <summary>The stored spelling of a role. Anything unknown is the least trusted one.</summary>
+    public static string Normalize(string? role) =>
+        All.FirstOrDefault(r => string.Equals(r.Key, role, StringComparison.OrdinalIgnoreCase)).Key ?? Cashier;
+
+    public static string Title(string? role) => All.First(r => r.Key == Normalize(role)).Title;
 }
 
 /// <summary>Sidebar navigation keys used for per-user tab permissions.</summary>
@@ -51,6 +72,8 @@ public static class AppNavKeys
     public const string DebtCollection = "customer-debt-collection";
     public const string Inventory = "inventory";
     public const string InventoryCount = "inventory-count";
+    /// <summary>Sales beyond the book stock. Granted by the manager only; no other role has it by default.</summary>
+    public const string SaleShortages = "sale-shortages";
     public const string Customers = "customers";
     public const string Purchases = "purchases";
     public const string PurchaseReturn = "purchase-return";
@@ -60,6 +83,8 @@ public static class AppNavKeys
     public const string Accounting = "accounting";
     public const string Users = "users";
     public const string Settings = "settings";
+    /// <summary>A permission without a screen: the bell, the alerts and the notifications in search.</summary>
+    public const string Notifications = "notifications";
 
     /// <summary>
     /// Canonical sidebar / permissions order (top→bottom): pinned → sales → customers/cash → inventory → purchasing → admin.
@@ -76,6 +101,7 @@ public static class AppNavKeys
         (Cashbox, "الصندوق"),
         (Inventory, "المخزون"),
         (InventoryCount, "الجرد"),
+        (SaleShortages, "تسوية النقص"),
         (Purchases, "المشتريات"),
         (PurchaseReturn, "مرتجع للموردين"),
         (Suppliers, "الموردون"),
@@ -85,19 +111,45 @@ public static class AppNavKeys
         (Settings, "الإعدادات")
     ];
 
+    /// <summary>Everything a user can be granted: the screens, then the permissions that are not screens.</summary>
+    public static readonly (string Key, string Title)[] Permissions = [.. All, (Notifications, "الإشعارات")];
+
     /// <summary>Always visible above the collapsible sections.</summary>
     public static readonly string[] PinnedKeys = [Dashboard, Pos];
     public static readonly string[] SalesKeys = [SalesLog, QuickReturn, ReturnsLog];
     public static readonly string[] CustomersCashKeys = [Customers, DebtCollection, Cashbox];
-    public static readonly string[] InventoryKeys = [Inventory, InventoryCount];
+    public static readonly string[] InventoryKeys = [Inventory, InventoryCount, SaleShortages];
     public static readonly string[] PurchasingKeys = [Purchases, PurchaseReturn, Suppliers];
     public static readonly string[] AdminKeys = [Reports, Accounting, Users, Settings];
 
     public static readonly string[] AdminDefaults =
-        All.Select(x => x.Key).ToArray();
+        Permissions.Select(x => x.Key).ToArray();
 
+    /// <summary>Also what an account without stored tabs may open, so removing a key here takes it from existing users.</summary>
     public static readonly string[] CashierDefaults =
-        [Dashboard, Pos, SalesLog, QuickReturn, ReturnsLog, DebtCollection, Customers, Cashbox, Inventory, InventoryCount];
+        [Dashboard, Pos, SalesLog, QuickReturn, ReturnsLog, DebtCollection, Customers, Cashbox, Inventory, InventoryCount, Notifications];
+
+    /// <summary>Ticked for a new cashier. Stock quantities are left for the manager to grant.</summary>
+    public static readonly string[] NewCashierDefaults = CashierDefaults.Except([Inventory, InventoryCount]).ToArray();
+
+    public static readonly string[] WarehouseDefaults = [Dashboard, Inventory, InventoryCount, Notifications];
+    public static readonly string[] PurchasingDefaults = [Dashboard, Purchases, PurchaseReturn, Suppliers, Notifications];
+    public static readonly string[] DebtCollectorDefaults = [Dashboard, DebtCollection, Cashbox, Notifications];
+    public static readonly string[] AssistantManagerDefaults = AdminDefaults.Except([SaleShortages, Accounting, Users, Settings]).ToArray();
+
+    public static string[] DefaultsForRole(string? role) => UserRoles.Normalize(role) switch
+    {
+        UserRoles.Admin => AdminDefaults,
+        UserRoles.AssistantManager => AssistantManagerDefaults,
+        UserRoles.Warehouse => WarehouseDefaults,
+        UserRoles.Purchasing => PurchasingDefaults,
+        UserRoles.DebtCollector => DebtCollectorDefaults,
+        _ => CashierDefaults
+    };
+
+    /// <summary>What the user editor ticks when a role is chosen.</summary>
+    public static string[] NewUserDefaults(string? role) =>
+        UserRoles.Normalize(role) == UserRoles.Cashier ? NewCashierDefaults : DefaultsForRole(role);
 
     public static string Serialize(IEnumerable<string> keys) =>
         string.Join(",", keys.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct(StringComparer.OrdinalIgnoreCase));
@@ -112,6 +164,9 @@ public static class AppNavKeys
         return set;
     }
 
+    public static bool HasScreen(IEnumerable<string> keys) =>
+        keys.Any(key => All.Any(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase)));
+
     public static HashSet<string> ResolveFor(User? user)
     {
         if (user is null)
@@ -122,13 +177,11 @@ public static class AppNavKeys
         if (parsed.Count > 0)
             return parsed;
 
-        return user.Role == UserRoles.Admin
-            ? new HashSet<string>(AdminDefaults, StringComparer.OrdinalIgnoreCase)
-            : new HashSet<string>(CashierDefaults, StringComparer.OrdinalIgnoreCase);
+        return new HashSet<string>(DefaultsForRole(user.Role), StringComparer.OrdinalIgnoreCase);
     }
 
     public static string DefaultsCsvForRole(string role) =>
-        Serialize(role == UserRoles.Admin ? AdminDefaults : CashierDefaults);
+        Serialize(DefaultsForRole(role));
 }
 
 public sealed class User
@@ -173,4 +226,6 @@ public sealed class PharmacySettings
     public int ExpiryAlertDays { get; set; } = Sales.SaleAlertRules.DefaultExpiryAlertDays;
     public decimal DiscountAlertPercent { get; set; } = Sales.SaleAlertRules.DefaultDiscountAlertPercent;
     public string CreditLimitMode { get; set; } = Sales.CustomerCreditRules.ModeWarn;
+    /// <summary>Most units one sale may take beyond the book stock of a medicine; zero forbids it.</summary>
+    public int MaxSaleShortageQuantity { get; set; } = Sales.SaleShortageRules.DefaultMaxQuantity;
 }

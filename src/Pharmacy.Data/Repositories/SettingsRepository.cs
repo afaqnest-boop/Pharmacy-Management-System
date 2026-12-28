@@ -64,7 +64,8 @@ public sealed class SettingsRepository
             LastAutoBackupDate = Get("LastAutoBackupDate"),
             ExpiryAlertDays = SaleAlertRules.ParseExpiryAlertDays(Get("ExpiryAlertDays")),
             DiscountAlertPercent = SaleAlertRules.ParseDiscountAlertPercent(Get("DiscountAlertPercent")),
-            CreditLimitMode = CustomerCreditRules.NormalizeMode(Get("CreditLimitMode"))
+            CreditLimitMode = CustomerCreditRules.NormalizeMode(Get("CreditLimitMode")),
+            MaxSaleShortageQuantity = SaleShortageRules.ParseMaxQuantity(Get(SaleShortageRules.MaxQuantitySettingKey))
         };
     }
 
@@ -81,6 +82,7 @@ public sealed class SettingsRepository
             .Text("نسبة تنبيه الخصم", Number(before.DiscountAlertPercent), Number(after.DiscountAlertPercent))
             .Text("أيام تنبيه الصلاحية", Number(before.ExpiryAlertDays), Number(after.ExpiryAlertDays))
             .Text("تجاوز حد الائتمان", CustomerCreditRules.DescribeMode(before.CreditLimitMode), CustomerCreditRules.DescribeMode(after.CreditLimitMode))
+            .Text("أقصى نقص في البيع", Number(before.MaxSaleShortageQuantity), Number(after.MaxSaleShortageQuantity))
             .Text("المزامنة", OnOff(before.SyncEnabled), OnOff(after.SyncEnabled))
             .Text("خادم السحابة", HostOf(before.CloudBaseUrl), HostOf(after.CloudBaseUrl))
             .Touched("مفتاح السحابة", before.CloudApiToken, after.CloudApiToken)
@@ -138,6 +140,8 @@ public sealed class SettingsRepository
             Upsert(conn, tx, "DiscountAlertPercent",
                 SaleAlertRules.NormalizeDiscountAlertPercent(settings.DiscountAlertPercent).ToString(CultureInfo.InvariantCulture), false, now);
             Upsert(conn, tx, "CreditLimitMode", CustomerCreditRules.NormalizeMode(settings.CreditLimitMode), false, now);
+            Upsert(conn, tx, SaleShortageRules.MaxQuantitySettingKey,
+                SaleShortageRules.NormalizeMaxQuantity(settings.MaxSaleShortageQuantity).ToString(CultureInfo.InvariantCulture), false, now);
 
             using var syncCmd = conn.CreateCommand();
             syncCmd.Transaction = tx;

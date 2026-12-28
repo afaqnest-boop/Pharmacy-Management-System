@@ -89,7 +89,7 @@ public sealed class UserRepository
         string? actingUserId = null)
     {
         ValidateUserFields(username, fullName, password, requirePassword: true);
-        var normalizedRole = role == UserRoles.Admin ? UserRoles.Admin : UserRoles.Cashier;
+        var normalizedRole = UserRoles.Normalize(role);
         var tabs = NormalizeAllowedTabs(normalizedRole, allowedTabs);
 
         return _uow.ExecuteImmediate((conn, tx) =>
@@ -167,7 +167,7 @@ public sealed class UserRepository
         if (!string.IsNullOrWhiteSpace(newPassword) && newPassword.Length < MinPasswordLength)
             throw new ArgumentException($"كلمة المرور يجب أن تكون {MinPasswordLength} أحرف على الأقل.");
 
-        var normalizedRole = role == UserRoles.Admin ? UserRoles.Admin : UserRoles.Cashier;
+        var normalizedRole = UserRoles.Normalize(role);
         var tabs = NormalizeAllowedTabs(normalizedRole, allowedTabs);
 
         _uow.ExecuteImmediate((conn, tx) =>
@@ -254,13 +254,13 @@ public sealed class UserRepository
         });
     }
 
-    private static string RoleLabel(string role) => role == UserRoles.Admin ? "مدير" : "كاشير";
+    private static string RoleLabel(string role) => UserRoles.Title(role);
 
     private static void AddTabChanges(ActivityChanges changes, string? before, string? after)
     {
         var (old, now) = (AppNavKeys.Parse(before), AppNavKeys.Parse(after));
-        var granted = AppNavKeys.All.Where(x => now.Contains(x.Key) && !old.Contains(x.Key)).Select(x => x.Title).ToList();
-        var revoked = AppNavKeys.All.Where(x => old.Contains(x.Key) && !now.Contains(x.Key)).Select(x => x.Title).ToList();
+        var granted = AppNavKeys.Permissions.Where(x => now.Contains(x.Key) && !old.Contains(x.Key)).Select(x => x.Title).ToList();
+        var revoked = AppNavKeys.Permissions.Where(x => old.Contains(x.Key) && !now.Contains(x.Key)).Select(x => x.Title).ToList();
         if (granted.Count > 0)
             changes.Add($"صلاحيات مضافة: {string.Join(" + ", granted)}");
         if (revoked.Count > 0)
@@ -310,11 +310,11 @@ public sealed class UserRepository
             return AppNavKeys.DefaultsCsvForRole(role);
 
         // Keep only known keys the role may hold (admin-only tabs are dropped for other roles).
-        var known = AppNavKeys.All.Select(x => x.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var known = AppNavKeys.Permissions.Select(x => x.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         parsed.RemoveWhere(k => !known.Contains(k) || !AccessPolicy.IsTabAssignableTo(role, k));
-        if (parsed.Count == 0)
+        if (!AppNavKeys.HasScreen(parsed))
             return AppNavKeys.DefaultsCsvForRole(role);
-        return AppNavKeys.Serialize(AppNavKeys.All.Select(x => x.Key).Where(parsed.Contains));
+        return AppNavKeys.Serialize(AppNavKeys.Permissions.Select(x => x.Key).Where(parsed.Contains));
     }
 
     private static string? NormalizeJob(string? jobDescription)

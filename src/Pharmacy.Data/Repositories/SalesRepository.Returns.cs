@@ -92,7 +92,7 @@ public sealed partial class SalesRepository
             foreach (var portion in calculation.Portions)
             {
                 var line = linesById[portion.SaleItemId];
-                if (string.IsNullOrWhiteSpace(line.BatchId) || line.BatchMissing)
+                if (line.BatchMissing)
                     throw new InvalidOperationException(ReturnMissingBatchMessage);
                 items.Add(new SaleReturnRecordItem
                 {
@@ -235,9 +235,9 @@ public sealed partial class SalesRepository
         using (var cmd = conn.CreateCommand())
         {
             cmd.Transaction = tx;
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT si.Id, si.MedicineId, m.ArabicName, si.BatchId, b.BatchNumber, b.ExpiryDate,
-                       si.Quantity, si.LineTotalMinor, si.UnitCostMinor, b.Id
+                       si.Quantity, si.LineTotalMinor, si.UnitCostMinor, b.Id, {OpenShortageSql("si.Id")}
                 FROM SaleItems si
                 INNER JOIN Medicines m ON m.Id = si.MedicineId
                 LEFT JOIN MedicineBatches b ON b.Id = si.BatchId
@@ -262,7 +262,7 @@ public sealed partial class SalesRepository
                     SoldQuantity = reader.GetInt32(6),
                     LineTotalMinor = reader.GetInt64(7),
                     UnitCostMinor = reader.GetInt64(8),
-                    BatchMissing = batchId is not null && !batchFound,
+                    BatchMissing = !batchFound && (batchId is not null || reader.GetInt32(10) == 0),
                     BatchExpired = batchFound && expiry is not null
                         && string.CompareOrdinal(expiry, today) < 0
                 });
@@ -383,7 +383,14 @@ public sealed partial class SalesRepository
         string now,
         List<StockMovement> movements)
     {
-        var batchId = item.BatchId ?? throw new InvalidOperationException(ReturnMissingBatchMessage);
+        if (item.BatchId is not { } batchId)
+        {
+            // Never deducted: units put back on the shelf shrink the shortage, damaged ones leave it as it is.
+            if (item.Disposition == SaleReturnDispositions.Resellable)
+                ReturnToShortage(conn, tx, item.SaleItemId, item.Quantity, ReturnMissingBatchMessage);
+            return;
+        }
+
         if (item.Disposition == SaleReturnDispositions.Resellable)
         {
             AddBatchQuantity(conn, tx, batchId, item.Quantity, now);

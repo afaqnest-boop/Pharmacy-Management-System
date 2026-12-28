@@ -17,17 +17,32 @@ public sealed partial class MainForm
     {
         if (_services.CurrentUser is null)
             return;
+        // The dashboard is the search page itself.
+        if (_activeKey == AppNavKeys.Dashboard && _screens.GetValueOrDefault(_activeKey) is DashboardControl dashboard)
+        {
+            dashboard.Search.FocusText();
+            return;
+        }
         if (_searchForm is { IsDisposed: false })
         {
             _searchForm.FocusText();
             return;
         }
-        _searchForm = new GlobalSearchForm((text, kind, cancellation) =>
-            _services.Search.SearchAsync(
-                new GlobalSearchRequest(_services.RequireUserId(), text, kind, _services.CurrentSettings.CurrencySymbol), cancellation));
+        _searchForm = new GlobalSearchForm(SearchAsync);
         // After the window is gone, so that a dialog opened from here belongs to this one.
         _searchForm.ResultChosen += result => BeginInvoke(() => OpenSearchResult(result));
         _searchForm.ShowOver(this);
+    }
+
+    private Task<GlobalSearchResponse> SearchAsync(string text, string? kind, CancellationToken cancellation) =>
+        _services.Search.SearchAsync(
+            new GlobalSearchRequest(_services.RequireUserId(), text, kind, _services.CurrentSettings.CurrencySymbol), cancellation);
+
+    private DashboardControl CreateDashboard()
+    {
+        var dashboard = new DashboardControl(SearchAsync);
+        dashboard.ResultChosen += result => BeginInvoke(() => OpenSearchResult(result));
+        return dashboard;
     }
 
     private void OpenSearchResult(GlobalSearchResult result)

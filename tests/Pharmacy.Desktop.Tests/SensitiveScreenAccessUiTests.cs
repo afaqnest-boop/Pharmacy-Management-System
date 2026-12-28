@@ -100,6 +100,21 @@ public sealed class SensitiveScreenAccessUiTests
                 Assert.False(editor.IsTabChecked(key));
             }
             Assert.True(editor.IsTabEnabled(AppNavKeys.Pos));
+            // The manager grants these on purpose; notifications can be granted or taken away like a tab.
+            foreach (var key in new[] { AppNavKeys.Inventory, AppNavKeys.InventoryCount })
+            {
+                Assert.True(editor.IsTabEnabled(key));
+                Assert.False(editor.IsTabChecked(key));
+            }
+            Assert.True(editor.IsTabEnabled(AppNavKeys.Notifications));
+            Assert.True(editor.IsTabChecked(AppNavKeys.Notifications));
+
+            foreach (var (role, _) in UserRoles.All)
+            {
+                editor.SetRoleForTests(role);
+                Assert.Equal(AppNavKeys.NewUserDefaults(role).Order(), AppNavKeys.Permissions.Select(x => x.Key).Where(editor.IsTabChecked).Order());
+                Assert.All(AppNavKeys.Permissions, x => Assert.Equal(AccessPolicy.IsTabAssignableTo(role, x.Key), editor.IsTabEnabled(x.Key)));
+            }
 
             editor.SetRoleForTests(UserRoles.Admin);
             foreach (var key in Sensitive)
@@ -136,6 +151,34 @@ public sealed class SensitiveScreenAccessUiTests
             var noUsers = Assert.Single(services.Users.GetAll(), u => u.Username == "admin-nousers");
             Assert.True(services.Users.CanOpenScreen(noUsers.Id, AppNavKeys.Settings));
             Assert.False(services.Users.CanOpenScreen(noUsers.Id, AppNavKeys.Users));
+        });
+    }
+
+    [Fact]
+    public void InventoryButtons_FollowTheRole_AndASavedRoleIsShownAgain()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            string[] Buttons(string role)
+            {
+                services.CurrentUser = services.Users.Create("inv-" + role, "1234", "موظف", role,
+                    allowedTabs: AppNavKeys.Inventory, actingUserId: admin.Id);
+                using (var editor = new UserEditorForm(services, services.CurrentUser))
+                    Assert.True(editor.IsTabChecked(AppNavKeys.Inventory));
+                using var screen = new InventoryControl(services);
+                return Flatten(screen).OfType<Krypton.Toolkit.KryptonButton>().Select(b => b.Text.Trim('\u200F')).ToArray();
+            }
+
+            var cashier = Buttons(UserRoles.Cashier);
+            Assert.DoesNotContain("تعديل الكمية", cashier);
+            var keeper = Buttons(UserRoles.Warehouse);
+            Assert.Contains("تعديل الكمية", keeper);
+            Assert.DoesNotContain("تعديل البيانات", keeper);
+            Assert.DoesNotContain("+ دواء جديد", keeper);
+            var assistant = Buttons(UserRoles.AssistantManager);
+            Assert.Contains("تعديل الكمية", assistant);
+            Assert.Contains("تعديل البيانات", assistant);
         });
     }
 

@@ -84,7 +84,7 @@ public sealed class SalesCustomersAndPaymentsTests
         var (fx, admin, medicine, _) = ArrangeStock(2);
         using (fx)
         {
-            Assert.ThrowsAny<Exception>(() => fx.Sales.CompleteSale(SaleReq(admin, medicine, 5, 1000, 5000)));
+            Assert.ThrowsAny<Exception>(() => fx.Sales.CompleteSale(SaleReq(admin, medicine, 200, 1000, 200_000)));
             Assert.Equal(2, fx.Medicines.GetById(medicine.Id)!.TotalQuantity);
 
             var expired = fx.SaveMedicine(new Medicine { ArabicName = "Expired Only", SalePriceMinor = 100, IsActive = true, Unit = "علبة" });

@@ -40,6 +40,7 @@ internal static class NotificationScanner
 
         AddExpiry(conn, tx, now.Date, found);
         AddStock(conn, tx, found);
+        AddSaleShortages(conn, tx, found);
         AddCustomerDebts(conn, tx, now, found, Amount);
         AddSupplierBalances(conn, tx, now, found, Amount);
         AddAccounts(conn, tx, found, Amount);
@@ -91,6 +92,20 @@ internal static class NotificationScanner
                     : new NotificationCandidate(NotificationTypes.LowStock, r.GetString(0), NotificationSeverity.Warning,
                         "مخزون منخفض: " + r.GetString(1), $"المتبقي {quantity} حبة، وحد إعادة الطلب {r.GetInt64(2)} حبة."));
             });
+
+    /// <summary>Seen only by those who may settle it, see <see cref="NotificationRules.CanSee"/>.</summary>
+    private static void AddSaleShortages(SqliteConnection conn, SqliteTransaction tx, List<NotificationCandidate> found) =>
+        Read(conn, tx, """
+            SELECT sh.Id, m.ArabicName, sh.OpenQuantity, s.InvoiceNumber, COALESCE(u.FullName, '')
+            FROM SaleShortages sh
+            INNER JOIN Sales s ON s.Id = sh.SaleId
+            INNER JOIN Medicines m ON m.Id = sh.MedicineId
+            LEFT JOIN Users u ON u.Id = s.CashierUserId
+            WHERE sh.OpenQuantity > 0;
+            """,
+            r => found.Add(new NotificationCandidate(NotificationTypes.SaleShortage, r.GetString(0), NotificationSeverity.Warning,
+                "بيع يحتاج تسوية: " + r.GetString(1),
+                $"الكمية الناقصة {r.GetInt64(2)} حبة، الفاتورة {r.GetString(3)}، البائع: {r.GetString(4)}.")));
 
     private static void AddCustomerDebts(
         SqliteConnection conn, SqliteTransaction tx, DateTime now, List<NotificationCandidate> found, Func<long, string> amount)

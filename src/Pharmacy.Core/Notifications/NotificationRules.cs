@@ -9,6 +9,7 @@ public static class NotificationTypes
     public const string NearExpiryBatch = "NearExpiryBatch";
     public const string LowStock = "LowStock";
     public const string OutOfStock = "OutOfStock";
+    public const string SaleShortage = "SaleShortage";
     public const string CustomerDebtsTotal = "CustomerDebtsTotal";
     public const string CustomerDebtOverdue = "CustomerDebtOverdue";
     public const string CustomerCreditExceeded = "CustomerCreditExceeded";
@@ -65,6 +66,7 @@ public static class NotificationRules
         new(NotificationTypes.NearExpiryBatch, NotificationCategories.Inventory, AppNavKeys.Inventory, false),
         new(NotificationTypes.LowStock, NotificationCategories.Inventory, AppNavKeys.Inventory, false),
         new(NotificationTypes.OutOfStock, NotificationCategories.Inventory, AppNavKeys.Inventory, false),
+        new(NotificationTypes.SaleShortage, NotificationCategories.Inventory, AppNavKeys.SaleShortages, false),
         new(NotificationTypes.CustomerDebtsTotal, NotificationCategories.Financial, AppNavKeys.Customers, true),
         new(NotificationTypes.CustomerDebtOverdue, NotificationCategories.Financial, AppNavKeys.DebtCollection, false),
         new(NotificationTypes.CustomerCreditExceeded, NotificationCategories.Financial, AppNavKeys.DebtCollection, false),
@@ -86,8 +88,12 @@ public static class NotificationRules
 
     public static NotificationDefinition? Find(string type) => All.FirstOrDefault(d => d.Type == type);
 
+    /// <summary>The permission itself. What is shown still follows the screens, see <see cref="CanSee"/>.</summary>
+    public static bool IsGranted(User? user) =>
+        AccessPolicy.IsActive(user) && AppNavKeys.ResolveFor(user).Contains(AppNavKeys.Notifications);
+
     public static bool CanSee(User? user, NotificationDefinition definition) =>
-        AccessPolicy.CanOpen(user, definition.Screen) && (!definition.AdminOnly || AccessPolicy.IsAdmin(user));
+        IsGranted(user) && AccessPolicy.CanOpen(user, definition.Screen) && (!definition.AdminOnly || AccessPolicy.IsManager(user));
 
     public static IReadOnlyList<string> VisibleTypes(User? user, string? category = null) =>
         All.Where(d => (category is null || d.Category == category) && CanSee(user, d)).Select(d => d.Type).ToList();

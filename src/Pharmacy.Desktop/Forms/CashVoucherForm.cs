@@ -2,6 +2,7 @@ using Krypton.Toolkit;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Data.Accounting;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -17,6 +18,11 @@ public sealed class CashVoucherForm : KryptonForm
     private readonly KryptonComboBox _account = new();
     private readonly Label _accountIssue = PaymentAccountUi.CreateIssueLabel();
     private readonly List<PaymentAccountOption> _accounts = [];
+    /// <summary>Shown beside the amount when the account is in a foreign currency.</summary>
+    private readonly KryptonNumericUpDown _rate = ExchangeUi.RateBox();
+    private readonly Label _rateCap = new();
+    private readonly Label _baseValue = new();
+    private string? _currency;
     private readonly KryptonTextBox _party = new();
     private readonly KryptonTextBox _description = new();
     private readonly KryptonComboBox _direction = new();
@@ -24,6 +30,8 @@ public sealed class CashVoucherForm : KryptonForm
     private readonly Panel _body = new();
     private readonly Panel _footer = new();
     private readonly List<(Label Caption, Control Input)> _fields = [];
+    /// <summary>Fields side by side, the first one on the right.</summary>
+    private Control[][] _rows = [];
     private readonly int _capH;
     private readonly int _inputH;
     private List<VoucherCategory> _categories = [];
@@ -42,7 +50,8 @@ public sealed class CashVoucherForm : KryptonForm
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool SuppressDialogsForTests { get; set; }
 
-    public CashVoucherForm(AppServices services, string type)
+    /// <param name="financialAccountId">Account to start on, when it can take a cash voucher.</param>
+    public CashVoucherForm(AppServices services, string type, string? financialAccountId = null)
     {
         _services = services;
         _type = type;
@@ -75,10 +84,20 @@ public sealed class CashVoucherForm : KryptonForm
         AppTheme.StyleTextBox(_description, 11f);
         _party.RightToLeft = RightToLeft.Yes;
         _description.RightToLeft = RightToLeft.Yes;
-        _category.DropDownStyle = ComboBoxStyle.DropDownList;
+        // A category that is not in the list can be typed; saving the voucher adds it.
+        _category.DropDownStyle = ComboBoxStyle.DropDown;
+        _category.RightToLeft = RightToLeft.Yes;
+        _category.MaxLength = CashVoucherRules.MaxCategoryLength;
+        _category.AutoCompleteSource = AutoCompleteSource.ListItems;
+        _category.AutoCompleteMode = AutoCompleteMode.Suggest;
         _method.DropDownStyle = ComboBoxStyle.DropDownList;
         _account.DropDownStyle = ComboBoxStyle.DropDownList;
         _method.SelectedIndexChanged += (_, _) => RefreshAccounts();
+        _account.SelectedIndexChanged += (_, _) => FollowAccount();
+        _amount.ValueChanged += (_, _) => ShowBaseValue();
+        _rate.ValueChanged += (_, _) => ShowBaseValue();
+        // Only the manager chooses a rate; the cashier reads the one the manager set.
+        _rate.Enabled = IsAdmin;
         _direction.DropDownStyle = ComboBoxStyle.DropDownList;
         _direction.Items.AddRange(["من الصندوق إلى البنك", "من البنك إلى الصندوق"]);
         _direction.SelectedIndex = 0;
@@ -97,23 +116,30 @@ public sealed class CashVoucherForm : KryptonForm
         _body.Padding = new Padding(24, 16, 24, 12);
         _body.RightToLeft = RightToLeft.No;
         _body.AutoScroll = true;
-        AddField("المبلغ", _amount);
-        if (type != CashVoucherTypes.Transfer)
+        if (AccountSelectorVisible)
         {
-            AddField("التصنيف", _category);
             AddField("طريقة الدفع", _method);
-            if (AccountSelectorVisible)
-            {
-                AddField("الحساب المالي", _account);
-                _body.Controls.Add(_accountIssue);
-            }
+            AddField("الحساب المالي", _account);
+            _body.Controls.Add(_accountIssue);
         }
+        AddField("المبلغ", _amount);
+        StyleCaption(_rateCap, "سعر الصرف");
+        StyleCaption(_baseValue, "");
+        _baseValue.Font = AppTheme.FontBold(10f);
+        _baseValue.ForeColor = AppTheme.TextMuted;
+        _rateCap.Visible = _rate.Visible = _baseValue.Visible = false;
+        _body.Controls.Add(_rateCap);
+        _body.Controls.Add(_rate);
+        _body.Controls.Add(_baseValue);
+        if (type != CashVoucherTypes.Transfer)
+            AddField("التصنيف (اختر أو اكتب)", _category);
         else
-        {
             AddField("اتجاه التحويل", _direction);
-        }
         AddField("الطرف", _party);
         AddField("البيان", _description);
+        _rows = type != CashVoucherTypes.Transfer
+            ? [[_method, _account], [_amount], [_category, _party], [_description]]
+            : [[_amount, _direction], [_party], [_description]];
         _body.Resize += (_, _) => LayoutBody();
 
         const int btnH = 46;
@@ -139,18 +165,21 @@ public sealed class CashVoucherForm : KryptonForm
         AcceptButton = _save;
 
         RefreshAccounts();
-        var needed = 16 + (_fields.Count * (_capH + 6 + _inputH + 14)) + 12 + _footer.Height + 56;
-        ClientSize = new Size(540, Math.Max(480, needed));
+        if (financialAccountId is not null)
+            SelectAccount(financialAccountId);
+        var needed = _body.Padding.Vertical + (_rows.Length * RowHeight) + (AccountSelectorVisible ? _capH + 8 : 0)
+            + _footer.Height + AppTheme.CaptionHeight(11f) + 24;
+        ClientSize = PopupStyle.FormSize(720, needed);
 
         Shown += (_, _) =>
         {
             AppTheme.ApplyFormHeader(this, lightChrome: true);
-            foreach (var (caption, _) in _fields)
-                caption.UseCompatibleTextRendering = true;
             SizeButton(_save, btnH, 140);
             LayoutBody();
             LayoutFooter(btnH);
             RefreshAccounts();
+            PopupStyle.KeepOnScreen(this);
+            LayoutBody();
             _amount.Focus();
         };
     }
@@ -168,12 +197,21 @@ public sealed class CashVoucherForm : KryptonForm
             _ => 0
         };
     }
-    public void SetAccountForTests(string financialAccountId)
+    public void SetRateForTests(decimal rate) => _rate.Value = rate;
+    public (decimal Rate, bool Editable) RateForTests => (_rate.Value, _rate.Enabled);
+    public string BaseValueTextForTests => _baseValue.Text;
+    public void SetAccountForTests(string financialAccountId) => SelectAccount(financialAccountId);
+
+    private void SelectAccount(string financialAccountId)
     {
         var index = _accounts.FindIndex(a => a.Id == financialAccountId);
         if (index >= 0)
             _account.SelectedIndex = index;
     }
+    public void TypeCategoryForTests(string text) => _category.Text = text;
+    public IReadOnlyList<string> CategoryNamesForTests => _categories.Select(c => c.NameAr).ToList();
+    private string TypedCategory => CashVoucherRules.CleanCategoryName(_category.Text);
+
     public void SetCategoryForTests(string nameAr)
     {
         var index = _categories.FindIndex(c => c.NameAr == nameAr);
@@ -190,18 +228,35 @@ public sealed class CashVoucherForm : KryptonForm
         _body.Controls.Add(input);
     }
 
+    private int RowHeight => _capH + 6 + _inputH + 14;
+
+    private Label CaptionOf(Control input) => input == _rate ? _rateCap : _fields.First(f => f.Input == input).Caption;
+
     private void LayoutBody()
     {
         var pad = _body.Padding;
         var x = pad.Left;
         var w = Math.Max(200, _body.ClientSize.Width - pad.Horizontal);
-        var y = pad.Top;
-        foreach (var (caption, input) in _fields)
+        var y = pad.Top + _body.AutoScrollPosition.Y;
+        foreach (var row in _rows)
         {
-            caption.SetBounds(x, y, w, _capH);
-            y += _capH + 6;
-            input.SetBounds(x, y, w, _inputH);
-            y += _inputH + 14;
+            var foreign = row[0] == _amount && _currency is not null;
+            Control[] cells = foreign ? [_amount, _rate] : row;
+            var cellW = (w - (12 * (cells.Length - 1))) / cells.Length;
+            for (var i = 0; i < cells.Length; i++)
+            {
+                var left = x + w - cellW - (i * (cellW + 12));
+                // A long item widens its combo, which would cover the field beside it.
+                cells[i].MinimumSize = new Size(0, cells[i].MinimumSize.Height);
+                CaptionOf(cells[i]).SetBounds(left, y, cellW, _capH);
+                cells[i].SetBounds(left, y + _capH + 6, cellW, _inputH);
+            }
+            y += RowHeight;
+            if (foreign)
+            {
+                _baseValue.SetBounds(x, y - 10, w, _capH);
+                y += _capH + 8;
+            }
         }
         if (_accountIssue.Visible)
         {
@@ -221,11 +276,45 @@ public sealed class CashVoucherForm : KryptonForm
             3 => PaymentMethods.Other,
             _ => PaymentMethods.Cash
         };
-        _accounts.Clear();
-        _accounts.AddRange(PaymentAccountUi.Load(_services, method));
-        PaymentAccountUi.Fill(_account, _accounts, _accountIssue, enabled: true);
+        PaymentAccountUi.Reload(_services, _account, _accounts, _accountIssue, method, enabled: true);
         _save.Enabled = _accounts.Count > 0;
+        FollowAccount();
         LayoutBody();
+    }
+
+    private bool IsAdmin => _services.CurrentUser?.Role == UserRoles.Admin;
+
+    /// <summary>The amount is entered in the currency of the chosen account.</summary>
+    private void FollowAccount()
+    {
+        var currency = PaymentAccountUi.Selected(_account, _accounts)?.CurrencyCode;
+        if (ExchangeRules.SameCurrency(_currency, currency))
+            return;
+        _currency = currency;
+        var foreign = currency is not null;
+        _rateCap.Visible = _rate.Visible = _baseValue.Visible = foreign;
+        CaptionOf(_amount).Text = PopupStyle.Rtl(foreign ? $"المبلغ ({currency})" : "المبلغ");
+        if (foreign)
+        {
+            _rateCap.Text = PopupStyle.Rtl($"سعر 1 {currency} ({_services.CurrentSettings.CurrencySymbol})");
+            var set = _services.FinancialAccounts.SaleRate(currency!);
+            ExchangeUi.Set(_rate, (IsAdmin ? ExchangeUi.LastRate(_services, currency) ?? set : set) ?? 0);
+        }
+        ShowBaseValue();
+        LayoutBody();
+    }
+
+    private void ShowBaseValue()
+    {
+        if (_currency is null)
+            return;
+        if (_rate.Value <= 0)
+        {
+            _baseValue.Text = PopupStyle.Rtl(IsAdmin ? ExchangeUi.RateMissing : SaleRateStore.MissingMessage(_currency));
+            return;
+        }
+        var value = Math.Round(_amount.Value * _rate.Value, 2, MidpointRounding.AwayFromZero);
+        _baseValue.Text = PopupStyle.Rtl("القيمة: " + Money.Format(Money.FromDecimal(value), _services.CurrentSettings.CurrencySymbol));
     }
 
     private void LayoutFooter(int btnH)
@@ -243,7 +332,7 @@ public sealed class CashVoucherForm : KryptonForm
         label.AutoSize = false;
         label.AutoEllipsis = false;
         label.TextAlign = ContentAlignment.MiddleRight;
-        label.UseCompatibleTextRendering = true;
+        label.UseCompatibleTextRendering = false;
         label.RightToLeft = RightToLeft.No;
         label.BackColor = Color.White;
         label.Padding = new Padding(4, 2, 4, 4);
@@ -269,7 +358,7 @@ public sealed class CashVoucherForm : KryptonForm
             };
             var categoryId = _type == CashVoucherTypes.Transfer
                 ? "cat-xfer"
-                : _categories[Math.Max(0, _category.SelectedIndex)].Id;
+                : _categories.FirstOrDefault(c => string.Equals(c.NameAr, TypedCategory, StringComparison.OrdinalIgnoreCase))?.Id ?? "";
             string? accountId = null;
             if (AccountSelectorVisible)
             {
@@ -281,10 +370,13 @@ public sealed class CashVoucherForm : KryptonForm
             PostedVoucher = _services.Cashbox.PostVoucher(new CashVoucherRequest
             {
                 VoucherType = _type,
-                AmountMinor = Money.FromDecimal(_amount.Value),
+                AmountMinor = _currency is null ? Money.FromDecimal(_amount.Value) : 0,
+                ForeignMinor = _currency is null ? null : Money.FromDecimal(_amount.Value),
+                ExchangeRate = _currency is null ? 0 : _rate.Value,
                 PaymentMethod = method,
                 FinancialAccountId = accountId,
                 CategoryId = categoryId,
+                CategoryName = TypedCategory,
                 PartyName = _party.Text,
                 Description = string.IsNullOrWhiteSpace(_description.Text) ? Text : _description.Text,
                 ActingUserId = _services.RequireUserId(),

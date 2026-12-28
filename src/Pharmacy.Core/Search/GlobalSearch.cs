@@ -69,7 +69,7 @@ public static class GlobalSearchRules
             : category.Screens.FirstOrDefault(screen => AccessPolicy.CanOpen(user, screen));
 
     public static bool CanSee(User? user, SearchDestination destination) =>
-        AccessPolicy.CanOpen(user, destination.Screen) && (!destination.AdminOnly || AccessPolicy.IsAdmin(user));
+        AccessPolicy.CanOpen(user, destination.Screen) && (!destination.AdminOnly || AccessPolicy.IsManager(user));
 }
 
 /// <summary>A screen or a report that can be opened by name.</summary>

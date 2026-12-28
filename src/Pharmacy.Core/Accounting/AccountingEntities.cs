@@ -275,6 +275,8 @@ public sealed class CashStatement
 {
     public long OpeningMinor { get; set; }
     public long ClosingMinor { get; set; }
+    /// <summary>Currency of every amount here, or null for the base currency.</summary>
+    public string? CurrencyCode { get; set; }
     public List<CashStatementRow> Rows { get; set; } = [];
 }
 
@@ -295,7 +297,12 @@ public sealed class CashVoucher
     public string VoucherType { get; set; } = string.Empty;
     public string VoucherDateUtc { get; set; } = string.Empty;
     public string BusinessDate { get; set; } = string.Empty;
+    /// <summary>Value in the base currency.</summary>
     public long AmountMinor { get; set; }
+    /// <summary>Currency of a voucher on a foreign account, or null.</summary>
+    public string? CurrencyCode { get; set; }
+    public long? ForeignMinor { get; set; }
+    public decimal? ExchangeRate { get; set; }
     public string PaymentMethod { get; set; } = string.Empty;
     public string? FinancialAccountId { get; set; }
     public string? FinancialAccountCode { get; set; }
@@ -318,10 +325,16 @@ public sealed class CashVoucher
 public sealed class CashVoucherRequest
 {
     public string VoucherType { get; set; } = CashVoucherTypes.Receipt;
+    /// <summary>Base currency amount. Not used on a foreign account: its value comes from the foreign amount and the rate.</summary>
     public long AmountMinor { get; set; }
+    /// <summary>Amount in the currency of a foreign account.</summary>
+    public long? ForeignMinor { get; set; }
+    public decimal ExchangeRate { get; set; }
     public string PaymentMethod { get; set; } = "Cash";
     public string? FinancialAccountId { get; set; }
     public string CategoryId { get; set; } = string.Empty;
+    /// <summary>Typed category, used when <see cref="CategoryId"/> is empty. An unknown name is added to the list.</summary>
+    public string? CategoryName { get; set; }
     public string? PartyName { get; set; }
     public string Description { get; set; } = string.Empty;
     public string ActingUserId { get; set; } = string.Empty;
@@ -574,6 +587,7 @@ public static class JournalSourceLabels
         JournalSourceTypes.SupplierOpeningBalance => "رصيد مورد افتتاحي",
         JournalSourceTypes.FinancialAccountOpening => "افتتاح حساب مالي",
         JournalSourceTypes.FinancialTransfer => "تحويل مالي",
+        JournalSourceTypes.SaleShortage => "تسوية نقص بيع",
         _ => sourceType ?? ""
     };
 }

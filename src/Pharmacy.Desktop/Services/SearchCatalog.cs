@@ -24,6 +24,7 @@ public static class SearchCatalog
         AppNavKeys.Cashbox => "الخزينة،سند قبض،سند صرف،cashbox",
         AppNavKeys.Inventory => "الأدوية،الأصناف،التشغيلات،الصلاحية،inventory،stock",
         AppNavKeys.InventoryCount => "تسوية المخزون،count",
+        AppNavKeys.SaleShortages => "بيع بالسالب،نقص المخزون،shortage",
         AppNavKeys.Purchases => "فواتير الشراء،توريد،purchases",
         AppNavKeys.PurchaseReturn => "مرتجع مشتريات",
         AppNavKeys.Suppliers => "شركات،suppliers",

@@ -53,7 +53,7 @@ public sealed class InventoryCountStartDialog : KryptonForm
             AutoSize = false,
             AutoEllipsis = false,
             TextAlign = ContentAlignment.MiddleRight,
-            UseCompatibleTextRendering = true,
+            UseCompatibleTextRendering = false,
             RightToLeft = RightToLeft.No,
             BackColor = Color.White
         };
@@ -221,7 +221,7 @@ public sealed class InventoryCountStartDialog : KryptonForm
         AutoSize = false,
         AutoEllipsis = false,
         TextAlign = ContentAlignment.MiddleRight,
-        UseCompatibleTextRendering = true,
+        UseCompatibleTextRendering = false,
         RightToLeft = RightToLeft.No,
         BackColor = Color.White,
         Padding = new Padding(0, 2, 0, 6)

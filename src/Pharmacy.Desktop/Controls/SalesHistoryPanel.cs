@@ -537,7 +537,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
             return;
         }
 
-        var isAdmin = SaleVoidPrompt.IsAdmin(_services);
+        var isAdmin = SaleVoidPrompt.CanReverse(_services);
         // Only a void candidate needs the extra lookup: returns or debt deductions block the void.
         var hasReturn = isAdmin
             && SaleVoidRules.IsEligible(sale.Status, sale.PaidAmountMinor)

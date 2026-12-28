@@ -42,6 +42,7 @@ public sealed partial class SalesRepository
 
     /// <summary>
     /// Completes a POS sale atomically: deducts batches using FEFO (First-Expired-First-Out),
+    /// records what the book stock does not cover as a <see cref="SaleShortage"/>,
     /// snapshots UnitCostMinor per dispensed batch, writes immutable StockMovements, and enqueues
     /// a single self-contained Sale aggregate event into SyncOutbox.
     /// </summary>
@@ -85,6 +86,7 @@ public sealed partial class SalesRepository
             var saleId = Guid.NewGuid().ToString("D");
             var saleItems = new List<SaleItem>();
             var movements = new List<StockMovement>();
+            var shortItems = new List<SaleItem>();
             long subtotalMinor = 0;
 
             string? customerId = string.IsNullOrWhiteSpace(request.CustomerId) ? null : request.CustomerId.Trim();
@@ -162,8 +164,12 @@ public sealed partial class SalesRepository
                 var totalAvailable = batches.Sum(b => b.QtyRemaining);
                 if (totalAvailable < baseQty)
                 {
-                    throw new InvalidOperationException(
-                        $"الكمية القابلة للبيع من '{medicineName}' غير كافية. المتاح (غير منتهي الصلاحية): {totalAvailable} حبة، المطلوب: {baseQty} حبة.");
+                    // The same medicine can be on several lines, in different units.
+                    var alreadyShort = shortItems.Where(i => i.MedicineId == reqItem.MedicineId).Sum(i => i.Quantity);
+                    var rejection = SaleShortageRules.Rejection(medicineName, baseQty, alreadyShort + baseQty - totalAvailable,
+                        ExpiredQuantity(conn, tx, reqItem.MedicineId), MaxShortageQuantity(conn, tx));
+                    if (rejection is not null)
+                        throw new InvalidOperationException(rejection);
                 }
 
                 var remainingToDispense = baseQty;
@@ -232,6 +238,30 @@ public sealed partial class SalesRepository
                         Notes = $"فاتورة بيع {invoiceNumber}",
                         OccurredAtUtc = saleDateUtc
                     });
+                }
+
+                if (remainingToDispense > 0)
+                {
+                    // Sold beyond the book stock: no batch and an estimated cost until the shortage is settled.
+                    var lineTotal = PackagingUnitRules.LineTotalShare(
+                        requestLineTotal, baseQty - remainingToDispense, remainingToDispense, baseQty);
+                    subtotalMinor += lineTotal;
+                    var shortItem = new SaleItem
+                    {
+                        SaleId = saleId,
+                        MedicineId = reqItem.MedicineId,
+                        MedicineCode = medicineCode,
+                        MedicineArabicName = medicineName,
+                        Quantity = remainingToDispense,
+                        UnitPriceMinor = baseUnitPrice,
+                        UnitCostMinor = EstimatedUnitCost(conn, tx, reqItem.MedicineId),
+                        LineTotalMinor = lineTotal,
+                        PackagingUnitNameAr = packName,
+                        PackagingQty = firstSlice ? packagingQty : null,
+                        PackagingFactor = packFactor
+                    };
+                    saleItems.Add(shortItem);
+                    shortItems.Add(shortItem);
                 }
             }
 
@@ -386,6 +416,9 @@ public sealed partial class SalesRepository
                 insItem.ExecuteNonQuery();
             }
 
+            foreach (var item in shortItems)
+                InsertShortage(conn, tx, item, now);
+
             foreach (var movement in movements)
                 StockLedger.Insert(conn, tx, movement);
 
@@ -477,24 +510,27 @@ public sealed partial class SalesRepository
                 remainingMinor = net - paid - debtCancelled;
             }
 
-            var items = new List<(string MedicineId, string BatchId, int Qty, long Cost)>();
+            var items = new List<(string MedicineId, string? BatchId, int Qty, long Cost)>();
             using (var getItems = conn.CreateCommand())
             {
                 getItems.Transaction = tx;
-                getItems.CommandText = "SELECT MedicineId, BatchId, Quantity, UnitCostMinor FROM SaleItems WHERE SaleId = @SaleId;";
+                getItems.CommandText = $"SELECT MedicineId, BatchId, Quantity, UnitCostMinor, {OpenShortageSql("SaleItems.Id")} FROM SaleItems WHERE SaleId = @SaleId;";
                 getItems.Parameters.AddWithValue("@SaleId", saleId);
                 using var r = getItems.ExecuteReader();
                 while (r.Read())
                 {
-                    if (r.IsDBNull(1))
+                    if (r.IsDBNull(1) && r.GetInt32(4) == 0)
                         throw new InvalidOperationException(SaleVoidRules.MissingBatchLinkMessage);
-                    items.Add((r.GetString(0), r.GetString(1), r.GetInt32(2), r.GetInt64(3)));
+                    items.Add((r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), r.GetInt32(2), r.GetInt64(3)));
                 }
             }
 
             var movements = new List<StockMovement>();
             foreach (var (medicineId, batchId, qty, cost) in items)
             {
+                // Never deducted, so there is nothing to put back.
+                if (batchId is null)
+                    continue;
                 using (var restore = conn.CreateCommand())
                 {
                     restore.Transaction = tx;
@@ -538,6 +574,7 @@ public sealed partial class SalesRepository
             foreach (var item in items)
                 voidCogs += item.Cost * item.Qty;
             AccountingPoster.PostSaleVoid(conn, tx, saleId, invoiceNumber, customerId, remainingMinor, voidCogs, actor.Id, now);
+            CloseShortagesOfVoidedSale(conn, tx, saleId, invoiceNumber, actor.Id, now);
 
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.SaleVoided,
                 $"فاتورة {invoiceNumber}: {trimmedReason}");

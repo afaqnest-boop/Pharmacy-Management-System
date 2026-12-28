@@ -3,6 +3,7 @@ using Krypton.Toolkit;
 using Pharmacy.Core.Entities;
 using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Services;
+using Pharmacy.Desktop.Theme;
 
 namespace Pharmacy.Desktop.Tests;
 
@@ -50,10 +51,10 @@ public sealed class PosQuantityEntryTests
             Assert.Equal(1, pos.SelectedLineQuantity);
             Assert.Contains("حذف", pos.StatusText);
 
-            pos.QuantityText = "9";
+            pos.QuantityText = "900";
             pos.HandleShortcut(Keys.Enter);
             Assert.Equal(1, pos.SelectedLineQuantity);
-            Assert.Contains("المخزون القابل للبيع", pos.StatusText);
+            Assert.Contains("راجع المدير", pos.StatusText);
 
             pos.QuantityText = "abc";
             pos.HandleShortcut(Keys.Enter);
@@ -68,6 +69,7 @@ public sealed class PosQuantityEntryTests
     {
         Run((services, pos) =>
         {
+            ForbidShortages(services);
             var med = Seed(services, stock: 20);
             AddLine(pos, med, PackagingUnitNames.Pack, 12);
             Assert.Equal(12, pos.SelectedLineBaseQuantity);
@@ -92,6 +94,7 @@ public sealed class PosQuantityEntryTests
     {
         Run((services, pos) =>
         {
+            ForbidShortages(services);
             var med = Seed(services, stock: 3);
             AddLine(pos, med, PackagingUnitNames.Base, 1);
             FocusQuantity(pos);
@@ -240,6 +243,54 @@ public sealed class PosQuantityEntryTests
         pos.HandleShortcut(Keys.F4);
         Application.DoEvents();
         Assert.True(pos.QuantityInputFocused);
+    }
+
+    [Fact]
+    public void Cashier_DoesNotSeeAvailableStock_ButAdminDoes()
+    {
+        Run((services, pos) =>
+        {
+            var med = Seed(services, stock: 7);
+            pos.RefreshData();
+            var all = Flatten(pos).ToList();
+            var quick = all.OfType<KryptonTextBox>().First(t => t.CueHint.CueHintText == "باركود أو اسم الدواء");
+            var catalog = all.OfType<KryptonDataGridView>().Single(g => g.Columns.Contains("Stock"));
+
+            quick.Text = "تجري";
+            Assert.True(catalog.Columns["Stock"]!.Visible);
+            Assert.Equal("7", Convert.ToString(catalog.Rows[0].Cells["Stock"].Value));
+            Assert.Equal(AppTheme.Warning, catalog.Rows[0].DefaultCellStyle.ForeColor);
+
+            services.CurrentUser = new User { Id = services.CurrentUser!.Id, Role = UserRoles.Cashier, IsActive = true };
+            quick.Text = "تجريب";
+            Assert.Equal(1, pos.SuggestionCount);
+            Assert.False(catalog.Columns["Stock"]!.Visible);
+            Assert.True(string.IsNullOrEmpty(Convert.ToString(catalog.Rows[0].Cells["Stock"].Value)));
+            Assert.Equal(Color.Empty, catalog.Rows[0].DefaultCellStyle.ForeColor);
+
+            AddLine(pos, med, PackagingUnitNames.Base, 1);
+            FocusQuantity(pos);
+            pos.QuantityText = "9";
+            pos.HandleShortcut(Keys.Enter);
+            Reselect(pos);
+            Assert.Equal(9, pos.SelectedLineQuantity);
+            Assert.DoesNotContain("الرصيد", pos.StatusText);
+            Assert.DoesNotContain("النقص", pos.StatusText);
+        });
+    }
+
+    private static void Reselect(PosControl pos)
+    {
+        var cart = Flatten(pos).OfType<KryptonDataGridView>().Single(g => g.Columns.Contains("Qty"));
+        cart.EndEdit();
+        cart.Rows[0].Selected = true;
+    }
+
+    private static void ForbidShortages(AppServices services)
+    {
+        var settings = services.Settings.GetSettings();
+        settings.MaxSaleShortageQuantity = 0;
+        services.Settings.SaveSettings(settings, actingUserId: services.CurrentUser!.Id);
     }
 
     private static Medicine Seed(AppServices services, int stock)

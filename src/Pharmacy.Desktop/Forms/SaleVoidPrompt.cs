@@ -1,4 +1,5 @@
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Security;
 using Pharmacy.Core.Sales;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
@@ -9,7 +10,7 @@ internal static class SaleVoidPrompt
 {
     public static bool TryVoid(IWin32Window owner, AppServices services, Sale sale)
     {
-        if (!IsAdmin(services))
+        if (!CanReverse(services))
         {
             AppTheme.ShowRtlMessage(owner, "ليست لديك صلاحية لهذه العملية.", "صلاحيات",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -51,6 +52,7 @@ internal static class SaleVoidPrompt
         return true;
     }
 
-    public static bool IsAdmin(AppServices services) =>
-        string.Equals(services.CurrentUser?.Role, UserRoles.Admin, StringComparison.OrdinalIgnoreCase);
+    /// <summary>Voiding and returning a sale are allowed to the same people.</summary>
+    public static bool CanReverse(AppServices services) =>
+        OperationAuthorization.IsAllowed(services.CurrentUser, PharmacyOperation.SaleVoid);
 }

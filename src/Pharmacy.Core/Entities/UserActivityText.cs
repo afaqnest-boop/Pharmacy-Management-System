@@ -29,6 +29,7 @@ public static class UserActivityLabels
         (UserActivityActions.CountLineCleared, "مسح عدّ سطر جرد"),
         (UserActivityActions.CountCompleted, "إتمام جرد"),
         (UserActivityActions.CountCancelled, "إلغاء جرد"),
+        (UserActivityActions.SaleShortageSettled, "تسوية نقص بيع"),
         (UserActivityActions.PurchaseReceived, "استلام مشتريات"),
         (UserActivityActions.PurchaseReturnRecorded, "تسجيل مرتجع مشتريات"),
         (UserActivityActions.SupplierPaymentRecorded, "دفعة لمورد"),

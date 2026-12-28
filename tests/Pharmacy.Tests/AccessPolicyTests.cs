@@ -8,6 +8,100 @@ namespace Pharmacy.Tests;
 public sealed class AccessPolicyTests
 {
     private static readonly string[] Sensitive = [AppNavKeys.Reports, AppNavKeys.Settings, AppNavKeys.Users];
+    private static readonly string[] AdminOnly = [AppNavKeys.Accounting, AppNavKeys.Users, AppNavKeys.Settings];
+
+    private static User Of(string role, params string[] tabs) =>
+        new() { Role = role, IsActive = true, AllowedTabs = tabs.Length == 0 ? null : AppNavKeys.Serialize(tabs) };
+
+    [Fact]
+    public void AnyTab_CanBeAddedToAnyRole_ExceptTheManagersOwn()
+    {
+        foreach (var (role, _) in UserRoles.All.Where(r => r.Key != UserRoles.Admin))
+        {
+            var everything = AppNavKeys.Serialize(AppNavKeys.Permissions.Select(x => x.Key));
+            var stored = AppNavKeys.Parse(UserRepository.NormalizeAllowedTabs(role, everything));
+            foreach (var (key, _) in AppNavKeys.Permissions)
+            {
+                var allowed = !AdminOnly.Contains(key) && (key != AppNavKeys.Reports || role == UserRoles.AssistantManager);
+                Assert.True(allowed == stored.Contains(key), $"{role} {key}");
+                if (key != AppNavKeys.Notifications)
+                    Assert.True(allowed == AccessPolicy.CanOpen(Of(role, key), key), $"{role} opens {key}");
+            }
+            // The preset of a role holds nothing the role may not have.
+            Assert.All(AppNavKeys.NewUserDefaults(role), key => Assert.True(AccessPolicy.IsTabAssignableTo(role, key)));
+        }
+    }
+
+    [Fact]
+    public void EachRole_MayDoItsOwnWork_AndNothingMore()
+    {
+        PharmacyOperation[] managers =
+        [
+            PharmacyOperation.SaleVoid, PharmacyOperation.SaleReturn, PharmacyOperation.QuickSaleReturn, PharmacyOperation.InventoryWrite,
+            PharmacyOperation.StockAdjust, PharmacyOperation.InventoryCountManage, PharmacyOperation.PurchaseReturn,
+            PharmacyOperation.CashPaymentWrite, PharmacyOperation.CashVoucherReverse, PharmacyOperation.CashReconciliationApprove
+        ];
+        PharmacyOperation[] adminOnly =
+        [
+            PharmacyOperation.UserAdmin, PharmacyOperation.SettingsWrite, PharmacyOperation.CashboxOpen, PharmacyOperation.AccountingReports,
+            PharmacyOperation.FinancialAccountsView, PharmacyOperation.FinancialAccountsManage, PharmacyOperation.FinancialAccountsTransfer
+        ];
+        var granted = new Dictionary<string, PharmacyOperation[]>
+        {
+            [UserRoles.Cashier] = [],
+            [UserRoles.DebtCollector] = [],
+            [UserRoles.Warehouse] = [PharmacyOperation.StockAdjust, PharmacyOperation.InventoryCountManage],
+            [UserRoles.Purchasing] = [PharmacyOperation.PurchaseReturn],
+            [UserRoles.AssistantManager] = managers,
+            [UserRoles.Admin] = [.. managers, .. adminOnly]
+        };
+        Assert.Equal(UserRoles.All.Select(r => r.Key).Order(), granted.Keys.Order());
+        foreach (var (role, operations) in granted)
+        {
+            // Even with every tab, the role decides.
+            var user = Of(role, AppNavKeys.All.Select(x => x.Key).ToArray());
+            foreach (var operation in managers.Concat(adminOnly))
+                Assert.True(operations.Contains(operation) == OperationAuthorization.IsAllowed(user, operation), $"{role} {operation}");
+        }
+
+        Assert.False(OperationAuthorization.IsAllowed(Of(UserRoles.Warehouse, AppNavKeys.Pos), PharmacyOperation.StockAdjust));
+        Assert.False(OperationAuthorization.IsAllowed(Of(UserRoles.Purchasing, AppNavKeys.Suppliers), PharmacyOperation.PurchaseReturn));
+        Assert.True(OperationAuthorization.IsAllowed(Of(UserRoles.DebtCollector), PharmacyOperation.CustomerDebtCollect));
+        Assert.False(OperationAuthorization.IsAllowed(null, PharmacyOperation.SaleCheckout));
+        Assert.False(AccessPolicy.SeesStock(Of(UserRoles.Cashier)));
+        Assert.True(AccessPolicy.SeesStock(Of(UserRoles.Warehouse)));
+    }
+
+    [Fact]
+    public void Roles_AreStored_AndAnUnknownOneIsACashier()
+    {
+        using var fx = new TestDatabaseFixture();
+        foreach (var (role, _) in UserRoles.All)
+        {
+            var created = fx.Users.Create("r-" + role, "1234", "موظف", role, actingUserId: fx.Admin.Id);
+            var loaded = fx.Users.Authenticate("r-" + role, "1234")!;
+            Assert.Equal(role, loaded.Role);
+            Assert.Equal(AppNavKeys.DefaultsCsvForRole(role), loaded.AllowedTabs);
+        }
+        Assert.Equal(UserRoles.Cashier, fx.Users.Create("r-x", "1234", "موظف", "Owner", actingUserId: fx.Admin.Id).Role);
+        // The assistant manager cannot create or promote users.
+        var assistant = fx.Users.Authenticate("r-" + UserRoles.AssistantManager, "1234")!;
+        Assert.Throws<InvalidOperationException>(() => fx.Users.Create("r-y", "1234", "موظف", UserRoles.Admin, actingUserId: assistant.Id));
+    }
+
+    [Fact]
+    public void WarehouseKeeper_AdjustsStock_ButNotPrices()
+    {
+        using var fx = new TestDatabaseFixture();
+        var medicine = fx.SaveMedicine(new Medicine { ArabicName = "دواء", SalePriceMinor = 800, IsActive = true });
+        var keeper = fx.Users.Create("keeper", "1234", "أمين", UserRoles.Warehouse, actingUserId: fx.Admin.Id);
+        var cashier = fx.Users.Create("till", "1234", "كاشير", UserRoles.Cashier, actingUserId: fx.Admin.Id);
+        void Adjust(User user) => fx.Medicines.AddOrAdjustBatch(medicine.Id, "LOT", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"), 5, 400,
+            StockMovementTypes.Adjustment, actingUserId: user.Id);
+        Adjust(keeper);
+        Assert.Throws<InvalidOperationException>(() => Adjust(cashier));
+        Assert.Throws<InvalidOperationException>(() => fx.Medicines.SoftDelete(medicine.Id, keeper.Id));
+    }
 
     [Fact]
     public void EveryNavKey_HasExactlyOneRule_AndSensitiveScreensRequireAdmin()

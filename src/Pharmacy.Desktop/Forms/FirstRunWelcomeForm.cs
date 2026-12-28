@@ -133,7 +133,7 @@ public sealed class FirstRunWelcomeForm : KryptonForm
         lbl.RightToLeft = RightToLeft.No;
         lbl.TextAlign = ContentAlignment.MiddleRight;
         lbl.Padding = new Padding(4, 0, 4, 0);
-        lbl.UseCompatibleTextRendering = true;
+        lbl.UseCompatibleTextRendering = false;
     }
 
     private void LayoutBody()

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Pharmacy.Core.Security;
 using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Accounting;
@@ -28,7 +29,7 @@ public sealed class PurchaseDetailForm : KryptonForm
     private CapturedGridPager _returnsPager = null!;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public bool CanReturn => IsActiveAdmin && _workspace is not null;
+    public bool CanReturn => IsAuthorized && _workspace is not null;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool CanPrint => SelectedReturn() is not null;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -252,15 +253,5 @@ public sealed class PurchaseDetailForm : KryptonForm
         return grid;
     }
 
-    private bool IsActiveAdmin
-    {
-        get
-        {
-            var user = _services.CurrentUser;
-            return user is not null
-                && user.IsActive
-                && user.DeletedAtUtc is null
-                && string.Equals(user.Role, UserRoles.Admin, StringComparison.OrdinalIgnoreCase);
-        }
-    }
+    private bool IsAuthorized => OperationAuthorization.IsAllowed(_services.CurrentUser, PharmacyOperation.PurchaseReturn);
 }
