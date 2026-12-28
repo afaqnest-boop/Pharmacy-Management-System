@@ -263,7 +263,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
             var (fromPrint, toPrint) = GetSelectedRange();
             var sub = $"الفترة من {FormatRange(fromPrint)} إلى {FormatRange(toPrint)} - {_services.CurrentSettings.PharmacyName}";
             _pager.ShowAll();
-            try { ReportExportHelper.PrintGridPreview(_gridMain, title, sub, _currentSummaryLine, FindForm()); }
+            try { ReportExportHelper.PrintGridPreview(_gridMain, title, sub, _currentSummaryLine, _services.PrintContext, FindForm()); }
             finally { _pager.ShowPage(); }
         };
 
@@ -811,7 +811,8 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         return picker;
     }
 
-    private static KryptonDateTimePicker CreateReportTimePicker(DateTime value, int width, int height)
+    /// <summary>Hour and minute picker, also used by the accounting screen period.</summary>
+    internal static KryptonDateTimePicker CreateReportTimePicker(DateTime value, int width, int height)
     {
         var picker = new KryptonDateTimePicker
         {
@@ -916,6 +917,11 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         System.Globalization.CultureInfo.CurrentCulture = latin;
         System.Globalization.CultureInfo.CurrentUICulture = latin;
     }
+
+    /// <summary>Same as choosing the report's tile.</summary>
+    public void ShowReport(int index) => _reportType.SelectIndex(index);
+
+    public int SelectedReportForTests => _reportType.SelectedIndex;
 
     public void RefreshData() => RunReport();
 

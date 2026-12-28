@@ -344,6 +344,7 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
                 "قائمة الموردين",
                 ListSubtitle(),
                 ListSummary(),
+                _services.PrintContext,
                 FindForm());
         }
         finally { _pager.ShowPage(); }
@@ -532,6 +533,15 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
             _services.SyncCoordinator.NotifyLocalChange();
             RefreshData();
         }
+    }
+
+    /// <summary>Opens the account of one supplier, whatever the list shows at the moment.</summary>
+    public bool OpenSupplier(string supplierId)
+    {
+        if (_services.Suppliers.GetById(supplierId) is not { DeletedAtUtc: null } supplier)
+            return false;
+        OpenDetails(supplier);
+        return true;
     }
 
     private void OpenDetails(Supplier supplier)

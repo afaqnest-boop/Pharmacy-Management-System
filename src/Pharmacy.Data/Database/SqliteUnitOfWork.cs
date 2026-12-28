@@ -15,6 +15,12 @@ public sealed class SqliteUnitOfWork
 
     private readonly SqliteConnectionFactory _factory;
 
+    /// <summary>
+    /// Raised on the calling thread after a transaction was committed, never for one that was rolled back.
+    /// Handlers must return at once.
+    /// </summary>
+    public event Action? Committed;
+
     public SqliteUnitOfWork(SqliteConnectionFactory factory)
     {
         _factory = factory;
@@ -34,23 +40,26 @@ public sealed class SqliteUnitOfWork
             tx.Rollback();
             throw;
         }
+        OnCommitted();
     }
 
     public T Execute<T>(Func<SqliteConnection, SqliteTransaction, T> work)
     {
+        T result;
         using var conn = _factory.OpenConnection();
         using var tx = conn.BeginTransaction();
         try
         {
-            var result = work(conn, tx);
+            result = work(conn, tx);
             tx.Commit();
-            return result;
         }
         catch
         {
             tx.Rollback();
             throw;
         }
+        OnCommitted();
+        return result;
     }
 
     /// <summary>
@@ -71,23 +80,33 @@ public sealed class SqliteUnitOfWork
             tx.Rollback();
             throw;
         }
+        OnCommitted();
     }
 
     public T ExecuteImmediate<T>(Func<SqliteConnection, SqliteTransaction, T> work)
     {
+        T result;
         using var conn = _factory.OpenConnection();
         using var tx = conn.BeginTransaction(deferred: false);
         try
         {
-            var result = work(conn, tx);
+            result = work(conn, tx);
             tx.Commit();
-            return result;
         }
         catch
         {
             tx.Rollback();
             throw;
         }
+        OnCommitted();
+        return result;
+    }
+
+    /// <summary>The data is saved: whatever a listener does, the caller must not see a failed operation.</summary>
+    private void OnCommitted()
+    {
+        try { Committed?.Invoke(); }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Commit listener failed: " + ex.Message); }
     }
 
     public static void EnqueueOutbox(

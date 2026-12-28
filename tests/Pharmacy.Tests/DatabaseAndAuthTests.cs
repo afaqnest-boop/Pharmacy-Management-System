@@ -88,6 +88,50 @@ public sealed class TestDatabaseFixture : IDisposable
 
 public sealed class DatabaseAndAuthTests
 {
+    [Theory]
+    [InlineData("MixedCase", "Password123", true)]
+    [InlineData("mixedcase", "Password123", false)]
+    [InlineData("MIXEDCASE", "Password123", false)]
+    [InlineData("mixedCase", "Password123", false)]
+    [InlineData(" MixedCase", "Password123", false)]
+    [InlineData("MixedCase ", "Password123", false)]
+    [InlineData("MixedCase", "password123", false)]
+    [InlineData("MixedCase", "PASSWORD123", false)]
+    [InlineData("MixedCase", "Password123 ", false)]
+    [InlineData("mixedcase", "password123", false)]
+    public void Authenticate_NeedsExactUsernameAndPassword(string username, string password, bool accepted)
+    {
+        using var fx = new TestDatabaseFixture();
+        var user = fx.Users.Create("MixedCase", "Password123", "مستخدم", UserRoles.Cashier, actingUserId: fx.Admin.Id);
+        Assert.Equal(accepted ? user.Id : null, fx.Users.Authenticate(username, password)?.Id);
+    }
+
+    [Theory]
+    [InlineData("Admin")]
+    [InlineData("ADMIN")]
+    [InlineData("AdMin")]
+    public void Authenticate_DefaultAdmin_IsLowerCaseOnly_AndStaysUnchanged(string username)
+    {
+        using var fx = new TestDatabaseFixture();
+        var before = fx.Users.GetAll().Single(u => u.Id == fx.Admin.Id);
+        Assert.Null(fx.Users.Authenticate(username, "1234"));
+        fx.Initializer.Initialize();
+        var after = fx.Users.Authenticate("admin", "1234")!;
+        Assert.Equal((before.Id, before.Username, before.PasswordHash, before.Role, before.AllowedTabs, before.RowVersion),
+            (after.Id, after.Username, after.PasswordHash, after.Role, after.AllowedTabs, after.RowVersion));
+    }
+
+    [Fact]
+    public void PasswordsWithSurroundingSpaces_AreKeptAsTyped_AndLookalikeUsernamesAreRefused()
+    {
+        using var fx = new TestDatabaseFixture();
+        fx.Users.Create("Spaces", " Ab 12 ", "مستخدم", UserRoles.Cashier, actingUserId: fx.Admin.Id);
+        Assert.NotNull(fx.Users.Authenticate("Spaces", " Ab 12 "));
+        Assert.Null(fx.Users.Authenticate("Spaces", "Ab 12"));
+        Assert.Throws<ArgumentException>(() =>
+            fx.Users.Create("ADMIN", "1234", "مشابه", UserRoles.Cashier, actingUserId: fx.Admin.Id));
+    }
+
     [Fact]
     public void Initialize_IsIdempotent_AndSeedsDefaultAdminAndSyncState()
     {

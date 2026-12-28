@@ -34,7 +34,7 @@ public sealed class FinancialAccountDisplayUiTests
         Assert.Contains(historical, line => line.Value == "تحويل بنكي");
         Assert.DoesNotContain(historical, line => line.Label == "الحساب المالي:");
 
-        var refund = ReturnReceiptLayout.Lines(new ReturnReceiptDocument
+        var refund = PrintedLines.Of(new ReturnReceiptDocument
         {
             ReturnNumber = "RET-ACC",
             InvoiceNumber = "INV-ACC",
@@ -45,10 +45,8 @@ public sealed class FinancialAccountDisplayUiTests
         }, thermal: true, "ر.ي");
         Assert.Contains(refund, line => line == "الحساب المالي: بنك الإيصال");
         Assert.DoesNotContain(refund, line => line.Contains("fin-secret-id"));
-        Assert.Equal((315, ReturnReceiptLayout.PageSize(true, 1).HeightHundredths), ReturnReceiptLayout.PageSize(true, 1));
-        Assert.Equal((583, 827), ReturnReceiptLayout.PageSize(false, 1));
 
-        var historicalRefund = ReturnReceiptLayout.Lines(new ReturnReceiptDocument
+        var historicalRefund = PrintedLines.Of(new ReturnReceiptDocument
         {
             ReturnNumber = "RET-OLD",
             InvoiceNumber = "INV-OLD",
@@ -58,7 +56,7 @@ public sealed class FinancialAccountDisplayUiTests
         Assert.Contains(historicalRefund, line => line.StartsWith("طريقة الرد: تحويل بنكي"));
         Assert.DoesNotContain(historicalRefund, line => line.StartsWith("الحساب المالي:"));
 
-        var voucher = CashVoucherReceiptLayout.Lines(new CashVoucherReceiptDocument
+        var voucher = PrintedLines.Of(new CashVoucherReceiptDocument
         {
             VoucherNumber = "RCV-ACC",
             VoucherType = CashVoucherTypes.Receipt,

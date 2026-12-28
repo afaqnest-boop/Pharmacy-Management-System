@@ -1,4 +1,3 @@
-using System.Drawing.Printing;
 using System.Text;
 using Pharmacy.Desktop.Theme;
 
@@ -12,11 +11,11 @@ public static class ReportExportHelper
         return ExportTableToCsv(FromGrid(grid), defaultFileName, owner);
     }
 
-    public static void PrintGridPreview(DataGridView grid, string reportTitle, string subtitle, string summaryLine, IWin32Window? owner = null)
-    {
-        var table = FromGrid(grid, reportTitle, subtitle, summaryLine);
-        PrintTablePreview(table, owner);
-    }
+    /// <param name="totals">The bottom row, when the caller knows it; otherwise the movement columns are added up.</param>
+    public static void PrintGridPreview(
+        DataGridView grid, string reportTitle, string subtitle, string summaryLine, PrintContext context,
+        IWin32Window? owner = null, IReadOnlyList<string>? totals = null) =>
+        PrintTablePreview(WithMovementTotals(FromGrid(grid, reportTitle, subtitle, summaryLine) with { TotalsRow = totals }), context, owner);
 
     /// <returns>True when a file was written; false when the user cancelled.</returns>
     public static bool ExportTableToCsv(ReportTable table, string defaultFileName, IWin32Window? owner = null)
@@ -52,140 +51,41 @@ public static class ReportExportHelper
         return sb.ToString();
     }
 
-    public static void PrintTablePreview(ReportTable table, IWin32Window? owner = null)
+    public static void PrintTablePreview(ReportTable table, PrintContext context, IWin32Window? owner = null) =>
+        PrintPreviewForm.Show(PrintDocuments.Report(table, context), printerName: null, owner);
+
+    /// <summary>
+    /// Totals of the movement columns, added up from the printed rows themselves. Null when a cell is not an amount or
+    /// the amounts are in different currencies.
+    /// </summary>
+    public static ReportTable WithMovementTotals(ReportTable table)
     {
-        using var doc = CreatePrintDocument(table);
-        using var preview = new PrintPreviewDialog
+        if (table.Rows.Count == 0 || table.TotalsRow is not null)
+            return table;
+        var totals = new string[table.Columns.Count];
+        Array.Fill(totals, "");
+        var found = false;
+        for (var i = 0; i < totals.Length; i++)
         {
-            Document = doc,
-            Width = 960,
-            Height = 720,
-            StartPosition = FormStartPosition.CenterParent,
-            RightToLeft = RightToLeft.Yes,
-            RightToLeftLayout = true,
-            Text = $"معاينة طباعة: {table.Title}"
-        };
-        preview.ShowDialog(owner);
-    }
-
-    public static PrintDocument CreatePrintDocument(ReportTable table)
-    {
-        var rowIndex = 0;
-        var footerIndex = 0;
-        var headerBlockDrawn = false;
-
-        var doc = new PrintDocument { DocumentName = table.Title };
-        doc.DefaultPageSettings.Landscape = table.Landscape || table.Columns.Count > 6;
-        doc.DefaultPageSettings.Margins = new Margins(40, 40, 40, 40);
-        doc.BeginPrint += (_, _) =>
-        {
-            rowIndex = 0;
-            footerIndex = 0;
-            headerBlockDrawn = false;
-        };
-
-        doc.PrintPage += (_, e) =>
-        {
-            if (e.Graphics is null) return;
-            var g = e.Graphics;
-            var bounds = e.MarginBounds;
-            float y = bounds.Top;
-            var rowHeight = table.RowHeight < 20f ? 24f : table.RowHeight;
-
-            using var fTitle = new Font(AppTheme.FontFamilyName, 14f, FontStyle.Bold);
-            using var fSub = new Font(AppTheme.FontFamilyName, 9.5f, FontStyle.Regular);
-            using var fHeader = new Font(AppTheme.FontFamilyName, 9f, FontStyle.Bold);
-            using var fCell = new Font(AppTheme.FontFamilyName, 8.5f, FontStyle.Regular);
-            using var sfCenter = new StringFormat { Alignment = StringAlignment.Center, FormatFlags = StringFormatFlags.DirectionRightToLeft };
-            using var sfRight = new StringFormat { Alignment = StringAlignment.Near, FormatFlags = StringFormatFlags.DirectionRightToLeft };
-
-            if (!headerBlockDrawn)
+            if (table.Columns[i].Header is not ("مدين" or "دائن" or "وارد" or "صادر" or "تحويل وارد" or "تحويل صادر"))
+                continue;
+            decimal sum = 0;
+            string? symbol = null;
+            foreach (var row in table.Rows)
             {
-                g.DrawString(table.Title, fTitle, Brushes.Black, new RectangleF(bounds.Left, y, bounds.Width, 28), sfCenter);
-                y += 28;
-                if (!string.IsNullOrWhiteSpace(table.Subtitle))
-                {
-                    g.DrawString(PrintText(table.Subtitle), fSub, Brushes.DimGray, new RectangleF(bounds.Left, y, bounds.Width, 20), sfCenter);
-                    y += 24;
-                }
-
-                foreach (var line in table.HeaderLines)
-                {
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-                    g.DrawString(PrintText(line), fSub, Brushes.Black, new RectangleF(bounds.Left, y, bounds.Width, 20), sfRight);
-                    y += 20;
-                }
-
-                if (!string.IsNullOrWhiteSpace(table.SummaryLine))
-                {
-                    using var sumBg = new SolidBrush(Color.FromArgb(241, 245, 249));
-                    g.FillRectangle(sumBg, bounds.Left, y, bounds.Width, 26);
-                    g.DrawString(PrintText(table.SummaryLine), fHeader, Brushes.Black, new RectangleF(bounds.Left + 8, y + 4, bounds.Width - 16, 20), sfRight);
-                    y += 32;
-                }
-
-                headerBlockDrawn = true;
+                var parts = PopupStyle.Plain(row[i]).Replace('\u00A0', ' ').Split(' ', 2);
+                if (parts.Length != 2 || (symbol ??= parts[1]) != parts[1]
+                    || !decimal.TryParse(parts[0], System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var amount))
+                    return table;
+                sum += amount;
             }
-
-            if (table.Columns.Count == 0)
-            {
-                e.HasMorePages = false;
-                return;
-            }
-
-            var widths = ColumnWidths(table.Columns, bounds.Width);
-
-            using var hdrBrush = new SolidBrush(Color.FromArgb(226, 232, 240));
-            g.FillRectangle(hdrBrush, bounds.Left, y, bounds.Width, 26);
-            DrawRow(g, table.Columns.Select(c => c.Header).ToList(), widths, bounds.Right, y, 26, fHeader, sfCenter, Pens.DimGray);
-            y += 26;
-
-            while (rowIndex < table.Rows.Count)
-            {
-                if (y + rowHeight > bounds.Bottom)
-                {
-                    e.HasMorePages = true;
-                    return;
-                }
-
-                DrawRow(g, PadRow(table.Rows[rowIndex], table.Columns.Count), widths, bounds.Right, y, rowHeight, fCell, sfCenter, Pens.Gray);
-                y += rowHeight;
-                rowIndex++;
-            }
-
-            if (table.TotalsRow is { Count: > 0 })
-            {
-                if (y + rowHeight > bounds.Bottom)
-                {
-                    e.HasMorePages = true;
-                    return;
-                }
-
-                using var totBg = new SolidBrush(Color.FromArgb(241, 245, 249));
-                g.FillRectangle(totBg, bounds.Left, y, bounds.Width, rowHeight);
-                DrawRow(g, PadRow(table.TotalsRow, table.Columns.Count), widths, bounds.Right, y, rowHeight, fHeader, sfCenter, Pens.DimGray);
-                y += rowHeight + 8;
-            }
-
-            while (footerIndex < table.FooterLines.Count)
-            {
-                if (y + 22 > bounds.Bottom)
-                {
-                    e.HasMorePages = true;
-                    return;
-                }
-
-                var footer = table.FooterLines[footerIndex];
-                if (!string.IsNullOrWhiteSpace(footer))
-                    g.DrawString(PrintText(footer), fSub, Brushes.Black, new RectangleF(bounds.Left, y, bounds.Width, 20), sfRight);
-                y += 22;
-                footerIndex++;
-            }
-
-            e.HasMorePages = false;
-        };
-
-        return doc;
+            totals[i] = Pharmacy.Core.Common.Money.FormatPlain(Pharmacy.Core.Common.Money.FromDecimal(sum), symbol);
+            found = true;
+        }
+        if (!found)
+            return table;
+        totals[0] = "الإجمالي";
+        return table with { TotalsRow = totals };
     }
 
     public static ReportTable FromGrid(DataGridView grid, string reportTitle = "", string subtitle = "", string summaryLine = "")
@@ -214,61 +114,6 @@ public static class ReportExportHelper
         if (value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r'))
             return $"\"{value.Replace("\"", "\"\"")}\"";
         return value;
-    }
-
-    private static float[] ColumnWidths(IReadOnlyList<ReportTableColumn> columns, float totalWidth)
-    {
-        var weights = columns.Select(c => c.WidthWeight <= 0 ? 1f : c.WidthWeight).ToArray();
-        var sum = weights.Sum();
-        if (sum <= 0) sum = columns.Count;
-        var widths = new float[columns.Count];
-        float used = 0;
-        for (var i = 0; i < columns.Count; i++)
-        {
-            widths[i] = i == columns.Count - 1
-                ? Math.Max(24f, totalWidth - used)
-                : Math.Max(24f, totalWidth * (weights[i] / sum));
-            used += widths[i];
-        }
-
-        if (used > totalWidth + 0.5f && used > 0)
-        {
-            var scale = totalWidth / used;
-            for (var i = 0; i < widths.Length; i++)
-                widths[i] *= scale;
-        }
-
-        return widths;
-    }
-
-    /// <summary>
-    /// Direction marks print as boxes, so they are dropped; a minus gets the one mark that stays invisible,
-    /// or it would print after its number.
-    /// </summary>
-    public static string PrintText(string text) =>
-        System.Text.RegularExpressions.Regex.Replace(PopupStyle.Plain(text), @"(?<!\w)[+\-](?=\d)", "\u200E$0");
-
-    private static void DrawRow(
-        Graphics g,
-        IReadOnlyList<string> cells,
-        float[] widths,
-        float right,
-        float y,
-        float height,
-        Font font,
-        StringFormat format,
-        Pen border)
-    {
-        float xRight = right;
-        for (var i = 0; i < widths.Length; i++)
-        {
-            var width = widths[i];
-            var x = xRight - width;
-            g.DrawRectangle(border, x, y, width, height);
-            var text = i < cells.Count ? cells[i] : "";
-            g.DrawString(PrintText(text), font, Brushes.Black, new RectangleF(x + 3, y + 3, width - 6, height - 6), format);
-            xRight = x;
-        }
     }
 
     private static IReadOnlyList<string> PadRow(IReadOnlyList<string> row, int count)

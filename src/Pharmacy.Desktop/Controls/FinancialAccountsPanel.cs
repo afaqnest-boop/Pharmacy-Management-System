@@ -255,6 +255,16 @@ public sealed class FinancialAccountsPanel : UserControl
         TransferPosted?.Invoke(this, EventArgs.Empty);
     }
 
+    public bool ShowAccount(string accountId)
+    {
+        if (_accounts.All(a => a.Id != accountId))
+            _chkInactive.Checked = true;
+        RefreshAndSelect(accountId);
+        return SelectedAccount()?.Id == accountId;
+    }
+
+    public string? SelectedAccountIdForTests => SelectedAccount()?.Id;
+
     private void RefreshAndSelect(string? id)
     {
         RefreshData();

@@ -193,6 +193,21 @@ public sealed class UsersControl : UserControl, IRefreshableScreen
 
     public void RefreshData() => RefreshUsers();
 
+    public bool ShowUser(string userId)
+    {
+        _txtSearch.Text = "";
+        var index = _users.FindIndex(u => u.Id == userId);
+        if (index < 0)
+            return false;
+        _pager.GoToIndex(index);
+        foreach (DataGridViewRow row in _gridUsers.Rows)
+            row.Selected = row.Tag is User user && user.Id == userId;
+        UpdateUserActionButtons();
+        return true;
+    }
+
+    public string? SelectedUserIdForTests => TryGetSelectedUser(out var user) ? user?.Id : null;
+
     public void SearchForTests(string query) => _txtSearch.Text = query ?? "";
 
     private void RefreshUsers()

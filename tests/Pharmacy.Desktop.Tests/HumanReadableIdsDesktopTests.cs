@@ -201,16 +201,15 @@ public sealed class HumanReadableIdsDesktopTests
         Assert.Contains(paymentLines, l => l.Label == "رمز الحساب:" && l.Value == "A-00005");
 
         // Render both Thermal80mm and A5 PrintDocuments to verify layout drawing succeeds cleanly.
-        var createDoc = typeof(ReceiptPrinter).GetMethod("CreateDocument", BindingFlags.Static | BindingFlags.NonPublic)!;
         foreach (var paperFormat in new[] { PrinterFormats.Thermal80mm, PrinterFormats.A5 })
         {
             var settings = new PharmacySettings { PrinterFormat = paperFormat, PharmacyName = "صيدلية آفاق" };
-            using var doc = (PrintDocument)createDoc.Invoke(null, [sale, settings])!;
+            using var doc = new SheetPrintDocument(PrintDocuments.Sale(sale, new(settings)));
             RenderSinglePage(doc);
         }
 
         // 2. Sale return & quick return receipts preserve RET-/QRET-/INV- and show C-, E-, A- codes
-        var retLines = ReturnReceiptLayout.Lines(new ReturnReceiptDocument
+        var retLines = PrintedLines.Of(new ReturnReceiptDocument
         {
             ReturnNumber = "RET-D01-2026-000001",
             ReturnDateUtc = "2026-12-25T13:00:00Z",
@@ -235,7 +234,7 @@ public sealed class HumanReadableIdsDesktopTests
         Assert.Contains(retLines, l => l == "رمز الحساب: A-00005");
 
         // 3. Purchase return receipts preserve PRT-/PUR- and show S-, E-, A- codes
-        var purRetLines = PurchaseReturnReceiptLayout.Lines(new PurchaseReturnReceiptDocument
+        var purRetLines = PrintedLines.Of(new PurchaseReturnReceiptDocument
         {
             ReturnNumber = "PRT-D01-2026-000003",
             ReturnDateUtc = "2026-12-25T14:00:00Z",
@@ -260,7 +259,7 @@ public sealed class HumanReadableIdsDesktopTests
         Assert.Contains(purRetLines, l => l == "رمز الحساب: A-00005");
 
         // 4. Cash voucher receipts preserve RCV-/PAY-/REV- and show E- and A- codes
-        var voucherLines = CashVoucherReceiptLayout.Lines(new CashVoucherReceiptDocument
+        var voucherLines = PrintedLines.Of(new CashVoucherReceiptDocument
         {
             VoucherNumber = "RCV-D01-2026-000009",
             VoucherType = CashVoucherTypes.Receipt,

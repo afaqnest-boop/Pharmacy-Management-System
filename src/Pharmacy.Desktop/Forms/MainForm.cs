@@ -1,6 +1,7 @@
 ﻿using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Notifications;
 using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
 using Pharmacy.Desktop.Controls;
@@ -9,7 +10,7 @@ using Pharmacy.Desktop.Theme;
 
 namespace Pharmacy.Desktop.Forms;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     private readonly AppServices _services;
     private readonly Dictionary<string, SidebarNavItem> _navItems = new();
@@ -36,6 +37,11 @@ public sealed class MainForm : Form
     private Panel _titleHost = null!;
     private Panel _statusBar = null!;
     private KryptonButton _btnHelp = null!;
+    private NotificationBell _bell = null!;
+    private NotificationSnapshot? _notifications;
+    private NotificationPopup? _notificationPopup;
+    /// <summary>A clicked Windows alert that waits until the open dialog is closed.</summary>
+    private Action? _pendingAlert;
     private Panel _sidebar = null!;
     private Panel _navClip = null!;
     private SidebarScrollBar _navScroll = null!;
@@ -111,6 +117,8 @@ public sealed class MainForm : Form
         MainMenuStrip = menuBar;
 
         _services.SyncCoordinator.StatusChanged += OnSyncStatusChanged;
+        _services.Notifications.Changed += OnNotificationsChanged;
+        _services.DesktopAlerts.Clicked += OnDesktopAlertClicked;
         UpdateSyncStatus(_services.SyncCoordinator.GetCurrentStatus());
 
         _clockTimer = new System.Windows.Forms.Timer { Interval = 30000 };
@@ -444,6 +452,14 @@ public sealed class MainForm : Form
             RightToLeft = RightToLeft.No
         };
         _helpHost.Controls.Add(_btnHelp);
+        _bell = new NotificationBell { Name = "notification_bell" };
+        _bell.Click += (_, _) => ShowNotificationPopup();
+        _statusTip.SetToolTip(_bell, "الإشعارات");
+        _helpHost.Controls.Add(_bell);
+        _searchEntry = new SearchEntry { Name = "global_search" };
+        _searchEntry.Click += (_, _) => ShowSearch();
+        _statusTip.SetToolTip(_searchEntry, "بحث شامل في كل السجلات (Ctrl+K)");
+        _helpHost.Controls.Add(_searchEntry);
 
         _header.Controls.Add(_titleHost);
         _header.Controls.Add(_profileHost);
@@ -506,9 +522,12 @@ public sealed class MainForm : Form
         if (_header is null || _statusBar is null || _btnHelp is null)
             return;
 
-        _helpHost.Width = _btnHelp.Width + 24;
+        _searchEntry.Compact = _header.ClientSize.Width < 1000;
+        _helpHost.Width = _btnHelp.Width + _bell.Width + _searchEntry.Width + 40;
         _btnHelp.Left = 12;
         _btnHelp.Top = Math.Max(0, (_helpHost.ClientSize.Height - _btnHelp.Height) / 2);
+        _bell.Location = new Point(_btnHelp.Right + 8, Math.Max(0, (_helpHost.ClientSize.Height - _bell.Height) / 2));
+        _searchEntry.Location = new Point(_bell.Right + 8, Math.Max(0, (_helpHost.ClientSize.Height - _searchEntry.Height) / 2));
         var profileText = Math.Max(MeasureLabel(_lblUserName), Math.Max(MeasureLabel(_lblUserRole), MeasureLabel(_lblDate)));
         _profileHost.Width = profileText + 12;
         var profileBlock = _lblUserName.Height + _lblUserRole.Height + _lblDate.Height;
@@ -747,6 +766,7 @@ public sealed class MainForm : Form
     {
         ApplyNavLayout();
         ApplyMenuPermissions();
+        _services.Notifications.RequestRefresh();
         if (!string.IsNullOrEmpty(_activeKey) && !CanOpenNav(_activeKey))
         {
             var homePreference = new[] { AppNavKeys.Dashboard, AppNavKeys.Pos, AppNavKeys.Customers };
@@ -1241,6 +1261,11 @@ public sealed class MainForm : Form
             ToggleSidebar();
             return true;
         }
+        if (keyData == (Keys.Control | Keys.K))
+        {
+            ShowSearch();
+            return true;
+        }
         if (_activeKey == "pos" && _screens.TryGetValue("pos", out var ctrl) && ctrl is PosControl pos)
         {
             if (pos.HandleShortcut(keyData))
@@ -1313,6 +1338,176 @@ public sealed class MainForm : Form
             settings.ShowSyncTab();
     }
 
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        if (_services.CurrentUser is { } user)
+            _services.DesktopAlerts.Start(user.Id);
+        _ = _services.Notifications.Start();
+    }
+
+    /// <summary>
+    /// Also runs when a dialog closes, which covers the operations saved in dialogs. Costs two key lookups when
+    /// nothing was saved.
+    /// </summary>
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        _services.Notifications.RequestRefresh();
+        if (_pendingAlert is not null)
+            BeginInvoke(RunPendingAlert);
+    }
+
+    /// <param name="notificationId">Null for a summary alert, which opens the notification center.</param>
+    private void OnDesktopAlertClicked(string? notificationId)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke(() => _ = OpenDesktopAlertAsync(notificationId)); }
+        catch { /* closing */ }
+    }
+
+    private async Task OpenDesktopAlertAsync(string? notificationId)
+    {
+        RestoreFromAlert();
+        if (_services.CurrentUser?.Id is not { } userId)
+            return;
+        try
+        {
+            if (notificationId is null)
+                _pendingAlert = OpenNotificationCenter;
+            // Permission is checked again now, not when the alert was shown.
+            else if (await _services.Notifications.RunAsync(s => s.Find(userId, notificationId)) is { } item)
+                _pendingAlert = () => OpenNotification(item);
+        }
+        catch (Exception ex)
+        {
+            // The window is open and the bell still lists the notification.
+            System.Diagnostics.Trace.TraceWarning("Alert not opened: " + ex.Message);
+        }
+        RunPendingAlert();
+    }
+
+    /// <summary>Changing the screen behind an open dialog would lose the user's place, so it waits for the dialog.</summary>
+    private void RunPendingAlert()
+    {
+        if (IsDisposed || _pendingAlert is not { } open || !IsWindowEnabled(Handle))
+            return;
+        _pendingAlert = null;
+        open();
+    }
+
+    private void RestoreFromAlert()
+    {
+        // Unlike WindowState.Normal, this returns a maximized window to maximized.
+        if (WindowState == FormWindowState.Minimized)
+            ShowWindow(Handle, 9 /* SW_RESTORE */);
+        SetForegroundWindow(GetLastActivePopup(Handle));
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int command);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetLastActivePopup(IntPtr hWnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr hWnd);
+
+    private void OnNotificationsChanged(NotificationSnapshot snapshot)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke(() => ShowNotificationState(snapshot)); }
+        catch { /* closing */ }
+    }
+
+    private void ShowNotificationState(NotificationSnapshot snapshot)
+    {
+        if (IsDisposed || snapshot.UserId != _services.CurrentUser?.Id)
+            return;
+        _notifications = snapshot;
+        _bell.UnreadCount = snapshot.UnreadCount;
+        _notificationPopup?.SetSnapshot(snapshot);
+    }
+
+    private void ShowNotificationPopup()
+    {
+        if (_notificationPopup is null)
+        {
+            _notificationPopup = new NotificationPopup();
+            _notificationPopup.ItemOpened += OpenNotification;
+            _notificationPopup.ReadRequested += item => _ = MarkNotificationsReadAsync(item);
+            _notificationPopup.AllReadRequested += () => _ = MarkNotificationsReadAsync(null);
+            _notificationPopup.CenterRequested += OpenNotificationCenter;
+        }
+        // Shows what is already loaded; a refresh running in the background updates it in place.
+        _notificationPopup.SetSnapshot(_notifications);
+        _notificationPopup.ShowUnder(_bell);
+        _ = _services.Notifications.RefreshAsync();
+    }
+
+    /// <param name="item">Null marks every notification the user can see.</param>
+    private async Task MarkNotificationsReadAsync(Notification? item)
+    {
+        if (_services.CurrentUser?.Id is not { } userId)
+            return;
+        try
+        {
+            var snapshot = await _services.Notifications.RunAsync(service =>
+            {
+                if (item is null)
+                    service.MarkAllRead(userId);
+                else
+                    service.MarkRead(userId, item.Id);
+                return service.GetSnapshot(userId);
+            });
+            if (snapshot is not null)
+                ShowNotificationState(snapshot);
+        }
+        catch (Exception)
+        {
+            // Stays unread; the next refresh shows the stored state.
+        }
+    }
+
+    private void OpenNotification(Notification item)
+    {
+        if (!item.IsRead)
+            _ = MarkNotificationsReadAsync(item);
+        if (NotificationRules.TargetScreen(item.Type, item.EntityId) is not { } screen)
+            return;
+        if (_activeKey != screen)
+            NavigateTo(screen);
+        if (item.Type == NotificationTypes.SyncFailed
+            && _activeKey == AppNavKeys.Settings
+            && _screens.TryGetValue(AppNavKeys.Settings, out var control)
+            && control is SettingsControl settings)
+            settings.ShowSyncTab();
+    }
+
+    private void OpenNotificationCenter()
+    {
+        Notification? chosen;
+        using (var center = new NotificationCenterForm(_services))
+        {
+            center.ShowDialog(this);
+            chosen = center.Chosen;
+        }
+        _ = _services.Notifications.RefreshAsync();
+        if (chosen is not null)
+            OpenNotification(chosen);
+    }
+
+    public int UnreadNotificationsForTests => _bell.UnreadCount;
+    public NotificationPopup OpenNotificationPopupForTests()
+    {
+        ShowNotificationPopup();
+        return _notificationPopup!;
+    }
+    public void OpenNotificationForTests(Notification item) => OpenNotification(item);
+
     private static string FormatToday() =>
         DateTime.Now.ToString("dddd  yyyy/MM/dd", CultureInfo.GetCultureInfo("ar-EG"));
 
@@ -1321,6 +1516,12 @@ public sealed class MainForm : Form
         _clockTimer.Stop();
         _clockTimer.Dispose();
         _services.SyncCoordinator.StatusChanged -= OnSyncStatusChanged;
+        _services.Notifications.Changed -= OnNotificationsChanged;
+        _services.DesktopAlerts.Clicked -= OnDesktopAlertClicked;
+        _services.DesktopAlerts.Stop();
+        _services.Notifications.Stop();
+        _notificationPopup?.Dispose();
+        _searchForm?.Dispose();
         base.OnFormClosed(e);
     }
 }

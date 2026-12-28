@@ -39,5 +39,12 @@ Source: "..\dist\PharmacyDesktop-win-x64\*"; DestDir: "{app}"; Flags: ignorevers
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
+; The program writes these itself at startup (Windows notifications); uninstalling removes them.
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\PharmacyManagement.Desktop"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\PharmacyManagement.Desktop.Trial"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{6B0B5E0C-3C1D-4C59-9E0B-52C2B8C0A5D1}"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{6B0B5E0C-3C1D-4C59-9E0B-52C2B8C0A5D2}"; Flags: dontcreatekey uninsdeletekey
+
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

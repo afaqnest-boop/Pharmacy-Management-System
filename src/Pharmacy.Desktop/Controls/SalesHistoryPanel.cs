@@ -561,9 +561,13 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
 
     private void OpenDetails()
     {
-        var sale = SelectedSale();
-        if (sale is null) return;
-        using var dlg = new InvoiceDetailForm(_services, sale.Id);
+        if (SelectedSale() is { } sale)
+            OpenInvoice(sale.Id);
+    }
+
+    public void OpenInvoice(string saleId)
+    {
+        using var dlg = new InvoiceDetailForm(_services, saleId);
         AppTheme.PolishText(dlg);
         dlg.ShowDialog(FindForm());
         if (dlg.Changed)

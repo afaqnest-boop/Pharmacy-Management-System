@@ -350,6 +350,7 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
                 "قائمة العملاء",
                 ListSubtitle(),
                 ListSummary(),
+                _services.PrintContext,
                 FindForm());
         }
         finally { _pager.ShowPage(); }
@@ -538,6 +539,15 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
             _services.SyncCoordinator.NotifyLocalChange();
             RefreshData();
         }
+    }
+
+    /// <summary>Opens the account of one customer, whatever the list shows at the moment.</summary>
+    public bool OpenCustomer(string customerId)
+    {
+        if (_services.Customers.GetById(customerId) is not { DeletedAtUtc: null } customer)
+            return false;
+        OpenDetails(customer);
+        return true;
     }
 
     private void OpenDetails(Customer customer)

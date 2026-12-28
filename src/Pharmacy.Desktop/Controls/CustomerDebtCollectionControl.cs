@@ -356,6 +356,14 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
             Search();
     }
 
+    public bool ShowCustomer(string customerId)
+    {
+        if (_services.Customers.GetById(customerId) is not { DeletedAtUtc: null })
+            return false;
+        SelectCustomer(customerId);
+        return true;
+    }
+
     public void SearchForTests(string query) => _txtSearch.Text = query ?? "";
 
     public void SelectMatchForTests(int index) => SelectMatch(index);

@@ -3,6 +3,7 @@ using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Data.Services;
 using Pharmacy.Desktop.Forms;
+using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -18,11 +19,11 @@ public sealed class FinancialTransfersPanel : UserControl
     private readonly Label _summary = new();
     private readonly KryptonButton _btnNew = new() { Text = "تحويل جديد" };
     private readonly KryptonButton _btnReverse = new() { Text = "عكس التحويل" };
+    private readonly KryptonButton _btnPrint = new() { Text = "طباعة السند" };
     private readonly ToolTip _tips = new();
     private List<FinancialTransfer> _transfers = [];
     private CapturedGridPager _pager = null!;
-    private DateTime _from = DateTime.Today.AddDays(-30);
-    private DateTime _to = DateTime.Today;
+    private ReportPeriod _period = ReportPeriod.Days(DateTime.Today.AddDays(-30), DateTime.Today);
 
     /// <summary>Raised after a transfer or reversal is posted so sibling views can refresh balances.</summary>
     public event EventHandler? TransfersChanged;
@@ -43,12 +44,17 @@ public sealed class FinancialTransfersPanel : UserControl
         _grid.CellFormatting += FormatRow;
         GridCopyHelper.Attach(_grid, openOnDoubleClick: true);
 
-        foreach (var btn in new[] { _btnNew, _btnReverse })
+        foreach (var btn in new[] { _btnNew, _btnReverse, _btnPrint })
             AppTheme.StyleToolbarButton(btn);
         AppTheme.StyleToolbarButton(_btnNew, emphasize: true);
 
         _btnNew.Click += (_, _) => NewTransfer();
         _btnReverse.Click += (_, _) => ReverseSelected();
+        _btnPrint.Click += (_, _) =>
+        {
+            if (Selected() is { } transfer)
+                ReceiptPrinter.PrintOrPreview(PrintDocuments.Transfer(transfer, _services.PrintContext), previewOnly: true, FindForm());
+        };
 
         var toolbar = new FlowLayoutPanel
         {
@@ -63,7 +69,8 @@ public sealed class FinancialTransfersPanel : UserControl
         };
         _btnNew.Margin = new Padding(8, 4, 0, 4);
         _btnReverse.Margin = new Padding(8, 4, 0, 4);
-        toolbar.Controls.AddRange([_btnNew, _btnReverse]);
+        _btnPrint.Margin = new Padding(8, 4, 0, 4);
+        toolbar.Controls.AddRange([_btnNew, _btnReverse, _btnPrint]);
 
         var card = AppTheme.CreateCardPanel(new Padding(8));
         card.Dock = DockStyle.Fill;
@@ -81,11 +88,7 @@ public sealed class FinancialTransfersPanel : UserControl
     }
 
     /// <summary>Uses the accounting screen period instead of a second date bar.</summary>
-    public void SetPeriod(DateTime from, DateTime to)
-    {
-        _from = from.Date <= to.Date ? from.Date : to.Date;
-        _to = from.Date <= to.Date ? to.Date : from.Date;
-    }
+    public void SetPeriod(ReportPeriod period) => _period = period;
 
     public void RefreshData()
     {
@@ -95,9 +98,7 @@ public sealed class FinancialTransfersPanel : UserControl
 
         var selectedId = Selected()?.Id;
         var cur = _services.CurrentSettings.CurrencySymbol;
-        var from = _from;
-        var to = _to;
-        _transfers = _services.FinancialTransfers.List(user, from, to);
+        _transfers = _services.FinancialTransfers.List(user, _period);
 
         _grid.DataSource = _transfers.Select(t => new
         {
@@ -121,7 +122,7 @@ public sealed class FinancialTransfersPanel : UserControl
                 _grid.CurrentCell = _grid.Rows[visible].Cells[0];
         }
 
-        _summary.Text = $"\u200Fالتحويلات بين الحسابات المالية · {_transfers.Count} حركة · من {from:yyyy-MM-dd} إلى {to:yyyy-MM-dd}";
+        _summary.Text = $"\u200Fالتحويلات بين الحسابات المالية · {_transfers.Count} حركة · {_period.Describe()}";
         UpdateButtons();
     }
 
@@ -188,6 +189,7 @@ public sealed class FinancialTransfersPanel : UserControl
         var canTransfer = FinancialTransferService.CanTransfer(_services.CurrentUser);
         var selected = Selected();
         _btnNew.Enabled = canTransfer;
+        _btnPrint.Enabled = selected is not null;
         _btnReverse.Enabled = canTransfer && selected is { IsReversal: false, IsReversed: false };
         _tips.SetToolTip(_btnReverse, selected switch
         {

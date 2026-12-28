@@ -36,5 +36,12 @@ public sealed class CashboxService
     public DailyCashSummary GetDailyCashSummary(DateTime day) => _reports.GetDailyCashSummary(day);
     public List<ChannelTotalRow> GetNonCashSummary(DateTime from, DateTime to) => _reports.GetNonCashSummary(from, to);
     public List<EmployeeCashRow> GetEmployeeCashAccountability(DateTime from, DateTime to) => _reports.GetEmployeeCashAccountability(from, to);
+    public CashStatement GetStatement(ReportPeriod period) => _cashbox.GetStatement(period);
+    public IncomeStatement GetIncomeStatement(ReportPeriod period) => _reports.GetIncomeStatement(period);
+    public List<LedgerLineRow> GetAccountLedger(string code, ReportPeriod period) => _reports.GetAccountLedger(code, period);
+    public long GetAccountOpeningMinor(string code, ReportPeriod period) => _reports.GetAccountOpeningMinor(code, period);
+    public DailyCashSummary GetDailyCashSummary(ReportPeriod period) => _reports.GetDailyCashSummary(period);
+    public List<ChannelTotalRow> GetNonCashSummary(ReportPeriod period) => _reports.GetNonCashSummary(period);
+    public List<EmployeeCashRow> GetEmployeeCashAccountability(ReportPeriod period) => _reports.GetEmployeeCashAccountability(period);
     public UnifiedLedgerResult GetUnifiedLedger(UnifiedLedgerQuery query) => _reports.GetUnifiedLedger(query);
 }

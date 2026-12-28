@@ -42,6 +42,9 @@ public sealed class AppServices : IDisposable
     public ConnectivityMonitor Connectivity { get; }
     public HttpSyncTransport SyncTransport { get; }
     public SyncCoordinator SyncCoordinator { get; }
+    public NotificationMonitor Notifications { get; }
+    public DesktopNotifier DesktopAlerts { get; }
+    public GlobalSearchService Search { get; }
 
     public User? CurrentUser { get; set; }
 
@@ -71,6 +74,7 @@ public sealed class AppServices : IDisposable
     }
 
     public PharmacySettings CurrentSettings { get; private set; }
+    public Printing.PrintContext PrintContext => new(CurrentSettings, CurrentUser?.FullName);
 
     /// <summary>True when running on pharmacy-demo.db (launched with --demo).</summary>
     public bool IsDemo => ConnectionFactory.IsDemoDatabase;
@@ -133,6 +137,13 @@ public sealed class AppServices : IDisposable
         Connectivity = new ConnectivityMonitor();
         SyncTransport = new HttpSyncTransport(Settings);
         SyncCoordinator = new SyncCoordinator(SyncRepo, Settings, SyncTransport, Connectivity);
+        // Idle until the main window starts it.
+        Notifications = new NotificationMonitor(new NotificationService(ConnectionFactory), () => CurrentUser?.Id);
+        Search = new GlobalSearchService(ConnectionFactory, SearchCatalog.All);
+        // Every business operation goes through this unit of work, so none can be forgotten.
+        UnitOfWork.Committed += Notifications.RequestRefresh;
+        // Silent until Program attaches the Windows platform.
+        DesktopAlerts = new DesktopNotifier(Notifications, ShellPreferences.GetDesktopAlerts);
     }
 
     /// <summary>Activity entry for the signed-in user; without one there is nobody to attribute it to, so nothing is written.</summary>
@@ -158,6 +169,9 @@ public sealed class AppServices : IDisposable
 
     public void Dispose()
     {
+        UnitOfWork.Committed -= Notifications.RequestRefresh;
+        DesktopAlerts.Dispose();
+        Notifications.Dispose();
         SyncCoordinator.Dispose();
         SyncTransport.Dispose();
         Connectivity.Dispose();

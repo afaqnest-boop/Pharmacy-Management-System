@@ -41,6 +41,7 @@ public sealed class UserRepository
         return reader.Read() ? Map(reader) : null;
     }
 
+    /// <summary>Username and password must match character for character: "Admin" is not "admin", and nothing is trimmed.</summary>
     public User? Authenticate(string username, string password)
     {
         if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
@@ -50,10 +51,10 @@ public sealed class UserRepository
         using var cmd = conn.CreateCommand();
         cmd.CommandText = $"""
             {UserSelect}
-            WHERE LOWER(Username) = LOWER(@Username) AND IsActive = 1 AND DeletedAtUtc IS NULL
+            WHERE Username = @Username COLLATE BINARY AND IsActive = 1 AND DeletedAtUtc IS NULL
             LIMIT 1;
             """;
-        cmd.Parameters.AddWithValue("@Username", username.Trim());
+        cmd.Parameters.AddWithValue("@Username", username);
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) return null;
 
@@ -323,6 +324,7 @@ public sealed class UserRepository
         return jobDescription.Trim();
     }
 
+    /// <summary>Ignores case on purpose: sign-in is exact, but two accounts that differ only in case would be easy to confuse.</summary>
     private static void EnsureUsernameAvailable(SqliteConnection conn, SqliteTransaction tx, string username)
     {
         using var cmd = conn.CreateCommand();

@@ -162,13 +162,21 @@ public sealed class PartyStatementPanel : UserControl
         }
     }
 
+    /// <summary>The period totals and closing balance of the statement itself.</summary>
+    private string[] PrintTotals()
+    {
+        var cur = Currency ?? _services.CurrentSettings.CurrencySymbol;
+        return ["الإجمالي", "", "", "", Money.FormatPlain(_statement.PeriodDebitMinor, cur), Money.FormatPlain(_statement.PeriodCreditMinor, cur),
+            Money.FormatPlain(_statement.PeriodRefundMinor, cur), Money.FormatPlain(_statement.ClosingBalanceMinor, cur)];
+    }
+
     private void Print()
     {
         var title = _supplier ? "كشف حساب المورد" : "كشف حساب العميل";
         var subtitle =
             $"{HumanIdRules.FormatNameWithCode(_statement.PartyName, _statement.PartyCode)} · من {_dtFrom.Value:yyyy/MM/dd} إلى {_dtTo.Value:yyyy/MM/dd} - {_services.CurrentSettings.PharmacyName}";
         _pager.ShowAll();
-        try { ReportExportHelper.PrintGridPreview(_grid, title, subtitle, SummaryText, FindForm()); }
+        try { ReportExportHelper.PrintGridPreview(_grid, title, subtitle, SummaryText, _services.PrintContext, FindForm(), PrintTotals()); }
         finally { _pager.ShowPage(); }
     }
 }

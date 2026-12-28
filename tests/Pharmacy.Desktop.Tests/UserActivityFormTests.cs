@@ -30,7 +30,7 @@ public sealed class UserActivityFormTests
             form.Reload();
             Assert.Equal(12, form.TotalForTests);
             Assert.Equal(10, form.VisibleActionsForTests().Count);
-            var table = form.BuildTable(forPrint: false);
+            var table = form.BuildTable();
             Assert.Equal(12, table.Rows.Count);
             Assert.Contains("إتمام بيع", ReportExportHelper.BuildCsv(table));
             Assert.Contains("العدد: 12", table.SummaryLine);
@@ -42,11 +42,12 @@ public sealed class UserActivityFormTests
             form.SelectActionForTests(UserActivityActions.CashboxOpened);
             Assert.Equal(["افتتاح الصندوق"], form.VisibleActionsForTests());
 
-            // Long details continue on extra printed lines, so nothing is cut; the CSV keeps one row.
-            Assert.Single(form.BuildTable(forPrint: false).Rows);
-            var printed = form.BuildTable(forPrint: true);
-            Assert.True(printed.Rows.Count > 1);
-            Assert.Equal(40, printed.Rows.Sum(r => r[3].Split("تفصيل").Length - 1));
+            // Long details wrap inside their printed row, so nothing is cut.
+            var printed = form.BuildTable();
+            Assert.Single(printed.Rows);
+            var words = PrintedLines.Drawn(PrintDocuments.Report(printed, services.PrintContext)).SelectMany(page => page)
+                .Sum(line => line.Text.Split("تفصيل").Length - 1);
+            Assert.Equal(40, words);
 
             form.SetPeriodForTests(DateTime.Today.AddDays(-9), DateTime.Today.AddDays(-8));
             Assert.Equal(0, form.TotalForTests);

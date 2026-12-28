@@ -350,7 +350,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         var to = DateTime.Today;
         var subtitle = $"الفترة من {from:yyyy-MM-dd} إلى {to:yyyy-MM-dd} - {_services.CurrentSettings.PharmacyName}";
         _pager.ShowAll();
-        try { ReportExportHelper.PrintGridPreview(_grid, "كشف الصندوق", subtitle, _statementSummary, FindForm()); }
+        try { ReportExportHelper.PrintGridPreview(_grid, "كشف الصندوق", subtitle, _statementSummary, _services.PrintContext, FindForm()); }
         finally { _pager.ShowPage(); }
     }
 

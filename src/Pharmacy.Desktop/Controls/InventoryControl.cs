@@ -232,6 +232,46 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         ApplyFilter();
     }
 
+    /// <summary>Selects one medicine, and one of its batches when given, clearing a filter that would hide it.</summary>
+    public bool ShowMedicine(string medicineId, string? batchId = null)
+    {
+        _cmbFilter.SelectedIndex = 0;
+        _txtSearch.Text = "";
+        var index = _filteredMedicines.FindIndex(m => m.Id == medicineId);
+        if (index < 0)
+        {
+            RefreshData();
+            index = _filteredMedicines.FindIndex(m => m.Id == medicineId);
+        }
+        if (index < 0)
+            return false;
+
+        _medicinePager.GoToIndex(index);
+        ReselectMedicine(medicineId);
+        UpdateActionButtons();
+        LoadBatchesForSelected();
+        if (batchId is null)
+            return true;
+        var batches = _services.Medicines.GetBatchesForMedicine(medicineId, includeEmpty: true);
+        var batch = batches.FindIndex(b => b.Id == batchId);
+        if (batch < 0)
+            return false;
+        _batchPager.GoToIndex(batch);
+        foreach (DataGridViewRow row in _gridBatches.Rows)
+        {
+            if (row.Cells["Id"].Value?.ToString() != batchId)
+                continue;
+            _gridBatches.ClearSelection();
+            _gridBatches.CurrentCell = row.Cells.Cast<DataGridViewCell>().First(c => c.Visible);
+            row.Selected = true;
+        }
+        return true;
+    }
+
+    public string? SelectedMedicineIdForTests => GetSelectedMedicine()?.Id;
+    public string? SelectedBatchIdForTests =>
+        _gridBatches.SelectedRows.Count == 0 ? null : _gridBatches.SelectedRows[0].Cells["Id"].Value?.ToString();
+
     public bool HasPrintAndExportButtonsForTests() =>
         Flatten(this).Contains(_btnPrint) && Flatten(this).Contains(_btnExport);
 
@@ -243,7 +283,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
     {
         try
         {
-            ReportExportHelper.PrintTablePreview(BuildInventoryExportTable(), FindForm());
+            ReportExportHelper.PrintTablePreview(BuildInventoryExportTable(), _services.PrintContext, FindForm());
         }
         catch (Exception ex)
         {

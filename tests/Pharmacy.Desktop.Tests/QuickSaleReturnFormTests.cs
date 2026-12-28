@@ -92,7 +92,7 @@ public sealed class QuickSaleReturnFormTests
 
             Assert.StartsWith("QRET-", form.PostedReturnNumber);
             Assert.NotNull(form.PostedReceipt);
-            var lines = ReturnReceiptLayout.Lines(form.PostedReceipt!, thermal: true, "ر.ي");
+            var lines = PrintedLines.Of(form.PostedReceipt!, thermal: true, "ر.ي");
             Assert.Contains("سند مرتجع سريع", lines);
             Assert.Contains(lines, line => line.Contains("بدون فاتورة"));
             Assert.Contains(lines, line => line.Contains("المبلغ النقدي المسترد:"));

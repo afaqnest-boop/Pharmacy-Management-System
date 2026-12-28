@@ -889,7 +889,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             return;
         try
         {
-            ReportExportHelper.PrintTablePreview(BuildBlankCountSheet(), FindForm());
+            ReportExportHelper.PrintTablePreview(BuildBlankCountSheet(), _services.PrintContext, FindForm());
         }
         catch (Exception ex)
         {
@@ -907,7 +907,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         try
         {
             CopyNotesFromGrid();
-            ReportExportHelper.PrintTablePreview(BuildCountVarianceReport(variancesOnly.Value), FindForm());
+            ReportExportHelper.PrintTablePreview(BuildCountVarianceReport(variancesOnly.Value), _services.PrintContext, FindForm());
         }
         catch (Exception ex)
         {
@@ -995,6 +995,19 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         if (_active is null)
             throw new InvalidOperationException("اختر جلسة جرد أولاً.");
         return InventoryExportTables.BuildCountVarianceReport(_active, _lines, variancesOnly, _services.CurrentSettings.CurrencySymbol);
+    }
+
+    public string? ActiveSessionIdForTests => _active?.Id;
+
+    /// <summary>Selects one session, on whichever page of the list it is.</summary>
+    public bool ShowSession(string sessionId)
+    {
+        var index = _sessions.FindIndex(s => s.Id == sessionId);
+        if (index < 0)
+            return false;
+        _sessionsPager.GoToIndex(index);
+        SelectSessionForTests(sessionId);
+        return _active?.Id == sessionId;
     }
 
     public void SelectSessionForTests(string sessionId)

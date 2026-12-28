@@ -496,6 +496,8 @@ public sealed class EmployeeCashRow
 
 public sealed class UnifiedLedgerQuery
 {
+    /// <summary>Exact period. When null, the whole days <see cref="From"/> to <see cref="To"/> are used.</summary>
+    public ReportPeriod? Period { get; set; }
     public DateTime From { get; set; }
     public DateTime To { get; set; }
     /// <summary>Null or empty means every financial account. <c>1110</c> selects the shared cashbox.</summary>

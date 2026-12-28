@@ -1,5 +1,6 @@
 using Krypton.Toolkit;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Notifications;
 using Pharmacy.Data.Database;
 using Pharmacy.Data.Demo;
 using Pharmacy.Desktop.Forms;
@@ -10,6 +11,8 @@ namespace Pharmacy.Desktop;
 
 internal static class Program
 {
+    private static AppServices? _services;
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -48,6 +51,7 @@ internal static class Program
                 ? SqliteConnectionFactory.GetDemoDatabasePath()
                 : ResolveDbPath(args);
             using var services = new AppServices(dbPath);
+            _services = services;
 
             // Demo DB: skip first-run wizard and quiet sync status (local trial only).
             if (args.Contains("--demo", StringComparer.OrdinalIgnoreCase))
@@ -97,6 +101,9 @@ internal static class Program
                 mainTest.NavigateTo("dashboard");
                 return 0;
             }
+
+            services.DesktopAlerts.Attach(new WindowsToastPlatform(
+                SqliteConnectionFactory.IsLiveDatabasePath(services.ConnectionFactory.DatabasePath)));
 
             while (true)
             {
@@ -158,6 +165,7 @@ internal static class Program
 
     private static void LogAndShowFatal(Exception ex)
     {
+        _services?.Notifications.ReportFailure(NotificationOperations.Application, ex, unhandled: true);
         try
         {
             var dir = Path.Combine(

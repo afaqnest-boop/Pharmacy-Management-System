@@ -135,7 +135,11 @@ public sealed class SupplierReturnControl : UserControl, IRefreshableScreen
             purchaseId = _grid.Rows[0].Tag as string;
         if (string.IsNullOrWhiteSpace(purchaseId))
             return;
+        OpenPurchase(purchaseId);
+    }
 
+    public void OpenPurchase(string purchaseId)
+    {
         using var detail = new PurchaseDetailForm(_services, purchaseId);
         AppTheme.PolishText(detail);
         detail.ShowDialog(FindForm());

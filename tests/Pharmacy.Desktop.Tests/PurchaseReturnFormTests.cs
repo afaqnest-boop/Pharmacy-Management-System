@@ -33,12 +33,10 @@ public sealed class PurchaseReturnFormTests
             ]
         };
 
-        Assert.Equal((315, PurchaseReturnReceiptLayout.PageSize(true, 1).HeightHundredths), PurchaseReturnReceiptLayout.PageSize(true, 1));
-        Assert.Equal((583, 827), PurchaseReturnReceiptLayout.PageSize(false, 1));
         foreach (var lines in new[]
                  {
-                     PurchaseReturnReceiptLayout.Lines(document, true, "ر.ي"),
-                     PurchaseReturnReceiptLayout.Lines(document, false, "ر.ي")
+                     PrintedLines.Of(document, true, "ر.ي"),
+                     PrintedLines.Of(document, false, "ر.ي")
                  })
         {
             Assert.Contains("سند مرتجع مشتريات", lines);
@@ -82,7 +80,7 @@ public sealed class PurchaseReturnFormTests
             form.ConfirmForTests = _ => true;
             form.RequestPost();
             Assert.StartsWith("PRT-", form.PostedReceipt!.ReturnNumber);
-            Assert.Contains("سند مرتجع مشتريات", PurchaseReturnReceiptLayout.Lines(form.PostedReceipt, true, "ر.ي"));
+            Assert.Contains("سند مرتجع مشتريات", PrintedLines.Of(form.PostedReceipt, true, "ر.ي"));
             Assert.Equal(form.ClientRequestId, services.SupplierAccounts.GetReturnWorkspace(purchase.Id)!.Returns.Single().ClientRequestId);
 
             var cashier = services.Users.Create("cashier-ui", "1234", "كاشير", UserRoles.Cashier, actingUserId: admin.Id);

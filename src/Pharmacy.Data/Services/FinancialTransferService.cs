@@ -18,10 +18,13 @@ public sealed class FinancialTransferService
         _transfers = transfers;
     }
 
-    public List<FinancialTransfer> List(User actingUser, DateTime localFrom, DateTime localTo, string? financialAccountId = null)
+    public List<FinancialTransfer> List(User actingUser, DateTime localFrom, DateTime localTo, string? financialAccountId = null) =>
+        List(actingUser, ReportPeriod.Days(localFrom, localTo), financialAccountId);
+
+    public List<FinancialTransfer> List(User actingUser, ReportPeriod period, string? financialAccountId = null)
     {
         OperationAuthorization.Require(actingUser, PharmacyOperation.FinancialAccountsView);
-        return _transfers.List(localFrom, localTo, financialAccountId);
+        return _transfers.List(period, financialAccountId);
     }
 
     public FinancialTransfer? GetById(User actingUser, string id)

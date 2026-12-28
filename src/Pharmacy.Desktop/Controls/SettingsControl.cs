@@ -71,9 +71,9 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
         _tabs = new PharmacyTabHost(emphasized: true) { Dock = DockStyle.Fill };
         _tabs.SetBeforeSelect(ConfirmTabChange);
-        _tabs.AddPage("بيانات الصيدلية", BuildProfileTab());
-        _tabs.AddPage("المزامنة", BuildCloudSyncTab());
-        _tabs.AddPage("النسخ الاحتياطي", BuildBackupTab());
+        _tabs.AddPage(TabTitles[0], BuildProfileTab());
+        _tabs.AddPage(TabTitles[1], BuildCloudSyncTab());
+        _tabs.AddPage(TabTitles[2], BuildBackupTab());
         _tabs.AlignTabsForArabic();
 
         Controls.Add(_tabs);
@@ -88,7 +88,10 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         BeginInvoke(RefreshSyncOutbox);
     }
 
-    public void ShowSyncTab() => _tabs.SelectPage(1);
+    public static readonly string[] TabTitles = ["بيانات الصيدلية", "المزامنة", "النسخ الاحتياطي"];
+
+    public void ShowTab(int index) => _tabs.SelectPage(index);
+    public void ShowSyncTab() => ShowTab(1);
 
     public CurrencyPicker CurrencyForTests => _currency;
 
@@ -1366,7 +1369,11 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
 
         try
         {
-            _services.BackupService.RestoreBackup(ofd.FileName, _services.RequireUserId());
+            // The database file is replaced: no notification or search query may have it open meanwhile.
+            using (_services.Notifications.Pause())
+            using (_services.Search.Pause())
+                _services.BackupService.RestoreBackup(ofd.FileName, _services.RequireUserId());
+            _services.Notifications.RequestRefresh();
             RefreshData();
             _onSettingsSaved();
             KryptonMessageBox.Show(this, "تمت استعادة النسخة الاحتياطية بنجاح.", "تم", KryptonMessageBoxButtons.OK, KryptonMessageBoxIcon.Information);

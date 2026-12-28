@@ -12,7 +12,6 @@ namespace Pharmacy.Desktop.Forms;
 public sealed class UserActivityForm : KryptonForm
 {
     /// <summary>Characters of details that fit one printed line; longer details continue on the next line.</summary>
-    private const int PrintDetailsWidth = 75;
     private const int BarButtonHeight = 46;
 
     private readonly AppServices _services;
@@ -146,24 +145,10 @@ public sealed class UserActivityForm : KryptonForm
     }
 
     /// <summary>Every row matching the filters, not only the page on screen.</summary>
-    public ReportTable BuildTable(bool forPrint)
+    public ReportTable BuildTable()
     {
         var entries = _services.UserActivity.Search(CurrentQuery());
-        var rows = new List<IReadOnlyList<string>>();
-        foreach (var entry in entries)
-        {
-            var cells = Cells(entry);
-            if (!forPrint)
-            {
-                rows.Add(cells);
-                continue;
-            }
-
-            var lines = WrapText(cells[3], PrintDetailsWidth);
-            // No direction marks here: the printer draws them as visible boxes.
-            rows.Add([cells[0], cells[1], cells[2], lines[0], cells[4]]);
-            rows.AddRange(lines.Skip(1).Select(line => (IReadOnlyList<string>)["", "", "", line, ""]));
-        }
+        var rows = entries.Select(entry => (IReadOnlyList<string>)Cells(entry)).ToList();
 
         var query = CurrentQuery();
         var (from, to) = query.LocalFrom <= query.LocalTo ? (query.LocalFrom, query.LocalTo) : (query.LocalTo, query.LocalFrom);
@@ -225,14 +210,14 @@ public sealed class UserActivityForm : KryptonForm
 
     private void Export()
     {
-        var table = BuildTable(forPrint: false);
+        var table = BuildTable();
         if (!ReportExportHelper.ExportTableToCsv(table, "سجل-النشاط", this))
             return;
         _services.LogExport("سجل النشاط", table.Rows.Count);
         Reload();
     }
 
-    private void Print() => ReportExportHelper.PrintTablePreview(BuildTable(forPrint: true), this);
+    private void Print() => ReportExportHelper.PrintTablePreview(BuildTable(), _services.PrintContext, this);
 
     private void Run(Action action, string failureTitle)
     {
@@ -244,23 +229,6 @@ public sealed class UserActivityForm : KryptonForm
         {
             AppTheme.ShowRtlMessage(this, ex.Message, failureTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
-    }
-
-    private static List<string> WrapText(string text, int width)
-    {
-        var lines = new List<string>();
-        var rest = text.ReplaceLineEndings(" ").Trim();
-        while (rest.Length > width)
-        {
-            var cut = rest.LastIndexOf(' ', width);
-            if (cut <= 0)
-                cut = width;
-            lines.Add(rest[..cut].TrimEnd());
-            rest = rest[cut..].TrimStart();
-        }
-
-        lines.Add(rest);
-        return lines;
     }
 
     private TableLayoutPanel BuildFilters()

@@ -43,24 +43,25 @@ public sealed class CashboxRepository
         };
     }
 
-    public CashStatement GetStatement(DateTime localFrom, DateTime localTo, string? responsibleUserId = null)
+    public CashStatement GetStatement(DateTime localFrom, DateTime localTo, string? responsibleUserId = null) =>
+        GetStatement(ReportPeriod.Days(localFrom, localTo), responsibleUserId);
+
+    public CashStatement GetStatement(ReportPeriod period, string? responsibleUserId = null)
     {
-        var from = LedgerWriter.BusinessDate(UtcClock.ToIso(DateTime.SpecifyKind(localFrom.Date, DateTimeKind.Local).ToUniversalTime()));
-        var to = localTo.Date.ToString("yyyy-MM-dd");
         using var conn = _factory.OpenConnection();
         var statement = new CashStatement();
 
         using (var open = conn.CreateCommand())
         {
-            open.CommandText = """
+            open.CommandText = $"""
                 SELECT COALESCE(SUM(l.DebitMinor), 0) - COALESCE(SUM(l.CreditMinor), 0)
                 FROM JournalLines l
                 INNER JOIN Accounts a ON a.Id = l.AccountId
                 INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
-                WHERE a.Code = @Code AND e.BusinessDate < @From;
+                WHERE a.Code = @Code AND {period.Before("e.BusinessDate", "e.EntryDateUtc")};
                 """;
             open.Parameters.AddWithValue("@Code", AccountCodes.Cash);
-            open.Parameters.AddWithValue("@From", from);
+            period.Bind(open);
             statement.OpeningMinor = Convert.ToInt64(open.ExecuteScalar());
         }
 
@@ -90,13 +91,12 @@ public sealed class CashboxRepository
             INNER JOIN JournalEntries e ON e.Id = l.JournalEntryId
             LEFT JOIN Users u ON u.Id = e.ResponsibleUserId
             WHERE a.Code = @Code
-              AND e.BusinessDate >= @From AND e.BusinessDate <= @To
+              AND {period.In("e.BusinessDate", "e.EntryDateUtc")}
               {userFilter}
             ORDER BY e.JournalSeq, l.LineNo;
             """;
         cmd.Parameters.AddWithValue("@Code", AccountCodes.Cash);
-        cmd.Parameters.AddWithValue("@From", from);
-        cmd.Parameters.AddWithValue("@To", to);
+        period.Bind(cmd);
         if (!string.IsNullOrWhiteSpace(responsibleUserId))
             cmd.Parameters.AddWithValue("@UserId", responsibleUserId);
 

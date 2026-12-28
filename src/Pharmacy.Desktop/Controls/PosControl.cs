@@ -3,6 +3,7 @@ using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Notifications;
 using Pharmacy.Core.Inventory;
 using Pharmacy.Core.Sales;
 using Pharmacy.Desktop.Forms;
@@ -595,6 +596,15 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         if (!FocusEntryCell())
             FocusQuickSearch();
     }
+
+    /// <summary>Lists a medicine in the quick search, ready to be added; the cart is not touched.</summary>
+    public void ShowInQuickSearch(string text)
+    {
+        _txtQuick.Text = text;
+        FocusQuickSearch();
+    }
+
+    public string QuickSearchForTests => _txtQuick.Text;
 
     private void FocusQuickSearch()
     {
@@ -1816,6 +1826,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         }
         catch (Exception ex)
         {
+            _services.Notifications.ReportFailure(NotificationOperations.Sale, ex);
             SetFeedback(ex.Message, AppTheme.Danger);
             AppTheme.ShowRtlMessage(this, ex.Message, "تعذر إتمام البيع",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);

@@ -25,7 +25,7 @@ public sealed class ForeignCurrencyTests
         PayOpening(fx, supplier, M(200), null, null, null);
         using (var conn = fx.Factory.OpenConnection())
         {
-            Exec(conn, "DELETE FROM SchemaMigrations WHERE Version = 35;");
+            Exec(conn, "DELETE FROM SchemaMigrations WHERE Version >= 35;");
         }
 
         fx.Initializer.Initialize();
