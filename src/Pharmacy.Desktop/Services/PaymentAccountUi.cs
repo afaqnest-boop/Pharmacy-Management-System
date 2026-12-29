@@ -9,13 +9,13 @@ namespace Pharmacy.Desktop.Services;
 internal static class PaymentAccountUi
 {
     /// <param name="allowForeign">Only screens that ask for the foreign amount may offer foreign accounts.</param>
-    public static List<PaymentAccountOption> Load(AppServices services, string paymentMethod, bool allowForeign = false)
+    public static List<PaymentAccountOption> Load(AppServices services, string paymentMethod, bool allowForeign = false, bool forRefund = false)
     {
         if (services.CurrentUser is null)
             return [];
         try
         {
-            return services.FinancialAccounts.ListForPayment(services.CurrentUser, paymentMethod, allowForeign);
+            return services.FinancialAccounts.ListForPayment(services.CurrentUser, paymentMethod, allowForeign, forRefund);
         }
         catch (InvalidOperationException)
         {
@@ -50,13 +50,15 @@ internal static class PaymentAccountUi
 
     /// <summary>Reloads the list and puts the earlier choice back when it is still offered.</summary>
     public static void Reload(
-        AppServices services, KryptonComboBox combo, List<PaymentAccountOption> accounts, Label? issue, string paymentMethod, bool enabled)
+        AppServices services, KryptonComboBox combo, List<PaymentAccountOption> accounts, Label? issue, string paymentMethod, bool enabled, bool forRefund = false)
     {
         var chosen = SelectedId(combo, accounts);
         accounts.Clear();
         if (enabled)
-            accounts.AddRange(Load(services, paymentMethod, allowForeign: true));
+            accounts.AddRange(Load(services, paymentMethod, allowForeign: true, forRefund));
         Fill(combo, accounts, issue, enabled);
+        if (issue is { Visible: true } && paymentMethod == PaymentMethods.Cash && services.CurrentUser is { UsesCashierBoxes: true })
+            issue.Text = "\u200F" + CashierShiftRules.ShiftRequiredMessage;
         var index = accounts.FindIndex(a => a.Id == chosen);
         if (index >= 0)
             combo.SelectedIndex = index;

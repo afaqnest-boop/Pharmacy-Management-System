@@ -87,6 +87,7 @@ public sealed class CashboxRepository
                        WHEN 'PurchaseReturn' THEN (SELECT ReturnNumber FROM PurchaseReturns WHERE Id = e.SourceId)
                        WHEN 'CashVoucher' THEN (SELECT VoucherNumber FROM CashVouchers WHERE Id = e.SourceId)
                        WHEN 'FinancialTransfer' THEN (SELECT TransferNumber FROM FinancialTransfers WHERE Id = e.SourceId)
+                       WHEN 'ShiftHandover' THEN (SELECT VoucherNumber FROM ShiftHandovers WHERE Id = e.SourceId)
                        WHEN 'CashReconciliation' THEN (SELECT ReconciliationNumber FROM CashReconciliations WHERE Id = e.SourceId)
                        WHEN 'StockMovement' THEN (SELECT AdjustmentNumber FROM StockMovements WHERE Id = e.SourceId)
                        WHEN 'FinancialAccountOpening' THEN (SELECT Code FROM FinancialAccounts WHERE Id = e.SourceId)
@@ -443,6 +444,7 @@ public sealed class CashboxRepository
             var existing = FindReconciliationByClientRequest(conn, tx, request.ClientRequestId.Trim());
             if (existing is not null)
                 return existing;
+            CashierCustody.RequireUsableBy(conn, tx, request.FinancialAccountId, shiftRefund: false);
             var foreign = string.IsNullOrWhiteSpace(request.FinancialAccountId)
                 || request.FinancialAccountId == FinancialAccountPaymentRules.SharedCashboxAccountId
                     ? null

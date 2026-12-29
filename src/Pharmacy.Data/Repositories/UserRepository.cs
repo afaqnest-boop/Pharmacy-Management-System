@@ -21,7 +21,8 @@ public sealed class UserRepository
 
     private const string UserSelect = """
         SELECT Id, Username, PasswordHash, FullName, Role, IsActive, RowVersion, UpdatedAtUtc, DeletedAtUtc,
-               JobDescription, AllowedTabs, Code
+               JobDescription, AllowedTabs, Code,
+               EXISTS (SELECT 1 FROM CashierProfiles p WHERE p.UserId = Users.Id AND p.IsActive = 1)
         FROM Users
         """;
 
@@ -173,6 +174,8 @@ public sealed class UserRepository
         _uow.ExecuteImmediate((conn, tx) =>
         {
             var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.UserAdmin);
+            if (normalizedRole != UserRoles.Cashier && UserAccess.Load(conn, tx, id) is { UsesCashierBoxes: true })
+                throw new InvalidOperationException("هذا المستخدم يعمل بنظام الورديات. أوقف النظام له من «صناديق الكاشير» قبل تغيير دوره.");
             if (!isActive)
                 EnsureNotLastActiveAdmin(conn, tx, id);
 
@@ -405,6 +408,7 @@ public sealed class UserRepository
         DeletedAtUtc = r.IsDBNull(8) ? null : r.GetString(8),
         JobDescription = r.FieldCount > 9 && !r.IsDBNull(9) ? r.GetString(9) : null,
         AllowedTabs = r.FieldCount > 10 && !r.IsDBNull(10) ? r.GetString(10) : null,
-        Code = r.FieldCount > 11 && !r.IsDBNull(11) ? r.GetString(11) : string.Empty
+        Code = r.FieldCount > 11 && !r.IsDBNull(11) ? r.GetString(11) : string.Empty,
+        UsesCashierBoxes = r.GetInt32(12) == 1
     };
 }

@@ -136,7 +136,8 @@ public sealed partial class SalesRepository
             var itemIds = calculation.Items.ToDictionary(item => item.Key, _ => Guid.NewGuid().ToString("D"), StringComparer.Ordinal);
 
             var resolved = FinancialAccountPaymentResolver.ResolveRefund(
-                conn, tx, calculation.RefundMethod, request.FinancialAccountId, calculation.RefundMinor, outgoing: true, request.RefundForeignMinor);
+                conn, tx, calculation.RefundMethod, request.FinancialAccountId, calculation.RefundMinor, outgoing: true, request.RefundForeignMinor,
+                actor.Id, shiftRefund: true);
             SaleRateStore.RequireRefund(conn, tx, resolved?.CurrencyCode, calculation.RefundMinor, request.RefundForeignMinor);
             var record = new QuickSaleReturnRecord
             {

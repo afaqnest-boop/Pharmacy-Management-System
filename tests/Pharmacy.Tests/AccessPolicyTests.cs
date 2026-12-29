@@ -8,7 +8,7 @@ namespace Pharmacy.Tests;
 public sealed class AccessPolicyTests
 {
     private static readonly string[] Sensitive = [AppNavKeys.Reports, AppNavKeys.Settings, AppNavKeys.Users];
-    private static readonly string[] AdminOnly = [AppNavKeys.Accounting, AppNavKeys.Users, AppNavKeys.Settings];
+    private static readonly string[] AdminOnly = [AppNavKeys.CashierBoxes, AppNavKeys.Accounting, AppNavKeys.Users, AppNavKeys.Settings];
 
     private static User Of(string role, params string[] tabs) =>
         new() { Role = role, IsActive = true, AllowedTabs = tabs.Length == 0 ? null : AppNavKeys.Serialize(tabs) };
@@ -158,8 +158,9 @@ public sealed class AccessPolicyTests
     public void InactiveOrMissingUsers_CanOpenNothing_AndExistingAdminsKeepTheirAccess()
     {
         var legacyAdmin = new User { Role = UserRoles.Admin, AllowedTabs = null, IsActive = true };
+        // «My shift» belongs to cashiers on shifts, not to the manager.
         foreach (var (key, _) in AppNavKeys.All)
-            Assert.True(AccessPolicy.CanOpen(legacyAdmin, key));
+            Assert.Equal(key != AppNavKeys.MyShift, AccessPolicy.CanOpen(legacyAdmin, key));
 
         legacyAdmin.IsActive = false;
         Assert.False(AccessPolicy.CanOpen(legacyAdmin, AppNavKeys.Dashboard));

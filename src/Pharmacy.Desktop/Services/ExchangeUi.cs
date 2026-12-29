@@ -256,7 +256,7 @@ internal sealed class ForeignTender
         var value = ValueOf(enteredMinor, dueMinor);
         var change = Math.Max(0, value - dueMinor);
         return PopupStyle.Rtl($"القيمة: {Money.Format(value, _baseSymbol)}"
-            + (change > 0 ? $"\nالباقي للعميل من الصندوق الرئيسي: {Money.Format(change, _baseSymbol)}" : ""));
+            + (change > 0 ? $"\nالباقي للعميل: {Money.Format(change, _baseSymbol)}" : ""));
     }
 }
 

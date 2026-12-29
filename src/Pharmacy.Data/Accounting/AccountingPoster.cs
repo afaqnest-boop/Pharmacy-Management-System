@@ -12,7 +12,14 @@ public static class AccountingPoster
     /// <summary>Reference of the stock added to a batch while settling a sale shortage.</summary>
     public const string ShortageCorrectionReference = "ShortageCorrection";
 
-    public static string? FaultForTests { get; set; }
+    public static string? FaultForTests
+    {
+        get => PostingFault.Value;
+        set => PostingFault.Value = value;
+    }
+
+    // Scoped to the calling flow, like the return faults, so one test cannot break the sales of tests running beside it.
+    private static readonly AsyncLocal<string?> PostingFault = new();
 
     public static void PostSale(SqliteConnection conn, SqliteTransaction tx, Sale sale)
     {

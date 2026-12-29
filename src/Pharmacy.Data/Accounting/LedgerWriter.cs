@@ -34,6 +34,7 @@ public static class LedgerWriter
 
         draft.Lines = ForeignLedger.Prepare(conn, tx, draft.Lines);
         JournalValidator.Validate(draft.Lines);
+        var custody = CashierCustody.Authorize(conn, tx, draft);
 
         var now = string.IsNullOrWhiteSpace(draft.EntryDateUtc) ? UtcClock.NowIso() : draft.EntryDateUtc;
         var businessDate = BusinessDate(now);
@@ -107,6 +108,7 @@ public static class LedgerWriter
 
         AssertBalanced(conn, tx, entryId);
         AssertCashNonNegative(conn, tx);
+        CashierCustody.Record(conn, tx, custody, entryId);
 
         SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.JournalEntry, entryId, SyncOperations.Append, new
         {

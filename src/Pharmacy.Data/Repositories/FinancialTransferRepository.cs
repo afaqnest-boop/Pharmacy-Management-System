@@ -84,7 +84,17 @@ public sealed class FinancialTransferRepository
         return _uow.ExecuteImmediate((conn, tx) =>
         {
             var actor = UserAccess.Require(conn, tx, request.ActingUserId, PharmacyOperation.FinancialAccountsTransfer);
+            CashierCustody.RequireUsableBy(conn, tx, request.FromFinancialAccountId, shiftRefund: false);
+            CashierCustody.RequireUsableBy(conn, tx, request.ToFinancialAccountId, shiftRefund: false);
+            return CreateInTx(conn, tx, request, actor, nowLocal);
+        });
+    }
 
+    /// <summary>For a caller that already checked its own permission and holds the write transaction.</summary>
+    internal static FinancialTransfer CreateInTx(
+        SqliteConnection conn, SqliteTransaction tx, FinancialTransferRequest request, User actor, DateTime nowLocal, bool movesCashierCustody = false,
+        bool reservesCashierFloat = false)
+    {
             var existingId = FindIdByClientRequest(conn, tx, request.ClientRequestId);
             if (existingId is not null)
                 return Load(conn, tx, existingId)!;
@@ -164,6 +174,8 @@ public sealed class FinancialTransferRepository
                 ResponsibleUserId = actor.Id,
                 EntryDateUtc = entryDateUtc,
                 ClientRequestId = "ftr:" + transfer.ClientRequestId,
+                MovesCashierCustody = movesCashierCustody,
+                ReservesCashierFloat = reservesCashierFloat,
                 Lines = PostingRules.CurrencyTransfer(
                     source.AccountCode,
                     FinancialTransferRules.MethodForKind(source.Kind),
@@ -178,7 +190,6 @@ public sealed class FinancialTransferRepository
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.FinancialTransferRecorded,
                 $"{transfer.TransferNumber}: {source.NameAr} → {destination.NameAr} {AmountText(transfer, LedgerWriter.CurrencySymbol(conn, tx))}");
             return Load(conn, tx, transfer.Id)!;
-        });
     }
 
     public FinancialTransfer Reverse(FinancialTransferReverseRequest request)
@@ -198,6 +209,9 @@ public sealed class FinancialTransferRepository
                 throw new InvalidOperationException(FinancialTransferRules.ReverseOfReverseMessage);
             if (original.IsReversed)
                 throw new InvalidOperationException(FinancialTransferRules.AlreadyReversedMessage);
+
+            CashierCustody.RequireUsableBy(conn, tx, original.FromFinancialAccountId, shiftRefund: false);
+            CashierCustody.RequireUsableBy(conn, tx, original.ToFinancialAccountId, shiftRefund: false);
 
             // Money flows back: the original destination is now the credited side.
             var source = FinancialAccountRepository.Load(conn, tx, original.ToFinancialAccountId)
@@ -398,7 +412,7 @@ public sealed class FinancialTransferRepository
         DateTime.TryParseExact(value, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.None, out var day) ? day : null;
 
-    private static FinancialTransfer? Load(SqliteConnection conn, SqliteTransaction? tx, string id)
+    internal static FinancialTransfer? Load(SqliteConnection conn, SqliteTransaction? tx, string id)
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;

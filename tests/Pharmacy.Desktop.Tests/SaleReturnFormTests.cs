@@ -742,7 +742,7 @@ public sealed class SaleReturnFormTests
                 search.Text = "نص محدد";
                 search.Focus();
                 search.SelectAll();
-                Application.DoEvents();
+                UiFocus.Settle(search);
                 Assert.True(search.ContainsFocus);
                 Assert.False(Press(log, ctrlC));
             }
@@ -762,7 +762,7 @@ public sealed class SaleReturnFormTests
             var header = All(form).OfType<TextBox>().First(box => box.Text.Contains(sale.InvoiceNumber));
             header.Focus();
             header.Select(0, 5);
-            Application.DoEvents();
+            UiFocus.Settle(header);
             Assert.True(header.ContainsFocus);
             Assert.False(Press(form, ctrlC));
             header.Select(0, 0);

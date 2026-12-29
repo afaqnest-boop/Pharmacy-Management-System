@@ -282,6 +282,11 @@ public sealed class AccountingReportRepository
         CheckMissingAnyPurpose(conn, report, "Sales", "SaleVoid", "SELECT Id FROM Sales WHERE Status = 'Voided' AND VoidedAtUtc >= @Cutover");
         CheckMissingAnyPurpose(conn, report, "CashVouchers", "CashVoucher", "SELECT Id FROM CashVouchers");
         CheckMissingAnyPurpose(conn, report, "FinancialTransfers", JournalSourceTypes.FinancialTransfer, "SELECT Id FROM FinancialTransfers");
+        CheckMissingAnyPurpose(conn, report, "ShiftHandovers", JournalSourceTypes.ShiftHandover, """
+            SELECT h.Id FROM ShiftHandovers h WHERE h.Status = 'Approved'
+              AND EXISTS (SELECT 1 FROM ShiftHandoverLines l WHERE l.HandoverId = h.Id AND (l.BookMinor <> 0 OR l.ReceivedMinor <> 0))
+            """);
+        CheckCashierBoxes(conn, report);
         CheckMissing(conn, report, "StockMovements", "StockMovement",
             "SELECT Id FROM StockMovements WHERE OccurredAtUtc >= @Cutover AND QuantityDelta <> 0 AND UnitCostMinor <> 0 AND ReferenceType IN ('Manual','InventoryCount','ShortageCorrection')");
 
@@ -538,6 +543,26 @@ public sealed class AccountingReportRepository
         return rows;
     }
 
+    /// <summary>Every closed shift must equal its opening plus its own movements, and no box may owe more than it holds.</summary>
+    private static void CheckCashierBoxes(Microsoft.Data.Sqlite.SqliteConnection conn, IntegrityReport report)
+    {
+        var broken = Scalar(conn, $"""
+            SELECT COUNT(*) FROM CashierShiftBoxes sb
+            INNER JOIN CashierShifts s ON s.Id = sb.ShiftId
+            INNER JOIN CashierBoxes b ON b.Id = sb.BoxId
+            INNER JOIN FinancialAccounts f ON f.Id = b.FinancialAccountId
+            WHERE s.Status = 'Closed' AND sb.ExpectedMinor <> sb.OpeningMinor + COALESCE((
+                SELECT SUM({CashierCustody.NativeLine}) FROM CashierShiftEntries k
+                INNER JOIN JournalLines l ON l.JournalEntryId = k.JournalEntryId AND l.AccountId = f.AccountId
+                WHERE k.ShiftId = s.Id), 0);
+            """);
+        if (broken > 0)
+            report.Findings.Add(new IntegrityFinding { Code = "SHIFT", Message = $"ورديات مغلقة لا تطابق حركاتها: {broken}", IsError = true });
+        var negative = Scalar(conn, $"SELECT COUNT(*) FROM CashierBoxes b WHERE {CashierCustody.AvailableSql} < 0;");
+        if (negative > 0)
+            report.Findings.Add(new IntegrityFinding { Code = "CASHIER_BOX", Message = $"صناديق كاشير رصيدها أقل من المطلوب تسليمه: {negative}", IsError = true });
+    }
+
     private static void CheckMissing(Microsoft.Data.Sqlite.SqliteConnection conn, IntegrityReport report, string table, string sourceType, string sql)
     {
         var cutover = LedgerWriter.ReadSetting(conn, null, AccountingSettingKeys.CutoverUtc);
@@ -684,6 +709,7 @@ public sealed class AccountingReportRepository
                        WHEN 'PurchaseReturn' THEN (SELECT ReturnNumber FROM PurchaseReturns WHERE Id = e.SourceId)
                        WHEN 'CashVoucher' THEN (SELECT VoucherNumber FROM CashVouchers WHERE Id = e.SourceId)
                        WHEN 'FinancialTransfer' THEN (SELECT TransferNumber FROM FinancialTransfers WHERE Id = e.SourceId)
+                       WHEN 'ShiftHandover' THEN (SELECT VoucherNumber FROM ShiftHandovers WHERE Id = e.SourceId)
                        WHEN 'CashReconciliation' THEN (SELECT ReconciliationNumber FROM CashReconciliations WHERE Id = e.SourceId)
                        WHEN 'StockMovement' THEN (SELECT AdjustmentNumber FROM StockMovements WHERE Id = e.SourceId)
                        WHEN 'SaleShortage' THEN (SELECT s.InvoiceNumber FROM SaleShortageSettlements t
@@ -692,7 +718,7 @@ public sealed class AccountingReportRepository
                        ELSE e.EntryNumber
                    END AS RefNumber,
                    CASE
-                       WHEN e.SourceType = 'FinancialTransfer' THEN 1
+                       WHEN e.SourceType IN ('FinancialTransfer', 'ShiftHandover') THEN 1
                        WHEN e.SourceType = 'CashVoucher' AND EXISTS (
                            SELECT 1 FROM CashVouchers v WHERE v.Id = e.SourceId AND v.VoucherType = 'Transfer') THEN 1
                        ELSE 0
@@ -775,7 +801,7 @@ public sealed class AccountingReportRepository
         {
             return transfers
                 .GroupBy(l => l.SourceType + ":" + l.SourceId, StringComparer.Ordinal)
-                .Sum(g => g.Max(l => Math.Max(l.DebitMinor, l.CreditMinor)));
+                .Sum(g => Math.Max(g.Sum(l => l.DebitMinor), g.Sum(l => l.CreditMinor)));
         }
 
         return transfers.Sum(l => Math.Max(l.DebitMinor, l.CreditMinor));

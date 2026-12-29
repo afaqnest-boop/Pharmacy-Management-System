@@ -75,7 +75,7 @@ public sealed class UserActivityAndValidationTests
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
         var allowed = AppNavKeys.ResolveFor(admin);
-        foreach (var (key, _) in AppNavKeys.All)
+        foreach (var (key, _) in AppNavKeys.All.Where(x => x.Key != AppNavKeys.MyShift))
             Assert.Contains(key, allowed);
     }
 }

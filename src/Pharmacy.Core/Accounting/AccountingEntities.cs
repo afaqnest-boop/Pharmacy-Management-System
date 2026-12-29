@@ -225,6 +225,10 @@ public sealed class JournalEntryDraft
     public string? ReversesEntryId { get; set; }
     public string? ClientRequestId { get; set; }
     public bool IsOpeningBalance { get; set; }
+    /// <summary>Set only by the handover approval and the float given to a cashier; nothing else may move a cashier box.</summary>
+    public bool MovesCashierCustody { get; set; }
+    /// <summary>A float for a coming shift, or its cancellation: not a movement of the shift that is open now.</summary>
+    public bool ReservesCashierFloat { get; set; }
     public List<JournalLineDraft> Lines { get; set; } = [];
 }
 
@@ -588,6 +592,7 @@ public static class JournalSourceLabels
         JournalSourceTypes.FinancialAccountOpening => "افتتاح حساب مالي",
         JournalSourceTypes.FinancialTransfer => "تحويل مالي",
         JournalSourceTypes.SaleShortage => "تسوية نقص بيع",
+        JournalSourceTypes.ShiftHandover => "تسليم وردية كاشير",
         _ => sourceType ?? ""
     };
 }

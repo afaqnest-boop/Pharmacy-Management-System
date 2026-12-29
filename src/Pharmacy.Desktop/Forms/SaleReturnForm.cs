@@ -873,7 +873,7 @@ public sealed class SaleReturnForm : KryptonForm
     {
         var needsAccount = CanPost && PreviewRefundMinor > 0;
         _fillingAccounts = true;
-        PaymentAccountUi.Reload(_services, _cmbAccount, _accounts, _lblAccountIssue, SelectedRefundMethodCode ?? PaymentMethods.Cash, needsAccount);
+        PaymentAccountUi.Reload(_services, _cmbAccount, _accounts, _lblAccountIssue, SelectedRefundMethodCode ?? PaymentMethods.Cash, needsAccount, forRefund: true);
         _fillingAccounts = false;
         UpdateExchange();
     }

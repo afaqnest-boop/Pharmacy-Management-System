@@ -72,6 +72,7 @@ public sealed partial class SalesRepository
                 if (existing is not null)
                     return LoadSaleInTx(conn, tx, existing)!;
             }
+            CashierCustody.RequireShift(conn, tx, request.CashierUserId);
 
             var now = UtcClock.NowIso();
             var saleDateUtc = request.SaleDateUtcOverride.HasValue
@@ -1095,6 +1096,7 @@ public sealed partial class SalesRepository
                 if (existingId is not null)
                     return LoadPaymentInTx(conn, tx, existingId)!;
             }
+            CashierCustody.RequireShift(conn, tx, request.RecordedByUserId);
 
             using (var cust = conn.CreateCommand())
             {
@@ -1438,7 +1440,7 @@ public sealed partial class SalesRepository
         decimal exchangeRate = 0)
     {
         var resolved = FinancialAccountPaymentResolver.Resolve(
-            conn, tx, paymentMethod, financialAccountId, amountMinor, outgoing: false, allowForeign: true);
+            conn, tx, paymentMethod, financialAccountId, amountMinor, outgoing: false, allowForeign: true, actingUserId: recordedByUserId);
         var changeMinor = 0L;
         string? changeAccount = null;
         if (resolved.CurrencyCode is null)
@@ -1459,7 +1461,7 @@ public sealed partial class SalesRepository
             {
                 if (paymentMethod != PaymentMethods.Cash)
                     throw new ArgumentException(SalePaymentRules.NonCashOverTenderMessage);
-                changeAccount = FinancialAccountPaymentResolver.Resolve(conn, tx, PaymentMethods.Cash, null, changeMinor, outgoing: true).AccountCode;
+                changeAccount = FinancialAccountPaymentResolver.Resolve(conn, tx, PaymentMethods.Cash, null, changeMinor, outgoing: true, actingUserId: recordedByUserId).AccountCode;
             }
             ForeignLedger.RememberRate(conn, tx, resolved.CurrencyCode, exchangeRate);
         }

@@ -18,6 +18,7 @@ public static class NotificationTypes
     public const string AccountNegative = "AccountNegative";
     public const string CashboxNegative = "CashboxNegative";
     public const string CashboxNotOpened = "CashboxNotOpened";
+    public const string HandoverPending = "HandoverPending";
     public const string PurchaseReceived = "PurchaseReceived";
     public const string PurchaseReturned = "PurchaseReturned";
     public const string PurchaseWithoutSupplier = "PurchaseWithoutSupplier";
@@ -75,6 +76,7 @@ public static class NotificationRules
         new(NotificationTypes.AccountNegative, NotificationCategories.Financial, AppNavKeys.Accounting, true),
         new(NotificationTypes.CashboxNegative, NotificationCategories.Financial, AppNavKeys.Cashbox, true),
         new(NotificationTypes.CashboxNotOpened, NotificationCategories.Financial, AppNavKeys.Cashbox, true),
+        new(NotificationTypes.HandoverPending, NotificationCategories.Financial, AppNavKeys.CashierBoxes, true),
         new(NotificationTypes.PurchaseReceived, NotificationCategories.Operations, AppNavKeys.Purchases, false),
         new(NotificationTypes.PurchaseReturned, NotificationCategories.Operations, AppNavKeys.PurchaseReturn, false),
         new(NotificationTypes.PurchaseWithoutSupplier, NotificationCategories.Operations, AppNavKeys.Purchases, true),

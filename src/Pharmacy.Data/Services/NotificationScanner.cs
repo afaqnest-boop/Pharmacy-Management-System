@@ -44,6 +44,7 @@ internal static class NotificationScanner
         AddCustomerDebts(conn, tx, now, found, Amount);
         AddSupplierBalances(conn, tx, now, found, Amount);
         AddAccounts(conn, tx, found, Amount);
+        AddHandovers(conn, tx, found);
         AddPurchaseEvents(conn, tx, now, found, Amount);
         AddSystem(conn, tx, now.Date, found);
         return found;
@@ -223,6 +224,15 @@ internal static class NotificationScanner
             },
             ("@Cash", AccountCodes.Cash));
     }
+
+    private static void AddHandovers(SqliteConnection conn, SqliteTransaction tx, List<NotificationCandidate> found) =>
+        Read(conn, tx, """
+            SELECT h.Id, h.VoucherNumber, u.FullName, s.ShiftNumber
+            FROM ShiftHandovers h INNER JOIN Users u ON u.Id = h.CashierUserId INNER JOIN CashierShifts s ON s.Id = h.ShiftId
+            WHERE h.Status = 'Pending';
+            """,
+            r => found.Add(new NotificationCandidate(NotificationTypes.HandoverPending, r.GetString(0), NotificationSeverity.Information,
+                "سند تسليم بانتظار الاعتماد: " + r.GetString(1), $"الكاشير {r.GetString(2)}، الوردية {r.GetString(3)}.")));
 
     private static void AddPurchaseEvents(
         SqliteConnection conn, SqliteTransaction tx, DateTime now, List<NotificationCandidate> found, Func<long, string> amount)
