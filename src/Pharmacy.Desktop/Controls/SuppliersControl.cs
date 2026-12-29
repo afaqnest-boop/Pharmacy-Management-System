@@ -536,17 +536,25 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
     }
 
     /// <summary>Opens the account of one supplier, whatever the list shows at the moment.</summary>
-    public bool OpenSupplier(string supplierId)
+    public void HighlightList() => AttentionFlash.List(_grid);
+
+    /// <param name="paymentId">One payment to the supplier to point at.</param>
+    /// <param name="showDue">Points at the unpaid invoices instead.</param>
+    public bool OpenSupplier(string supplierId, string? paymentId = null, bool showDue = false)
     {
         if (_services.Suppliers.GetById(supplierId) is not { DeletedAtUtc: null } supplier)
             return false;
-        OpenDetails(supplier);
+        OpenDetails(supplier, paymentId, showDue);
         return true;
     }
 
-    private void OpenDetails(Supplier supplier)
+    private void OpenDetails(Supplier supplier, string? paymentId = null, bool showDue = false)
     {
         using var dlg = new SupplierAccountForm(_services, supplier.Id);
+        if (paymentId is not null)
+            dlg.HighlightPayment(paymentId);
+        else if (showDue)
+            dlg.HighlightDue();
         AppTheme.PolishText(dlg);
         dlg.ShowDialog(FindForm());
         RefreshData();

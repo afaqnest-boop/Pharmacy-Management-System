@@ -163,6 +163,103 @@ public sealed class NotificationTests
         Assert.Single(All(fx, service), i => i.Type == NotificationTypes.BackupOverdue);
     }
 
+    [Fact]
+    public void MoneyOperations_AreReported_ReadForWhoeverDidThem_AndExpire()
+    {
+        using var fx = new TestDatabaseFixture();
+        var service = Service(fx);
+        var manager = fx.Users.Create("manager2", "1234", "مدير آخر", UserRoles.Admin, actingUserId: fx.Admin.Id);
+        var assistant = fx.Users.Create("assistant", "1234", "مساعد", UserRoles.AssistantManager, actingUserId: fx.Admin.Id);
+        var cashbox = new Pharmacy.Data.Repositories.CashboxRepository(fx.Factory, fx.UnitOfWork);
+        cashbox.ConfirmOpening(new() { CountedCashMinor = 50_000, ActingUserId = fx.Admin.Id, ClientRequestId = NewId() });
+        Pharmacy.Core.Accounting.CashVoucher Voucher(string type, string category, long amount) => cashbox.PostVoucher(new()
+        {
+            VoucherType = type, AmountMinor = amount, CategoryId = category, Description = "بيان السند",
+            ActingUserId = fx.Admin.Id, ClientRequestId = NewId()
+        });
+        var receipt = Voucher("Receipt", "cat-svc", 1_200);
+        var payment = Voucher("Payment", "cat-rent", 3_400);
+        var reversal = cashbox.ReverseVoucher(new() { VoucherId = payment.Id, Reason = "خطأ في المبلغ", ActingUserId = fx.Admin.Id, ClientRequestId = NewId() });
+
+        var transfers = new Pharmacy.Data.Repositories.FinancialTransferRepository(fx.Factory, fx.UnitOfWork);
+        var transfer = transfers.Create(new()
+        {
+            FromFinancialAccountId = "fin-1110", ToFinancialAccountId = "fin-1120", AmountMinor = 700, ActingUserId = fx.Admin.Id, ClientRequestId = NewId()
+        });
+
+        var customer = fx.SaveCustomer(new Customer { Name = "عميل السداد", OpeningDebtMinor = 5_000 });
+        var debt = Text(fx, $"SELECT Id FROM CustomerOpeningDebts WHERE CustomerId = '{customer.Id}';");
+        var collected = fx.Sales.RecordCustomerPayment(new CustomerPaymentRequest
+        {
+            CustomerId = customer.Id, AmountMinor = 900, PaymentMethod = PaymentMethods.Cash, RecordedByUserId = fx.Admin.Id,
+            Allocations = [new CustomerPaymentAllocationRequest { OpeningDebtId = debt, AmountMinor = 900 }]
+        });
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد السداد" });
+        var purchase = Purchase(fx, supplier.Id);
+        var paid = fx.Purchases.RecordSupplierPayment(new SupplierPaymentRequest
+        {
+            SupplierId = supplier.Id, AmountMinor = 400, PaymentMethod = PaymentMethods.Cash, RecordedByUserId = fx.Admin.Id,
+            Allocations = [new SupplierPaymentAllocationRequest { PurchaseId = purchase.Id, AmountMinor = 400 }]
+        });
+        service.Refresh();
+
+        string[] types = [NotificationTypes.CashVoucher, NotificationTypes.FinancialTransfer, NotificationTypes.CustomerPayment, NotificationTypes.SupplierPayment];
+        var mine = All(fx, service).Where(i => types.Contains(i.Type)).ToList();
+        Assert.Equal(new[] { receipt.Id, payment.Id, reversal.Id, transfer.Id, collected.Id, paid.Id }.Order(), mine.Select(i => i.EntityId).Order());
+        Assert.All(mine, i => Assert.True(i.IsRead));
+        Assert.All(mine, i => Assert.Equal(i.EntityId == reversal.Id ? NotificationSeverity.Warning : NotificationSeverity.Information, i.Severity));
+        Assert.All(mine, i => Assert.Contains(fx.Admin.FullName, i.Message));
+        var reversed = mine.Single(i => i.EntityId == reversal.Id);
+        Assert.Contains(payment.VoucherNumber, reversed.Title);
+        Assert.Contains("خطأ في المبلغ", reversed.Message);
+        Assert.Contains("34.00", reversed.Message);
+        Assert.Contains("9.00", mine.Single(i => i.EntityId == collected.Id).Message);
+        Assert.Contains("4.00", mine.Single(i => i.EntityId == paid.Id).Message);
+        Assert.Contains(transfer.TransferNumber, mine.Single(i => i.EntityId == transfer.Id).Message);
+
+        // Others have not read them; transfers follow the accounting screen, which the assistant does not have.
+        var others = All(fx, service, user: manager).Where(i => types.Contains(i.Type)).ToList();
+        Assert.Equal(6, others.Count);
+        Assert.All(others, i => Assert.False(i.IsRead));
+        Assert.Equal(5, All(fx, service, user: assistant).Count(i => types.Contains(i.Type)));
+        Assert.Empty(All(fx, service, user: Cashier(fx, AppNavKeys.Cashbox, AppNavKeys.Customers, AppNavKeys.Suppliers)).Where(i => types.Contains(i.Type)));
+        Assert.Equal(reversal.Id, Assert.Single(service.ClaimForDesktop(manager.Id, NotificationSeverity.Warning), i => types.Contains(i.Type)).EntityId);
+
+        // An unchanged operation is not written again.
+        var stamps = Text(fx, "SELECT GROUP_CONCAT(UpdatedAtUtc) FROM Notifications WHERE Type = 'CashVoucher';");
+        Thread.Sleep(5);
+        service.Refresh(force: true);
+        Assert.Equal(stamps, Text(fx, "SELECT GROUP_CONCAT(UpdatedAtUtc) FROM Notifications WHERE Type = 'CashVoucher';"));
+
+        service.Refresh(DateTime.Now.AddDays(3));
+        Assert.DoesNotContain(All(fx, service), i => types.Contains(i.Type));
+    }
+
+    [Fact]
+    public void MoneyPaidWithAnInvoice_IsNotReportedOnItsOwn()
+    {
+        using var fx = new TestDatabaseFixture();
+        var medicine = Stock(fx, "بيع", 50, 400);
+        var customer = fx.SaveCustomer(new Customer { Name = "مشتر" });
+        Sell(fx, medicine);
+        fx.Sales.CompleteSale(new SaleCheckoutRequest
+        {
+            CashierUserId = fx.Admin.Id, CustomerId = customer.Id, PaidAmountMinor = 400,
+            Items = [new SaleCheckoutItemRequest { MedicineId = medicine.Id, Quantity = 1, UnitPriceMinor = 1000 }]
+        });
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد" });
+        fx.Purchases.CreatePurchase(new PurchaseCreateRequest
+        {
+            SupplierId = supplier.Id, RecordedByUserId = fx.Admin.Id, PaidAmountMinor = 300, PaymentMethod = PaymentMethods.Cash,
+            Items = [new PurchaseCreateItemRequest { MedicineId = medicine.Id, BatchNumber = "P1", ExpiryDate = Date(400), Quantity = 5, UnitCostMinor = 200 }]
+        });
+        Assert.Equal(2, Scalar(fx, "SELECT COUNT(*) FROM SalePayments;"));
+        Assert.Equal(1, Scalar(fx, "SELECT COUNT(*) FROM PurchasePayments;"));
+        var service = Service(fx);
+        service.Refresh();
+        Assert.DoesNotContain(All(fx, service), i => i.Type is NotificationTypes.CustomerPayment or NotificationTypes.SupplierPayment);
+    }
+
     // ── Duplicates and stored state ─────────────────────────────────────────
 
     [Fact]
@@ -713,6 +810,8 @@ public sealed class NotificationTests
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────
+
+    private static string NewId() => Guid.NewGuid().ToString("D");
 
     private static NotificationService Service(TestDatabaseFixture fx) => new(fx.Factory);
 

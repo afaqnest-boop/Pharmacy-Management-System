@@ -23,7 +23,10 @@ public sealed partial class PurchaseRepository
     /// <summary>Test-only fault before commit. Production leaves this null. Values: stock, activity, outbox.</summary>
     public static string? ReturnPostingFaultForTests { get; set; }
 
-    public PurchaseReturnRecord PostPurchaseReturn(PurchaseReturnRequest request)
+    public PurchaseReturnRecord PostPurchaseReturn(PurchaseReturnRequest request) => _uow.ExecuteImmediate(PrepareReturn(request));
+
+    /// <summary>Validates the request; the result posts it inside the caller's transaction.</summary>
+    private static Func<SqliteConnection, SqliteTransaction, PurchaseReturnRecord> PrepareReturn(PurchaseReturnRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (string.IsNullOrWhiteSpace(request.PurchaseId))
@@ -38,7 +41,7 @@ public sealed partial class PurchaseRepository
         var clientRequestId = request.ClientRequestId.Trim();
         var reason = request.Reason.Trim();
 
-        return _uow.ExecuteImmediate((conn, tx) =>
+        return (conn, tx) =>
         {
             var actor = UserAccess.Require(conn, tx, request.ActingUserId, PharmacyOperation.PurchaseReturn);
             var existingId = FindPurchaseReturnId(conn, tx, clientRequestId);
@@ -134,7 +137,7 @@ public sealed partial class PurchaseRepository
             AccountingPoster.PostPurchaseReturn(conn, tx, record, purchase.SupplierId);
             FinancialAccountLabelLookup.Apply(conn, tx, record);
             return record;
-        });
+        };
     }
 
     public PurchaseReturnRecord? GetPurchaseReturn(string returnId)
@@ -152,6 +155,13 @@ public sealed partial class PurchaseRepository
     {
         using var conn = _factory.OpenConnection();
         using var tx = conn.BeginTransaction();
+        var workspace = LoadReturnWorkspace(conn, tx, purchaseId);
+        tx.Commit();
+        return workspace;
+    }
+
+    private static PurchaseReturnWorkspace? LoadReturnWorkspace(SqliteConnection conn, SqliteTransaction tx, string purchaseId)
+    {
         var purchase = TryLoadPurchaseHeader(conn, tx, purchaseId);
         if (purchase is null) return null;
         purchase.Items = LoadItems(conn, tx, purchase.Id);
@@ -159,7 +169,6 @@ public sealed partial class PurchaseRepository
         purchase.ReturnDebtCancelledMinor = prior.Debt;
         var lines = LoadReturnLines(conn, tx, purchase.Id);
         var returns = ListPurchaseReturns(conn, tx, purchase.Id);
-        tx.Commit();
         return new PurchaseReturnWorkspace
         {
             Purchase = purchase,
@@ -339,9 +348,14 @@ public sealed partial class PurchaseRepository
         using (var countCmd = conn.CreateCommand())
         {
             countCmd.Transaction = tx;
-            countCmd.CommandText = "SELECT COUNT(*) FROM PurchaseItems WHERE BatchId = @BatchId;";
+            // A line returned in full left nothing on the batch, so it does not blur where the rest came from.
+            countCmd.CommandText = """
+                SELECT COUNT(*) FROM PurchaseItems pi
+                WHERE pi.BatchId = @BatchId
+                  AND pi.Quantity > (SELECT COALESCE(SUM(ri.Quantity), 0) FROM PurchaseReturnItems ri WHERE ri.PurchaseItemId = pi.Id);
+                """;
             countCmd.Parameters.AddWithValue("@BatchId", batchId);
-            if (Convert.ToInt32(countCmd.ExecuteScalar()) != 1)
+            if (Convert.ToInt32(countCmd.ExecuteScalar()) > 1)
                 return false;
         }
 

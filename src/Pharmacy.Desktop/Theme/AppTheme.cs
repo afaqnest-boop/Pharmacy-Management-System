@@ -87,7 +87,7 @@ public static class AppTheme
     /// <summary>In-client dialog title (Arabic-safe). Used when <c>lightChrome: true</c>.</summary>
     public const float FormClientTitleFontSize = 11f;
 
-    private const string ClientTitleTag = "AppTheme.ClientTitle";
+    internal const string ClientTitleTag = "AppTheme.ClientTitle";
 
     private static (FontFamily Body, FontFamily Emphasis) LoadFontFamilies()
     {
@@ -801,44 +801,6 @@ public static class AppTheme
         Clear(txt.StateActive.Border);
         Clear(txt.StateDisabled.Border);
         txt.StateCommon.Content.Padding = new Padding(10, 6, 10, 6);
-    }
-
-    public static void StyleDate(KryptonDateTimePicker picker, float fontSize = 10f)
-    {
-        fontSize = Math.Max(fontSize, 10.5f);
-        var font = FontRegular(fontSize);
-        // Extra height/padding so first/last digits are not clipped by border or drop button.
-        var height = InputHeight(fontSize) + 4;
-        // Size for the numeric date and for the culture long date Krypton may paint instead.
-        var samples = new[]
-        {
-            "2026/12/28",
-            DateTime.Today.ToString("d"),
-            DateTime.Today.ToString("D"),
-            DateTime.Today.ToString("D", System.Globalization.CultureInfo.GetCultureInfo("ar-EG")),
-            "الأحد، 28 ديسمبر، 2026"
-        };
-        var textW = samples.Max(sample => TextWidth(sample, font));
-        var width = textW + 18 + 18 + 56;
-        picker.RightToLeft = RightToLeft.No;
-        picker.Format = DateTimePickerFormat.Custom;
-        picker.CustomFormat = "yyyy/MM/dd";
-        picker.ShowUpDown = false;
-        picker.StateCommon.Back.Color1 = Color.White;
-        picker.StateCommon.Border.Color1 = BorderColor;
-        picker.StateCommon.Border.Color2 = BorderColor;
-        picker.StateCommon.Border.Rounding = 8;
-        picker.StateCommon.Border.Width = 1;
-        picker.StateCommon.Content.Font = font;
-        picker.StateCommon.Content.Color1 = TextPrimary;
-        picker.StateCommon.Content.Padding = new Padding(18, 8, 18, 8);
-        picker.StateActive.Border.Color1 = Primary;
-        picker.StateActive.Border.Color2 = Primary;
-        picker.MinimumSize = new Size(width, height);
-        if (picker.Width < width)
-            picker.Width = width;
-        if (picker.Height < height)
-            picker.Height = height;
     }
 
     public static void StyleNumeric(KryptonNumericUpDown input, float fontSize = 10f)

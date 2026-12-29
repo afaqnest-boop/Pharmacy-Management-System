@@ -1,216 +1,49 @@
-using System.Drawing.Drawing2D;
-using System.Drawing.Text;
+using System.ComponentModel;
 using System.Globalization;
-using Pharmacy.Desktop.Theme;
 
 namespace Pharmacy.Desktop.Controls;
 
 /// <summary>
-/// Date field that always shows yyyy/MM/dd with Western digits, right-aligned, regardless of the
-/// Windows culture (Krypton's picker follows the current culture and can render Hijri years or
-/// substituted digits). Opens a month calendar from the arrow on the left.
+/// Date as yyyy/MM/dd with Western digits, regardless of the Windows culture (Krypton's picker follows the current
+/// culture, can render Hijri years or substituted digits, and cuts the text). Typed directly, or chosen from the month
+/// calendar behind the arrow on the left.
 /// </summary>
-public sealed class WesternDateField : Control
+public sealed class WesternDateField : WesternEntryField
 {
     public const string DisplayFormat = "yyyy/MM/dd";
-    private const int ArrowWidth = 32;
-    private const int TextInset = 12;
 
     private DateTime _value = DateTime.Today;
+    private DateTime _min = new(MinYear, 1, 1);
+    private DateTime _max = new(MaxYear, 12, 31);
     private ToolStripDropDown? _dropDown;
-    private string? _edit;
 
-    public event EventHandler? ValueChanged;
+    public WesternDateField() => Text = DisplayText;
 
-    public WesternDateField()
-    {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
-            | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
-        TabStop = true;
-        Cursor = Cursors.IBeam;
-        BackColor = Color.White;
-        RightToLeft = RightToLeft.No;
-        Font = AppTheme.FontRegular(10.5f);
-        Text = DisplayText;
-    }
-
-    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    /// <summary>A date outside <see cref="MinDate"/> and <see cref="MaxDate"/> becomes the nearest allowed one.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public DateTime Value
     {
         get => _value;
         set
         {
-            var date = value.Date;
+            var date = value.Date < _min ? _min : value.Date > _max ? _max : value.Date;
             if (date == _value) return;
             _value = date;
-            Text = DisplayText;
-            Invalidate();
-            ValueChanged?.Invoke(this, EventArgs.Empty);
+            OnValueStored();
         }
     }
 
-    public string DisplayText => _value.ToString(DisplayFormat, CultureInfo.InvariantCulture);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public DateTime MinDate { get => _min; set { _min = value.Date; Value = _value; } }
 
-    /// <summary>Width that fits the widest date text, both insets, and the dropdown arrow.</summary>
-    public int RequiredWidth
-    {
-        get
-        {
-            using var g = CreateGraphics();
-            using var format = CreateFormat();
-            var text = g.MeasureString("2088/08/28", Font, PointF.Empty, format).Width;
-            return (int)Math.Ceiling(text) + ArrowWidth + TextInset * 2 + 4;
-        }
-    }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public DateTime MaxDate { get => _max; set { _max = value.Date; Value = _value; } }
 
-    /// <summary>Area the date text is drawn in (right of the arrow).</summary>
-    public Rectangle TextBounds => new(ArrowWidth, 0, Math.Max(0, Width - ArrowWidth - TextInset), Height);
+    public override string DisplayText => _value.ToString(DisplayFormat, CultureInfo.InvariantCulture);
+    protected override string WidestText => "2088/08/28";
+    protected override char Separator => '/';
 
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        g.Clear(Parent?.BackColor ?? Color.White);
-
-        var bounds = new Rectangle(1, 1, Width - 3, Height - 3);
-        using (var path = Rounded(bounds, 8))
-        {
-            using var back = new SolidBrush(Enabled ? Color.White : Color.FromArgb(241, 245, 249));
-            g.FillPath(back, path);
-            using var pen = new Pen(Focused ? AppTheme.Primary : AppTheme.InputBorder, 2f);
-            g.DrawPath(pen, path);
-        }
-
-        var shown = _edit ?? DisplayText;
-        using (var format = CreateFormat())
-        {
-            var textW = (int)Math.Ceiling(g.MeasureString(shown.Length == 0 ? " " : shown, Font, PointF.Empty, format).Width);
-            var textRect = TextBounds;
-            if (Focused && _edit is null)
-            {
-                using var sel = new SolidBrush(AppTheme.PrimaryLight);
-                g.FillRectangle(sel, textRect.Right - textW, textRect.Y + 8, textW, textRect.Height - 16);
-            }
-            using var brush = new SolidBrush(Enabled ? AppTheme.TextPrimary : AppTheme.TextMuted);
-            if (shown.Length > 0)
-                g.DrawString(shown, Font, brush, textRect, format);
-            if (Focused && _edit is not null)
-            {
-                using var caret = new Pen(AppTheme.TextPrimary, 1f);
-                var x = textRect.Right + 1;
-                g.DrawLine(caret, x, textRect.Y + 10, x, textRect.Bottom - 11);
-            }
-        }
-
-        var cx = ArrowWidth / 2 + 2;
-        var cy = Height / 2;
-        using (var arrow = new Pen(AppTheme.TextMuted, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-            g.DrawLines(arrow, [new Point(cx - 5, cy - 2), new Point(cx, cy + 3), new Point(cx + 5, cy - 2)]);
-        using var sep = new Pen(AppTheme.BorderColor);
-        g.DrawLine(sep, ArrowWidth, 8, ArrowWidth, Height - 9);
-    }
-
-    protected override void OnMouseDown(MouseEventArgs e)
-    {
-        base.OnMouseDown(e);
-        Focus();
-        if (e.Button == MouseButtons.Left && e.X <= ArrowWidth)
-        {
-            CommitEdit();
-            ShowCalendar();
-        }
-    }
-
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        base.OnMouseMove(e);
-        Cursor = e.X <= ArrowWidth ? Cursors.Hand : Cursors.IBeam;
-    }
-
-    protected override bool IsInputKey(Keys keyData) =>
-        keyData is Keys.Up or Keys.Down or Keys.Enter or Keys.Escape || base.IsInputKey(keyData);
-
-    protected override void OnKeyDown(KeyEventArgs e)
-    {
-        base.OnKeyDown(e);
-        switch (e.KeyCode)
-        {
-            case Keys.Down when e.Alt:
-            case Keys.F4:
-                CommitEdit();
-                ShowCalendar();
-                e.Handled = true;
-                break;
-            case Keys.Up:
-                CommitEdit();
-                Value = Value.AddDays(1);
-                e.Handled = true;
-                break;
-            case Keys.Down:
-                CommitEdit();
-                Value = Value.AddDays(-1);
-                e.Handled = true;
-                break;
-            case Keys.Enter:
-                CommitEdit();
-                e.Handled = e.SuppressKeyPress = true;
-                break;
-            case Keys.Escape when _edit is not null:
-                _edit = null;
-                Invalidate();
-                e.Handled = e.SuppressKeyPress = true;
-                break;
-            case Keys.Delete:
-                _edit = "";
-                Invalidate();
-                e.Handled = true;
-                break;
-            case Keys.V when e.Control:
-                if (Clipboard.ContainsText())
-                {
-                    string? pasted = "";
-                    foreach (var c in Normalize(Clipboard.GetText()))
-                    {
-                        pasted = TryAppend(pasted, c);
-                        if (pasted is null) break;
-                    }
-                    if (pasted is not null)
-                        _edit = pasted;
-                }
-                Invalidate();
-                e.Handled = e.SuppressKeyPress = true;
-                break;
-        }
-    }
-
-    protected override void OnKeyPress(KeyPressEventArgs e)
-    {
-        base.OnKeyPress(e);
-        var ch = ToWestern(e.KeyChar);
-        if (ch == '\b')
-        {
-            var current = _edit ?? DisplayText;
-            _edit = current.Length > 0 ? current[..^1] : "";
-        }
-        else if (char.IsAsciiDigit(ch) || ch is '/' or '-' or '.')
-        {
-            var next = TryAppend(_edit ?? "", ch is '-' or '.' ? '/' : ch);
-            if (next is null)
-            {
-                e.Handled = true;
-                return;
-            }
-            _edit = next;
-        }
-        else
-        {
-            e.Handled = true;
-            return;
-        }
-        e.Handled = true;
-        Invalidate();
-    }
+    protected override string? Append(string current, char ch) => TryAppend(current, ch);
 
     public const int MinYear = 1900;
     public const int MaxYear = 2099;
@@ -278,49 +111,51 @@ public sealed class WesternDateField : Control
         }
     }
 
-    /// <summary>Applies the typed text if it is a valid date; otherwise keeps the previous value.</summary>
-    public bool CommitEdit()
+    protected override bool TryStore(string text)
     {
-        var text = _edit;
-        _edit = null;
-        Invalidate();
-        if (string.IsNullOrWhiteSpace(text))
+        var parts = text.Split('/');
+        if (parts.Length != 3 || parts[0].Length != 4
+            || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var year) || year is < MinYear or > MaxYear
+            || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var month) || month is < 1 or > 12
+            || !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out var day) || day < 1)
             return false;
-        if (DateTime.TryParseExact(text, ["yyyy/M/d", "yyyy/MM/dd"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
-            && date.Year is >= MinYear and <= MaxYear)
-        {
-            Value = date;
-            return true;
-        }
-        return false;
+        var last = DateTime.DaysInMonth(year, month);
+        // Changing only the month or the year of the 31st lands on the last day of the shorter month.
+        if (day > last && Part is null)
+            return false;
+        Value = new DateTime(year, month, Math.Min(day, last));
+        return true;
     }
 
-    public bool IsEditing => _edit is not null;
-
-    private static char ToWestern(char c) => c switch
+    /// <summary>The clicked part moves by one; with the whole date selected, the day does.</summary>
+    protected override void Step(int direction) => Value = Part switch
     {
-        >= '\u0660' and <= '\u0669' => (char)('0' + (c - '\u0660')),
-        >= '\u06F0' and <= '\u06F9' => (char)('0' + (c - '\u06F0')),
-        _ => c
+        0 => _value.AddYears(direction),
+        1 => _value.AddMonths(direction),
+        _ => _value.AddDays(direction)
     };
 
-    private static string Normalize(string text)
-    {
-        var chars = text.Trim().Select(ToWestern).Select(c => c is '-' or '.' ? '/' : c)
-            .Where(c => char.IsAsciiDigit(c) || c == '/').Take(10);
-        return new string(chars.ToArray());
-    }
+    protected override void DrawButton(Graphics g) => DrawChevron(g, Height / 2, up: false);
 
-    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
-    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); CommitEdit(); }
-    protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+    protected override void PressButton(Point location) => ShowCalendar();
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.F4 || (e.KeyCode == Keys.Down && e.Alt))
+        {
+            CommitEdit();
+            ShowCalendar();
+            e.Handled = true;
+        }
+        base.OnKeyDown(e);
+    }
 
     private void ShowCalendar()
     {
         if (_dropDown is { IsDisposed: false, Visible: true })
             _dropDown.Close();
 
-        var calendar = new MonthCalendar { MaxSelectionCount = 1, SelectionStart = Value, SelectionEnd = Value };
+        var calendar = new MonthCalendar { MaxSelectionCount = 1, SelectionStart = Value, SelectionEnd = Value, MinDate = MinDate, MaxDate = MaxDate };
         var host = new ToolStripControlHost(calendar) { Margin = Padding.Empty, Padding = Padding.Empty, AutoSize = false, Size = calendar.Size };
         var dropDown = new ToolStripDropDown { Padding = Padding.Empty };
         dropDown.Items.Add(host);
@@ -342,30 +177,6 @@ public sealed class WesternDateField : Control
         };
         _dropDown = dropDown;
         dropDown.Show(this, new Point(Width - calendar.Width, Height));
-    }
-
-    private static StringFormat CreateFormat()
-    {
-        var format = new StringFormat(StringFormatFlags.NoWrap)
-        {
-            Alignment = StringAlignment.Far,
-            LineAlignment = StringAlignment.Center,
-            Trimming = StringTrimming.None
-        };
-        format.SetDigitSubstitution(CultureInfo.InvariantCulture.LCID, StringDigitSubstitute.None);
-        return format;
-    }
-
-    private static GraphicsPath Rounded(Rectangle r, int radius)
-    {
-        var d = radius * 2;
-        var path = new GraphicsPath();
-        path.AddArc(r.X, r.Y, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
     }
 
     protected override void Dispose(bool disposing)

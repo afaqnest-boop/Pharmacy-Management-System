@@ -17,6 +17,7 @@ public sealed class CashierBoxesControl : UserControl, IRefreshableScreen
     private readonly Label _pendingNote = CashierUi.Note();
     private readonly Label _boxesNote = CashierUi.Note();
     private readonly ShiftReportsPanel _reports;
+    private readonly PharmacyTabHost _tabs = new();
     private List<CashierShift> _vouchers = [];
     private List<CashierSetup> _setups = [];
     private List<CashierBox> _allBoxes = [];
@@ -61,11 +62,10 @@ public sealed class CashierBoxesControl : UserControl, IRefreshableScreen
         scroll.MinimumContentHeight = 720;
 
         _reports = new ShiftReportsPanel(services, manager: true);
-        var tabs = new PharmacyTabHost();
-        tabs.AddPage("سندات بانتظار الاعتماد", pending);
-        tabs.AddPage("الكاشيرون والصناديق", setup);
-        tabs.AddPage("السجل والتقارير", _reports);
-        Controls.Add(tabs);
+        _tabs.AddPage("سندات بانتظار الاعتماد", pending);
+        _tabs.AddPage("الكاشيرون والصناديق", setup);
+        _tabs.AddPage("السجل والتقارير", _reports);
+        Controls.Add(_tabs);
     }
 
     public int PendingForTests => _vouchers.Count;
@@ -114,6 +114,15 @@ public sealed class CashierBoxesControl : UserControl, IRefreshableScreen
             _boxesNote.Text = PopupStyle.Rtl("أنشئ صندوقاً لكل عملة، ثم عيّنه لكاشير، ثم فعّل نظام الورديات له.\nلا تُفتح وردية دون عهدة افتتاحية تعتمدها أنت. سجّلها مسبقاً إن كنت ستغيب: عهدة لكل وردية. بقية الموظفين يستمرون على الصندوق المشترك.");
         });
         _reports.RefreshData();
+    }
+
+    /// <summary>Points at every row of a pending voucher, one per currency. False when it has been decided since.</summary>
+    public bool ShowHandover(string handoverId)
+    {
+        _tabs.SelectPage(0);
+        RefreshData();
+        return AttentionFlash.Rows(_pending, _pending.Rows.Cast<DataGridViewRow>()
+            .Where(r => r.Tag is CashierShift { Handover: { } voucher } && voucher.Id == handoverId).Select(r => r.Index).ToList());
     }
 
     private static string Sums(IEnumerable<CustodyPosition> position, Func<CustodyPosition, long> amount) =>

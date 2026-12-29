@@ -103,7 +103,7 @@ public static class SearchCatalog
         Add(SearchKinds.Report, AppNavKeys.Accounting, "تقرير محاسبي", AccountingControl.ReportTitles, adminOnly: true);
         // Its first tab is what the operation «فاتورة مشتريات جديدة» opens.
         list.Add(new SearchDestination(SearchKinds.Screen, $"{AppNavKeys.Purchases}/{SearchKinds.Screen}/1", "سجل المشتريات", "تبويب في المشتريات",
-            AppNavKeys.Purchases, 1, "السجل والموردون،فواتير المشتريات السابقة"));
+            AppNavKeys.Purchases, 1, "سجل الفواتير،فواتير المشتريات السابقة،حسب الفترة"));
         list.AddRange(Actions());
         return list;
     }

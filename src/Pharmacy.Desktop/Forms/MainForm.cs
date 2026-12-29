@@ -1489,21 +1489,6 @@ public sealed partial class MainForm : Form
         }
     }
 
-    private void OpenNotification(Notification item)
-    {
-        if (!item.IsRead)
-            _ = MarkNotificationsReadAsync(item);
-        if (NotificationRules.TargetScreen(item.Type, item.EntityId) is not { } screen)
-            return;
-        if (_activeKey != screen)
-            NavigateTo(screen);
-        if (item.Type == NotificationTypes.SyncFailed
-            && _activeKey == AppNavKeys.Settings
-            && _screens.TryGetValue(AppNavKeys.Settings, out var control)
-            && control is SettingsControl settings)
-            settings.ShowSyncTab();
-    }
-
     private void OpenNotificationCenter()
     {
         if (!NotificationRules.IsGranted(_services.CurrentUser))

@@ -172,7 +172,7 @@ public static partial class PopupStyle
 
     private static int WidthOf(Control control) => control switch
     {
-        WesternDateField date => date.RequiredWidth,
+        WesternEntryField field => field.RequiredWidth,
         KryptonButton button => TextRenderer.MeasureText(button.Text, AppTheme.FontBold(10.5f)).Width + 44,
         _ => TextRenderer.MeasureText(control.Text, control.Font).Width + 8
     };

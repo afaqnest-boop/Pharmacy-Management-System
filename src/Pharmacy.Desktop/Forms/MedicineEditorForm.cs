@@ -50,7 +50,7 @@ public sealed class MedicineEditorForm : KryptonForm
     private readonly Label _lblExpiry = new();
     private readonly KryptonNumericUpDown _numOpeningQty = new();
     private readonly KryptonTextBox _txtBatch = new();
-    private readonly KryptonDateTimePicker _dtExpiry = new();
+    private readonly WesternDateField _dtExpiry = new();
     private readonly KryptonTextBox _txtBarcode = new();
     private readonly KryptonTextBox _txtArabicName = new();
     private readonly KryptonTextBox _txtScientific = new();
@@ -204,7 +204,6 @@ public sealed class MedicineEditorForm : KryptonForm
         _txtBatch.RightToLeft = RightToLeft.Yes;
         AppTheme.ProtectInputBorders(_txtBatch);
         _txtBatch.Text = $"B-{DateTime.Today:yyyyMM}";
-        AppTheme.StyleDate(_dtExpiry);
         _dtExpiry.Value = DateTime.Today.AddYears(1);
 
         if (existing is not null)
@@ -390,8 +389,8 @@ public sealed class MedicineEditorForm : KryptonForm
             PlacePair(_lblOpeningQty, _numOpeningQty, _lblBatch, _txtBatch);
             Put(_lblExpiry, xPrimary, y, colW, labelH);
             y += labelH + gapLabelField;
-            Put(_dtExpiry, xPrimary, y, colW, Math.Max(inputH, _dtExpiry.Height));
-            y += Math.Max(inputH, _dtExpiry.Height) + gapRows;
+            Put(_dtExpiry, xPrimary, y, colW, inputH);
+            y += inputH + gapRows;
         }
 
         var bottomHintH = SentenceHeight(_lblHint, contentW);

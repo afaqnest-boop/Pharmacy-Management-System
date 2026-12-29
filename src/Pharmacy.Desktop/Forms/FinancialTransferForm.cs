@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Krypton.Toolkit;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
+using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -20,7 +21,7 @@ public sealed class FinancialTransferForm : KryptonForm
     private readonly Label _capAmount = Caption("المبلغ");
     private readonly Label _capRate = Caption("سعر الصرف");
     private readonly Label _capReceived = Caption("المبلغ الداخل");
-    private readonly KryptonDateTimePicker _dtDate = new();
+    private readonly WesternDateField _dtDate = new();
     private readonly KryptonTextBox _txtReference = new();
     private readonly KryptonTextBox _txtNotes = new();
     private readonly Label _lblPreview = new();
@@ -118,7 +119,6 @@ public sealed class FinancialTransferForm : KryptonForm
         _numAmount.Maximum = 999_999_999m;
         _numAmount.Dock = DockStyle.Fill;
 
-        AppTheme.StyleDate(_dtDate, 10.5f);
         _dtDate.MaxDate = bounds.MaxDate.Date;
         _dtDate.MinDate = bounds.MinDate.Date <= bounds.MaxDate.Date ? bounds.MinDate.Date : bounds.MaxDate.Date;
         _dtDate.Value = bounds.MaxDate.Date;

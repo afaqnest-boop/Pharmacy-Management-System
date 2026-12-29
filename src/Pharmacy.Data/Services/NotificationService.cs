@@ -126,6 +126,17 @@ public sealed class NotificationService
         return CountRows(conn, tx, UserAccess.Load(conn, tx, userId), query);
     }
 
+    /// <summary>When the oldest notification that matches was raised; null when none does.</summary>
+    public string? OldestRaisedAt(string userId, NotificationQuery query)
+    {
+        using var conn = _factory.OpenConnection();
+        using var tx = conn.BeginTransaction(deferred: true);
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT MIN(n.RaisedAtUtc) " + BindFilter(cmd, UserAccess.Load(conn, tx, userId), query);
+        return cmd.ExecuteScalar() as string;
+    }
+
     /// <summary>Newest first; the more severe first among those raised together.</summary>
     public IReadOnlyList<Notification> List(string userId, NotificationQuery query, int limit, int offset = 0)
     {
@@ -252,7 +263,7 @@ public sealed class NotificationService
             current[NotificationRules.Key(candidate.Type, candidate.EntityId)] = candidate;
 
         var added = current.Where(c => !stored.ContainsKey(c.Key)).Select(c => c.Value).ToList();
-        var changed = active.Where(a => current.TryGetValue(a.Key, out var c) && c != a.Content).ToList();
+        var changed = active.Where(a => current.TryGetValue(a.Key, out var c) && c with { ActorUserId = null } != a.Content).ToList();
         var resolved = active.Where(a => !current.ContainsKey(a.Key)).ToList();
         if (added.Count + changed.Count + resolved.Count == 0)
             return;
@@ -276,14 +287,23 @@ public sealed class NotificationService
         });
     }
 
-    private static void Insert(SqliteConnection conn, SqliteTransaction tx, NotificationCandidate c, string now) =>
+    private static void Insert(SqliteConnection conn, SqliteTransaction tx, NotificationCandidate c, string now)
+    {
+        var id = Guid.NewGuid().ToString("D");
         Run(conn, tx, """
             INSERT INTO Notifications (Id, NotificationKey, Type, EntityId, Severity, Title, Message, State, RaisedAtUtc, UpdatedAtUtc)
             VALUES (@Id, @Key, @Type, @EntityId, @Severity, @Title, @Message, 'Active', @Now, @Now)
             ON CONFLICT(NotificationKey) WHERE State = 'Active' DO NOTHING;
             """,
-            ("@Id", Guid.NewGuid().ToString("D")), ("@Key", NotificationRules.Key(c.Type, c.EntityId)), ("@Type", c.Type),
+            ("@Id", id), ("@Key", NotificationRules.Key(c.Type, c.EntityId)), ("@Type", c.Type),
             ("@EntityId", c.EntityId), ("@Severity", (int)c.Severity), ("@Title", c.Title), ("@Message", c.Message), ("@Now", now));
+        // Selecting from the table inserts nothing when the row above already existed.
+        if (c.ActorUserId is not null)
+            Run(conn, tx, """
+                INSERT OR IGNORE INTO NotificationReads (NotificationId, UserId, ReadAtUtc)
+                SELECT Id, @UserId, @Now FROM Notifications WHERE Id = @Id;
+                """, ("@Id", id), ("@UserId", c.ActorUserId), ("@Now", now));
+    }
 
     private static int CountRows(SqliteConnection conn, SqliteTransaction tx, User? user, NotificationQuery query)
     {
@@ -351,8 +371,21 @@ public sealed class NotificationService
         }
         if (query.UnreadOnly)
             sql += " AND r.UserId IS NULL";
+        // Whole local days, by when the notification was raised.
+        if (query.LocalFrom is { } from)
+        {
+            sql += " AND n.RaisedAtUtc >= @RaisedFrom";
+            cmd.Parameters.AddWithValue("@RaisedFrom", LocalDayIso(from));
+        }
+        if (query.LocalTo is { } to)
+        {
+            sql += " AND n.RaisedAtUtc < @RaisedBefore";
+            cmd.Parameters.AddWithValue("@RaisedBefore", LocalDayIso(to.AddDays(1)));
+        }
         return sql;
     }
+
+    private static string LocalDayIso(DateTime day) => UtcClock.ToIso(DateTime.SpecifyKind(day.Date, DateTimeKind.Local));
 
     /// <summary>An empty list is valid in SQLite and matches nothing.</summary>
     private static string BindTypes(SqliteCommand cmd, IReadOnlyList<string> types)

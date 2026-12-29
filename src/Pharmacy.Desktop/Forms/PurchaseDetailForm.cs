@@ -21,6 +21,9 @@ public sealed class PurchaseDetailForm : KryptonForm
     private readonly KryptonDataGridView _gridLines;
     private readonly KryptonDataGridView _gridReturns;
     private readonly KryptonButton _btnReturn = new() { Text = "إرجاع للمورد" };
+    private readonly KryptonButton _btnCorrect = new() { Text = "تصحيح الفاتورة" };
+    private readonly KryptonButton _btnCancelInvoice = new() { Text = "إلغاء الفاتورة" };
+    private readonly bool _allowCorrection;
     private readonly KryptonButton _btnPrint = new() { Text = "طباعة سند المرتجع" };
     private readonly KryptonButton _btnPrintInvoice = new() { Text = "طباعة الفاتورة" };
     private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
@@ -29,14 +32,22 @@ public sealed class PurchaseDetailForm : KryptonForm
     private CapturedGridPager _returnsPager = null!;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public bool CanReturn => IsAuthorized && _workspace is not null;
+    public bool CanReturn => IsAuthorized && _workspace is { Purchase.IsCancelled: false };
+    /// <summary>The user chose to correct the invoice; the screen that opened this form shows the editable copy.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool CorrectionRequested { get; private set; }
+    private bool HasReturnable => _workspace?.Lines.Any(l => l.ReturnableQuantity > 0) == true;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool CanCorrect => _allowCorrection && CanReturn
+        && OperationAuthorization.IsAllowed(_services.CurrentUser, PharmacyOperation.PurchaseReceive);
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool CanPrint => SelectedReturn() is not null;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string HeaderText => PopupStyle.Plain(_lblHeader.Text);
 
-    public PurchaseDetailForm(AppServices services, string purchaseId)
+    public PurchaseDetailForm(AppServices services, string purchaseId, bool allowCorrection = false)
     {
+        _allowCorrection = allowCorrection;
         _services = services;
         _purchaseId = purchaseId;
         Text = "تفاصيل فاتورة المشتريات";
@@ -92,18 +103,33 @@ public sealed class PurchaseDetailForm : KryptonForm
 
         var footer = new Panel { Dock = DockStyle.Bottom, Height = 64, BackColor = Color.White, Padding = new Padding(12) };
         AppTheme.StylePrimaryButton(_btnReturn, 10f);
+        AppTheme.StyleSecondaryButton(_btnCorrect, 10f);
+        AppTheme.StyleDangerButton(_btnCancelInvoice, 10f);
         AppTheme.StyleSecondaryButton(_btnPrint, 10f);
         AppTheme.StyleSecondaryButton(_btnPrintInvoice, 10f);
         AppTheme.StyleSecondaryButton(_btnClose, 10f);
         _btnReturn.Click += (_, _) => OpenReturn();
+        _btnCorrect.Click += (_, _) =>
+        {
+            CorrectionRequested = CanCorrect;
+            Close();
+        };
+        _btnCancelInvoice.Click += (_, _) => CancelInvoice();
         _btnPrint.Click += (_, _) => PrintSelected();
         _btnPrintInvoice.Click += (_, _) => PrintInvoice();
         _btnClose.Click += (_, _) => Close();
         footer.Controls.Add(_btnClose);
+        footer.Controls.Add(_btnCancelInvoice);
         footer.Controls.Add(_btnPrint);
         footer.Controls.Add(_btnPrintInvoice);
+        footer.Controls.Add(_btnCorrect);
         footer.Controls.Add(_btnReturn);
-        footer.Resize += (_, _) => LayoutFooter(footer);
+        // Posted: a height changed in the middle of the form's own layout would leave the footer off the bottom edge.
+        footer.Resize += (_, _) =>
+        {
+            if (IsHandleCreated)
+                BeginInvoke(() => LayoutFooter(footer));
+        };
 
         var host = AppTheme.ClientHost(this);
         host.Controls.Add(tabs);
@@ -113,6 +139,8 @@ public sealed class PurchaseDetailForm : KryptonForm
         Shown += (_, _) =>
         {
             AppTheme.ApplyFormHeader(this, lightChrome: true);
+            WidenForFooter(footer);
+            LayoutFooter(footer);
             bodyScroll.GrowFormToFit(this);
         };
         Reload();
@@ -125,6 +153,38 @@ public sealed class PurchaseDetailForm : KryptonForm
         AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(this) == DialogResult.OK)
             Reload();
+    }
+
+    private void CancelInvoice()
+    {
+        if (!CanReturn || _workspace is null) return;
+        try
+        {
+            var preview = _services.PurchaseReceiving.PreviewCancellation(_purchaseId);
+            var number = _workspace.Purchase.InvoiceNumber;
+            using var reason = new SaleVoidReasonForm(number);
+            AppTheme.PolishText(reason);
+            if (reason.ShowDialog(this) != DialogResult.OK)
+                return;
+
+            var cur = _services.CurrentSettings.CurrencySymbol;
+            var effects = "تخرج كل كمياتها من المخزون."
+                + (preview.DebtReliefMinor > 0 ? $"\nيُلغى من دين المورد: {Money.Format(preview.DebtReliefMinor, cur)}" : "")
+                + (preview.RefundMinor > 0
+                    ? $"\nيعود إلى «{_workspace.Purchase.FinancialAccountNameAr ?? "الحساب الافتراضي"}»: {Money.Format(preview.RefundMinor, cur)}"
+                    : "");
+            if (AppTheme.ShowRtlMessage(this, $"إلغاء الفاتورة {number}؟\n{effects}\nلا يمكن التراجع عن الإلغاء.", "تأكيد الإلغاء",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                return;
+
+            _services.PurchaseReceiving.Cancel(_purchaseId, reason.Reason, _services.RequireUserId());
+            _services.SyncCoordinator.NotifyLocalChange();
+            Reload();
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر الإلغاء", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void PrintInvoice()
@@ -178,10 +238,13 @@ public sealed class PurchaseDetailForm : KryptonForm
         _lblHeader.Text = PopupStyle.Rtl(
             $"فاتورة {purchase.InvoiceNumber}  ·  {supplierLabel}  ·  {UtcClock.FormatLocalDateTime(purchase.PurchaseDateUtc)}\n" +
             $"الصافي: {Money.Format(purchase.NativeTotalMinor, own)}  ·  المدفوع: {Money.Format(purchase.NativePaidMinor, own)}  ·  " +
-            $"{PurchaseReceivingRules.DescribePaymentStatus(purchase.PaymentStatus)}\n" +
+            $"{PurchaseReceivingRules.DescribeStatus(purchase)}\n" +
             $"المتبقي القابل للتحصيل: {Money.Format(purchase.NativeRemainingMinor, own)}" +
             (purchase.IsForeign ? $"\nسعر الصرف: {ExchangeRules.RateText(purchase.ExchangeRate ?? 0)}  ·  قيمة الفاتورة: {Money.Format(purchase.TotalCostMinor, cur)}" : "") +
-            PaymentDetailsSuffix(purchase));
+            PaymentDetailsSuffix(purchase) +
+            (CanReturn && !HasReturnable
+                ? "\nلا يمكن إرجاعها أو تصحيحها أو إلغاؤها: كمياتها بيعت أو أُرجعت، أو تشغيلاتها مشتركة مع مخزون آخر."
+                : ""));
 
         _gridLines.Rows.Clear();
         foreach (var line in _workspace.Lines)
@@ -218,7 +281,12 @@ public sealed class PurchaseDetailForm : KryptonForm
         _linesPager.Capture(resetPage: true);
         _returnsPager.Capture(resetPage: true);
         _btnReturn.Enabled = CanReturn;
-        _btnReturn.Visible = CanReturn;
+        _btnReturn.Visible = CanReturn && HasReturnable;
+        _btnCancelInvoice.Visible = CanReturn && HasReturnable;
+        _btnCorrect.Visible = CanCorrect && HasReturnable;
+        _btnPrint.Visible = _workspace.Returns.Count > 0;
+        if (IsHandleCreated && _btnReturn.Parent is Panel footer)
+            LayoutFooter(footer);
     }
 
     private static string PaymentDetailsSuffix(Purchase purchase)
@@ -228,17 +296,42 @@ public sealed class PurchaseDetailForm : KryptonForm
         return string.IsNullOrWhiteSpace(line) ? "" : "\n" + line;
     }
 
+    /// <summary>Right to left, continuing on another row when the window is too narrow for all the buttons.</summary>
     private static void LayoutFooter(Panel footer)
     {
-        var x = footer.ClientSize.Width - 16;
-        foreach (Control control in footer.Controls.Cast<Control>().Reverse().ToArray())
+        var right = footer.ClientSize.Width - 16;
+        var x = right;
+        var top = 12;
+        var bottom = top;
+        foreach (Control control in footer.Controls.Cast<Control>().Where(c => c.Visible).Reverse().ToArray())
         {
-            control.Height = 40;
-            control.Top = 12;
-            control.Width = Math.Max(120, TextRenderer.MeasureText(control.Text, AppTheme.FontBold(10f)).Width + 36);
+            // A styled button may keep a larger minimum, so its real width is what counts.
+            control.Size = new Size(Math.Max(120, TextRenderer.MeasureText(control.Text, AppTheme.FontBold(10f)).Width + 36), 40);
+            if (x < right && x - control.Width < 16)
+            {
+                x = right;
+                top = bottom + 8;
+            }
+            control.Location = new Point(x - control.Width, top);
+            bottom = Math.Max(bottom, control.Bottom);
             x -= control.Width + 8;
-            control.Left = x + 8;
         }
+        footer.Height = bottom + 12;
+    }
+
+    /// <summary>Larger display scaling makes the buttons wider; the window follows them while the screen has room.</summary>
+    private void WidenForFooter(Panel footer)
+    {
+        LayoutFooter(footer);
+        var needed = 32 + footer.Controls.Cast<Control>().Where(c => c.Visible).Sum(c => c.Width + 8);
+        var area = Screen.FromControl(this).WorkingArea;
+        var grow = Math.Min(needed - footer.ClientSize.Width, area.Width - 20 - Width);
+        if (grow <= 0)
+            return;
+        var onScreen = area.IntersectsWith(Bounds);
+        Width += grow;
+        if (onScreen)
+            Left = Math.Clamp(Left - grow / 2, area.Left + 10, Math.Max(area.Left + 10, area.Right - 10 - Width));
     }
 
     private static KryptonDataGridView CreateGrid()

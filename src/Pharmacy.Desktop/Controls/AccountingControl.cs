@@ -11,10 +11,10 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
 {
     private readonly AppServices _services;
     private readonly KryptonComboBox _cmb = new();
-    private readonly KryptonDateTimePicker _dtFrom = new();
-    private readonly KryptonDateTimePicker _dtTo = new();
-    private readonly KryptonDateTimePicker _tmFrom = ReportsControl.CreateReportTimePicker(DateTime.Today, 124, AppTheme.InputHeight());
-    private readonly KryptonDateTimePicker _tmTo = ReportsControl.CreateReportTimePicker(DateTime.Today.AddDays(1).AddMinutes(-1), 124, AppTheme.InputHeight());
+    private readonly WesternDateField _dtFrom = new();
+    private readonly WesternDateField _dtTo = new();
+    private readonly WesternTimeField _tmFrom = new() { Value = DateTime.Today };
+    private readonly WesternTimeField _tmTo = new() { Value = DateTime.Today.AddDays(1).AddMinutes(-1) };
     private readonly KryptonButton _btnShow = new() { Text = "عرض" };
     private readonly KryptonButton _btnExportReport = new() { Text = "تصدير التقرير" };
     private readonly KryptonButton _btnPrintReport = new() { Text = "طباعة التقرير" };
@@ -74,6 +74,13 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         return _financialAccounts.ShowAccount(accountId);
     }
 
+    /// <summary>False when the transfer is outside the period of the screen.</summary>
+    public bool ShowTransfer(string transferId)
+    {
+        _tabs.SelectPage(TransfersTab);
+        return _transfers.ShowTransfer(transferId);
+    }
+
     public int SelectedReportForTests => _cmb.SelectedIndex;
     public string? SelectedAccountIdForTests => _financialAccounts.SelectedAccountIdForTests;
 
@@ -130,9 +137,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
 
         foreach (var picker in new[] { _dtFrom, _dtTo })
         {
-            AppTheme.StyleDate(picker, 10f);
             picker.Margin = new Padding(6, 3, 6, 3);
-            picker.Padding = new Padding(3);
         }
         _dtTo.Value = DateTime.Today;
         _dtFrom.Value = DateTime.Today.AddDays(-30);
@@ -533,6 +538,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
     private void RefreshPeriodViews()
     {
         _transfers.SetPeriod(SelectedPeriod());
+        _financialAccounts.SetPeriod(SelectedPeriod());
         RefreshReport();
         RefreshLedger();
         _transfers.RefreshData();

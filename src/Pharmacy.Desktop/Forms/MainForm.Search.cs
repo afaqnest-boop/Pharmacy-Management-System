@@ -60,12 +60,12 @@ public sealed partial class MainForm
         }
     }
 
-    private void ShowSearchMessage(string message)
+    private void ShowSearchMessage(string message, string title = "بحث شامل")
     {
         if (SearchMessageForTests is not null)
             SearchMessageForTests(message);
         else
-            AppTheme.ShowRtlMessage(this, message, "بحث شامل", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            AppTheme.ShowRtlMessage(this, message, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     /// <summary>Set by tests, so that no message box waits for a click.</summary>
@@ -203,9 +203,11 @@ public sealed partial class MainForm
     public Action<KryptonButton>? SearchActionForTests;
 
     /// <summary>Vouchers, transfers and journal entries have no window of their own, and their screens list one period.</summary>
-    private bool ShowRecordFields(GlobalSearchResult result, string title)
+    private bool ShowRecordFields(GlobalSearchResult result, string title) => ShowRecordFields(result.Kind, result.Id, title);
+
+    private bool ShowRecordFields(string kind, string id, string title)
     {
-        var fields = _services.Search.DescribeRecord(_services.RequireUserId(), result.Kind, result.Id, _services.CurrentSettings.CurrencySymbol);
+        var fields = _services.Search.DescribeRecord(_services.RequireUserId(), kind, id, _services.CurrentSettings.CurrencySymbol);
         if (fields.Count == 0)
             return false;
         using var dialog = new GridRowDetailDialog(fields.Select(f => new GridField(f.Header, f.Value)).ToList()) { Text = title };

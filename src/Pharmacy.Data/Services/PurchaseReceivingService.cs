@@ -23,6 +23,12 @@ public sealed class PurchaseReceivingService
     /// </summary>
     public Purchase Receive(PurchaseCreateRequest request)
     {
+        Validate(request);
+        return _purchases.CreatePurchase(request);
+    }
+
+    private static void Validate(PurchaseCreateRequest request)
+    {
         // Recompute through shared rules so callers cannot bypass validation by calling the repository alone
         // from outside this service. Repository also validates defensively.
         PurchaseReceivingRules.ValidateItems(request.Items.Select(i =>
@@ -33,11 +39,44 @@ public sealed class PurchaseReceivingService
             request.PaymentMode, subtotal, request.DiscountMinor, request.PaidAmountMinor);
         var totals = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, paidMinor);
         PurchaseReceivingRules.ValidateSupplierForBalance(request.SupplierId, totals.RemainingMinor);
-
-        return _purchases.CreatePurchase(request);
     }
 
     public IReadOnlyList<Purchase> GetRecent(int limit = 50, string? search = null) => _purchases.GetRecent(limit, search);
+
+    /// <summary>Every invoice of the period, both days included.</summary>
+    public IReadOnlyList<Purchase> GetForPeriod(DateTime localFrom, DateTime localTo, string? search = null) =>
+        _purchases.GetForPeriod(localFrom, localTo, search);
+
+    /// <summary>Editable copy of a saved invoice. Posts nothing; <see cref="Correct"/> does when the copy is saved.</summary>
+    public PurchaseCorrectionDraft PrepareCorrection(string purchaseId, Func<string, PurchaseCorrectionMedicine> medicineOf)
+    {
+        var workspace = Workspace(purchaseId);
+        var draft = PurchaseCorrectionRules.BuildDraft(workspace, medicineOf);
+        _purchases.EnsureReversible(workspace, draft.ReturnLines);
+        return draft;
+    }
+
+    public Purchase Correct(PurchaseCorrectionDraft draft, PurchaseCreateRequest corrected)
+    {
+        Validate(corrected);
+        return _purchases.CorrectPurchase(draft.PurchaseId, draft.ReturnLines, corrected);
+    }
+
+    /// <summary>What cancelling would take off the debt and give back; throws when the invoice cannot be cancelled.</summary>
+    public PurchaseReturnCalculation PreviewCancellation(string purchaseId)
+    {
+        var workspace = Workspace(purchaseId);
+        var lines = PurchaseCorrectionRules.CancellationLines(workspace);
+        _purchases.EnsureReversible(workspace, lines);
+        return PurchaseCorrectionRules.Calculate(workspace, lines);
+    }
+
+    public PurchaseReturnRecord Cancel(string purchaseId, string reason, string actingUserId) =>
+        _purchases.CancelPurchase(purchaseId, reason, actingUserId);
+
+    private PurchaseReturnWorkspace Workspace(string purchaseId) =>
+        _purchases.GetPurchaseReturnWorkspace(purchaseId)
+        ?? throw new InvalidOperationException(PurchaseRepository.ReturnPurchaseNotFoundMessage);
 
     public Purchase? GetById(string purchaseId) => _purchases.GetById(purchaseId);
 }

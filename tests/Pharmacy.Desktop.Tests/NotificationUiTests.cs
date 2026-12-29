@@ -273,6 +273,176 @@ public sealed class NotificationUiTests
     }
 
     [Fact]
+    public void Notification_LeadsToItsOwnRow_OnAnyPage()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!.Id;
+            var medicines = Enumerable.Range(1, 14).Select(i => Stock(services, $"دواء {i:00}", 3)).ToList();
+            services.Cashbox.ConfirmOpening(new() { CountedCashMinor = 90_000, ActingUserId = admin, ClientRequestId = NewId() });
+            var vouchers = Enumerable.Range(1, 13).Select(i => services.Cashbox.PostVoucher(new()
+            {
+                AmountMinor = 100 * i, CategoryId = "cat-svc", Description = "سند " + i, ActingUserId = admin, ClientRequestId = NewId()
+            })).ToList();
+            var bankVoucher = services.Cashbox.PostVoucher(new()
+            {
+                AmountMinor = 5000, PaymentMethod = PaymentMethods.BankTransfer, CategoryId = "cat-svc", Description = "بنكي", ActingUserId = admin, ClientRequestId = NewId()
+            });
+            var transfers = Enumerable.Range(1, 12).Select(i => services.FinancialTransfers.Create(new()
+            {
+                FromFinancialAccountId = "fin-1110", ToFinancialAccountId = "fin-1120", AmountMinor = 100 + i, ActingUserId = admin, ClientRequestId = NewId()
+            })).ToList();
+
+            using var main = new MainForm(services) { Size = new Size(1300, 760) };
+            main.Show();
+            var messages = new List<string>();
+            main.SearchMessageForTests = messages.Add;
+
+            Open(main, NotificationTypes.LowStock, medicines[13].Id);
+            var inventory = Assert.IsType<InventoryControl>(main.ScreenForTests);
+            Assert.Equal(medicines[13].Id, inventory.SelectedMedicineIdForTests);
+            AssertMarked(medicines[13].ArabicName);
+
+            var batch = services.Medicines.GetBatchesForMedicine(medicines[4].Id, includeEmpty: true)[0];
+            Open(main, NotificationTypes.ExpiredBatch, batch.Id);
+            Assert.Equal(medicines[4].Id, inventory.SelectedMedicineIdForTests);
+            Assert.Equal(batch.Id, inventory.SelectedBatchIdForTests);
+            AssertMarked("LOT");
+
+            foreach (var voucher in new[] { vouchers[0], vouchers[12] })
+            {
+                Open(main, NotificationTypes.CashVoucher, voucher.Id);
+                Assert.IsType<CashboxControl>(main.ScreenForTests);
+                AssertMarked(voucher.VoucherNumber);
+            }
+            foreach (var transfer in new[] { transfers[0], transfers[11] })
+            {
+                Open(main, NotificationTypes.FinancialTransfer, transfer.Id);
+                Assert.IsType<AccountingControl>(main.ScreenForTests);
+                AssertMarked(transfer.TransferNumber);
+            }
+            Assert.Empty(messages);
+
+            // Not a cash movement, so the statement has no row for it.
+            AttentionFlash.LastForTests = null;
+            Assert.IsType<GridRowDetailDialog>(OpenDialog(main, NotificationTypes.CashVoucher, bankVoucher.Id, _ => { }));
+            Assert.Null(AttentionFlash.LastForTests);
+
+            Open(main, NotificationTypes.CashboxNegative, "fin-1110");
+            Assert.IsType<Label>(AttentionFlash.LastForTests!.Value.Target, exactMatch: false);
+            Open(main, NotificationTypes.SaleShortage, "gone");
+            Assert.Single(messages);
+            main.Close();
+        });
+    }
+
+    [Fact]
+    public void PaymentNotification_OpensTheAccount_AtThatPayment()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!.Id;
+            var customer = services.Customers.Save(new Customer { Name = "عميل", OpeningDebtMinor = 9_000 }, admin);
+            var opening = services.CustomerAccounts.GetAccount(customer.Id).OpeningDebt!.Id;
+            var payments = Enumerable.Range(1, 12).Select(i => services.Sales.RecordCustomerPayment(new CustomerPaymentRequest
+            {
+                CustomerId = customer.Id, AmountMinor = 100 + i, PaymentMethod = PaymentMethods.Cash, RecordedByUserId = admin,
+                Allocations = [new CustomerPaymentAllocationRequest { OpeningDebtId = opening, AmountMinor = 100 + i }]
+            })).ToList();
+            var supplier = services.Suppliers.Save(new Supplier { Name = "مورد", OpeningBalanceMinor = 5_000 }, admin);
+            var balance = services.SupplierAccounts.GetAccount(supplier.Id).OpeningBalances[0].Id;
+            var paid = services.Purchases.RecordSupplierPayment(new SupplierPaymentRequest
+            {
+                SupplierId = supplier.Id, AmountMinor = 700, PaymentMethod = PaymentMethods.Cash, RecordedByUserId = admin,
+                Allocations = [new SupplierPaymentAllocationRequest { OpeningBalanceId = balance, AmountMinor = 700 }]
+            });
+            using var main = new MainForm(services) { Size = new Size(1300, 760) };
+            main.Show();
+
+            foreach (var payment in new[] { payments[0], payments[11] })
+                Assert.IsType<CustomerAccountForm>(OpenDialog(main, NotificationTypes.CustomerPayment, payment.Id, _ => AssertMarked(payment.PaymentNumber)));
+            Assert.IsType<SupplierAccountForm>(OpenDialog(main, NotificationTypes.SupplierPayment, paid.Id, _ => AssertMarked(paid.PaymentNumber)));
+            Assert.IsType<SupplierAccountForm>(OpenDialog(main, NotificationTypes.SupplierBalanceOverdue, supplier.Id,
+                _ => Assert.IsAssignableFrom<DataGridView>(AttentionFlash.LastForTests!.Value.Target)));
+
+            Open(main, NotificationTypes.CustomerDebtOverdue, customer.Id);
+            Assert.IsType<CustomerDebtCollectionControl>(main.ScreenForTests);
+            Assert.IsType<Label>(AttentionFlash.LastForTests!.Value.Target, exactMatch: false);
+            main.Close();
+        });
+    }
+
+    [Fact]
+    public void Flash_BlinksOverTheRow_ThenLeavesItSelected()
+    {
+        Run(services =>
+        {
+            Stock(services, "أول", 3);
+            var second = Stock(services, "ثان", 3);
+            using var main = new MainForm(services) { Size = new Size(1300, 760) };
+            main.Show();
+            Open(main, NotificationTypes.LowStock, second.Id);
+            var (target, row) = AttentionFlash.LastForTests!.Value;
+            var grid = (DataGridView)target;
+            var plain = Pharmacy.Desktop.Theme.AppTheme.PrimaryLight.ToArgb();
+            int Color()
+            {
+                using var bitmap = new Bitmap(grid.Width, grid.Height);
+                grid.DrawToBitmap(bitmap, new Rectangle(Point.Empty, grid.Size));
+                var area = grid.GetRowDisplayRectangle(row, false);
+                return bitmap.GetPixel(area.Left + 6, area.Top + 8).ToArgb();
+            }
+            // Watched rather than timed: a busy computer may draw any one moment between two blinks.
+            WaitFor(() => Color() != plain);
+            WaitFor(() => Color() == plain);
+            WaitFor(() => Color() != plain);
+            Pump(3000);
+            Assert.Equal(plain, Color());
+            Assert.True(grid.Rows[row].Selected);
+            main.Close();
+        });
+    }
+
+    private static string NewId() => Guid.NewGuid().ToString("D");
+
+    private static void Open(MainForm main, string type, string entityId)
+    {
+        AttentionFlash.LastForTests = null;
+        main.OpenNotificationForTests(new Notification { Id = "test", Type = type, EntityId = entityId, IsRead = true });
+        Application.DoEvents();
+    }
+
+    private static Form OpenDialog(MainForm main, string type, string entityId, Action<Form> check)
+    {
+        Form? dialog = null;
+        Exception? failure = null;
+        using var timer = new System.Windows.Forms.Timer { Interval = 200 };
+        timer.Tick += (_, _) =>
+        {
+            if (Application.OpenForms.Cast<Form>().LastOrDefault(f => f.Modal) is not { } open)
+                return;
+            timer.Stop();
+            dialog = open;
+            try { check(open); }
+            catch (Exception ex) { failure = ex; }
+            open.Close();
+        };
+        timer.Start();
+        Open(main, type, entityId);
+        Assert.True(failure is null, failure?.ToString());
+        return dialog ?? throw new InvalidOperationException("لم تُفتح نافذة.");
+    }
+
+    /// <summary>The marked row is on show, selected, and holds this text.</summary>
+    private static void AssertMarked(string text)
+    {
+        var (target, row) = AttentionFlash.LastForTests ?? throw new InvalidOperationException("لا يوجد تمييز.");
+        var grid = Assert.IsAssignableFrom<DataGridView>(target);
+        Assert.True(grid.Rows[row].Selected);
+        Assert.Contains(grid.Rows[row].Cells.Cast<DataGridViewCell>(), c => c.Value?.ToString()?.Contains(text) == true);
+    }
+
+    [Fact]
     public void ToastXml_ShowsSeverity_AndEscapesText()
     {
         var critical = System.Xml.Linq.XElement.Parse(WindowsToastPlatform.BuildXml(

@@ -254,21 +254,12 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         UpdateActionButtons();
         LoadBatchesForSelected();
         if (batchId is null)
-            return true;
+            return AttentionFlash.Row(_gridMedicines, _medicinePager, index);
         var batches = _services.Medicines.GetBatchesForMedicine(medicineId, includeEmpty: true);
         var batch = batches.FindIndex(b => b.Id == batchId);
         if (batch < 0)
             return false;
-        _batchPager.GoToIndex(batch);
-        foreach (DataGridViewRow row in _gridBatches.Rows)
-        {
-            if (row.Cells["Id"].Value?.ToString() != batchId)
-                continue;
-            _gridBatches.ClearSelection();
-            _gridBatches.CurrentCell = row.Cells.Cast<DataGridViewCell>().First(c => c.Visible);
-            row.Selected = true;
-        }
-        return true;
+        return AttentionFlash.Row(_gridBatches, _batchPager, batch);
     }
 
     public string? SelectedMedicineIdForTests => GetSelectedMedicine()?.Id;
@@ -779,7 +770,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         private readonly Label _lblType = new();
         private readonly Label _lblNotes = new();
         private readonly KryptonTextBox _txtBatch = new();
-        private readonly KryptonDateTimePicker _dtExpiry = new();
+        private readonly WesternDateField _dtExpiry = new();
         private readonly KryptonNumericUpDown _numDelta = new();
         private readonly KryptonNumericUpDown _numCost = new();
         private readonly KryptonComboBox _cmbType = new();
@@ -826,7 +817,6 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             }
             _txtBatch.Text = $"B-{DateTime.Today:yyyyMM}";
 
-            AppTheme.StyleDate(_dtExpiry);
             _dtExpiry.Value = DateTime.Today.AddYears(1);
 
             _numDelta.Minimum = -100_000;
@@ -936,9 +926,8 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             {
                 label.SetBounds(x, y, w, labelH);
                 y += labelH + gapLabelField;
-                var h = field is KryptonDateTimePicker ? Math.Max(inputH, field.Height) : inputH;
-                field.SetBounds(x, y, w, h);
-                y += h + gapFields;
+                field.SetBounds(x, y, w, inputH);
+                y += inputH + gapFields;
             }
 
             Place(_lblBatch, _txtBatch);

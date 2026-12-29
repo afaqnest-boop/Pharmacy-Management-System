@@ -59,7 +59,7 @@ public sealed class AccountingControlTests
                 Application.DoEvents();
                 heights.Add(periodBar.Height);
                 var periodBounds = periodBar.RectangleToScreen(periodBar.ClientRectangle);
-                foreach (var picker in Flatten(periodBar).OfType<KryptonDateTimePicker>())
+                foreach (var picker in Flatten(periodBar).OfType<WesternEntryField>())
                 {
                     Assert.True(picker.Height >= picker.MinimumSize.Height);
                     var pickerBounds = picker.RectangleToScreen(picker.ClientRectangle);
@@ -70,7 +70,7 @@ public sealed class AccountingControlTests
             Assert.Equal(heights[0], heights[2]);
 
             var transfers = Assert.Single(Flatten(accounting).OfType<FinancialTransfersPanel>());
-            Assert.DoesNotContain(Flatten(transfers), c => c is DateTimePicker or KryptonDateTimePicker);
+            Assert.DoesNotContain(Flatten(transfers), c => c is DateTimePicker or WesternEntryField);
 
             var reportPagerButtons = VisiblePagerButtons(accounting);
             Assert.Equal(2, reportPagerButtons.Count);
@@ -150,7 +150,7 @@ public sealed class AccountingControlTests
             SelectTab(accounting, "التحويلات");
             Application.DoEvents();
             Assert.Contains(Flatten(transfers), c => c.Visible && c.Text == "تحويل جديد");
-            Assert.DoesNotContain(Flatten(transfers), c => c is DateTimePicker or KryptonDateTimePicker);
+            Assert.DoesNotContain(Flatten(transfers), c => c is DateTimePicker or WesternEntryField);
         });
     }
 
@@ -188,9 +188,9 @@ public sealed class AccountingControlTests
             host.Show();
             accounting.RefreshData();
 
-            var pickers = Flatten(accounting).OfType<KryptonDateTimePicker>().ToList();
+            var pickers = Flatten(accounting).OfType<WesternEntryField>().ToList();
             Assert.Equal(4, pickers.Count);
-            var (fromDate, fromTime, toDate, toTime) = (pickers[0], pickers[1], pickers[2], pickers[3]);
+            var (fromDate, fromTime, toDate, toTime) = ((WesternDateField)pickers[0], (WesternTimeField)pickers[1], (WesternDateField)pickers[2], (WesternTimeField)pickers[3]);
             Assert.Equal(TimeSpan.Zero, fromTime.Value.TimeOfDay);
             Assert.Equal(new TimeSpan(23, 59, 0), toTime.Value.TimeOfDay);
 

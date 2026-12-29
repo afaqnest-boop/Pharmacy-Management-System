@@ -349,11 +349,12 @@ public sealed partial class GlobalSearchService
             SearchKinds.Purchase => ($"""
                 SELECT p.Id, p.InvoiceNumber, COALESCE(NULLIF(TRIM(s.Name), ''), 'بدون مورد'), p.SupplierInvoiceRef, p.PurchaseDateUtc,
                        CASE WHEN p.CurrencyCode IS NULL THEN p.TotalCostMinor ELSE COALESCE(p.ForeignTotalMinor, p.TotalCostMinor) END,
-                       CASE WHEN p.ForeignTotalMinor IS NULL THEN NULL ELSE p.CurrencyCode END, p.PaymentStatus
+                       CASE WHEN p.ForeignTotalMinor IS NULL THEN NULL ELSE p.CurrencyCode END, p.PaymentStatus,
+                       EXISTS (SELECT 1 FROM PurchaseReturns rc WHERE rc.ClientRequestId = 'purchase-cancel:' || p.Id)
                 FROM Purchases p LEFT JOIN Suppliers s ON s.Id = p.SupplierId WHERE p.Id {Ids};
                 """, r => Row(r, Text(r, 2),
                     Join(Money(r.GetInt64(5), r.IsDBNull(6) ? null : Text(r, 6)), Date(r, 4), Text(r, 3).Length > 0 ? "مرجع المورد " + Text(r, 3) : ""),
-                    Text(r, 1), PurchaseReceivingRules.DescribePaymentStatus(Text(r, 7)))),
+                    Text(r, 1), r.GetInt64(8) != 0 ? PurchaseReceivingRules.CancelledStatus : PurchaseReceivingRules.DescribePaymentStatus(Text(r, 7)))),
 
             SearchKinds.Return => ($"""
                 SELECT r.Id, r.ReturnNumber, COALESCE(NULLIF(TRIM(c.Name), ''), NULLIF(TRIM(s.CustomerName), ''), 'عميل نقدي'),

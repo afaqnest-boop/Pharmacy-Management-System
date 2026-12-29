@@ -45,6 +45,7 @@ internal static class NotificationScanner
         AddSupplierBalances(conn, tx, now, found, Amount);
         AddAccounts(conn, tx, found, Amount);
         AddHandovers(conn, tx, found);
+        AddMoneyEvents(conn, tx, now, found, currency);
         AddPurchaseEvents(conn, tx, now, found, Amount);
         AddSystem(conn, tx, now.Date, found);
         return found;
@@ -233,6 +234,96 @@ internal static class NotificationScanner
             """,
             r => found.Add(new NotificationCandidate(NotificationTypes.HandoverPending, r.GetString(0), NotificationSeverity.Information,
                 "سند تسليم بانتظار الاعتماد: " + r.GetString(1), $"الكاشير {r.GetString(2)}، الوردية {r.GetString(3)}.")));
+
+    /// <summary>
+    /// Vouchers, transfers, collections and supplier payments. Money taken or paid with an invoice itself is left out:
+    /// cashier sales would bury everything else, and a purchase has its own notification.
+    /// </summary>
+    private static void AddMoneyEvents(
+        SqliteConnection conn, SqliteTransaction tx, DateTime now, List<NotificationCandidate> found, string currency)
+    {
+        // By the time of recording: a transfer may carry an earlier date.
+        var since = ("@Since", (object)Before(now, NotificationRules.MoneyEventDays));
+        string Amount(SqliteDataReader r, int minor, int code) => Money.FormatPlain(r.GetInt64(minor), r.IsDBNull(code) ? currency : r.GetString(code));
+        static string Optional(SqliteDataReader r, int column, string label) =>
+            r.IsDBNull(column) || string.IsNullOrWhiteSpace(r.GetString(column)) ? "" : $"، {label}: {r.GetString(column).Trim()}";
+        void Add(string type, SqliteDataReader r, bool reversal, string title, string message) =>
+            found.Add(new NotificationCandidate(type, r.GetString(0), reversal ? NotificationSeverity.Warning : NotificationSeverity.Information,
+                title, message + ".", r.GetString(1)));
+
+        Read(conn, tx, """
+            SELECT v.Id, v.ResponsibleUserId, COALESCE(u.FullName, ''), v.VoucherNumber, v.VoucherType, COALESCE(v.ForeignMinor, v.AmountMinor), v.CurrencyCode,
+                   COALESCE(NULLIF(TRIM(v.PartyName), ''), c.NameAr), v.Description, o.VoucherNumber, v.ReversalReason
+            FROM CashVouchers v
+            INNER JOIN VoucherCategories c ON c.Id = v.CategoryId
+            LEFT JOIN Users u ON u.Id = v.ResponsibleUserId
+            LEFT JOIN CashVouchers o ON o.Id = v.ReversesVoucherId
+            WHERE v.CreatedAtUtc >= @Since;
+            """,
+            r =>
+            {
+                var kind = r.GetString(4) switch
+                {
+                    CashVoucherTypes.Receipt => "سند قبض",
+                    CashVoucherTypes.Payment => "سند صرف",
+                    _ => "سند تحويل"
+                };
+                var reversal = !r.IsDBNull(9);
+                Add(NotificationTypes.CashVoucher, r, reversal,
+                    reversal ? $"عكس {kind}: {r.GetString(9)}" : $"{kind}: {r.GetString(7)}",
+                    $"المبلغ {Amount(r, 5, 6)}، السند {r.GetString(3)}"
+                    + (reversal ? Optional(r, 10, "السبب") : Optional(r, 8, "البيان")) + Optional(r, 2, "الموظف"));
+            },
+            since);
+
+        Read(conn, tx, """
+            SELECT t.Id, t.ResponsibleUserId, COALESCE(u.FullName, ''), t.TransferNumber, f.NameAr, d.NameAr, t.AmountMinor, f.CurrencyCode,
+                   o.TransferNumber, t.ReversalReason, t.ReceivedMinor, d.CurrencyCode
+            FROM FinancialTransfers t
+            INNER JOIN FinancialAccounts f ON f.Id = t.FromFinancialAccountId
+            INNER JOIN FinancialAccounts d ON d.Id = t.ToFinancialAccountId
+            LEFT JOIN Users u ON u.Id = t.ResponsibleUserId
+            LEFT JOIN FinancialTransfers o ON o.Id = t.ReversesTransferId
+            WHERE t.CreatedAtUtc >= @Since;
+            """,
+            r =>
+            {
+                var reversal = !r.IsDBNull(8);
+                var exchanged = !r.IsDBNull(10) && (r.IsDBNull(7) ? currency : r.GetString(7)) != (r.IsDBNull(11) ? currency : r.GetString(11));
+                Add(NotificationTypes.FinancialTransfer, r, reversal,
+                    reversal ? $"عكس تحويل: {r.GetString(8)}" : $"تحويل من {r.GetString(4)} إلى {r.GetString(5)}",
+                    $"المبلغ {Amount(r, 6, 7)}" + (exchanged ? $"، المستلم {Amount(r, 10, 11)}" : "") + $"، التحويل {r.GetString(3)}"
+                    + (reversal ? Optional(r, 9, "السبب") : "") + Optional(r, 2, "الموظف"));
+            },
+            since);
+
+        // A payment made with the invoice carries the very time of that invoice.
+        Read(conn, tx, """
+            SELECT p.Id, p.RecordedByUserId, COALESCE(u.FullName, ''), p.PaymentNumber, c.Name, p.AmountMinor
+            FROM SalePayments p
+            INNER JOIN Customers c ON c.Id = p.CustomerId
+            LEFT JOIN Users u ON u.Id = p.RecordedByUserId
+            WHERE p.CreatedAtUtc >= @Since
+              AND NOT EXISTS (SELECT 1 FROM SalePaymentAllocations a INNER JOIN Sales s ON s.Id = a.SaleId
+                              WHERE a.PaymentId = p.Id AND s.SaleDateUtc = p.PaidAtUtc);
+            """,
+            r => Add(NotificationTypes.CustomerPayment, r, false, "تحصيل من العميل: " + r.GetString(4),
+                $"المبلغ {Money.FormatPlain(r.GetInt64(5), currency)}" + Optional(r, 3, "السند") + Optional(r, 2, "الموظف")),
+            since);
+
+        Read(conn, tx, """
+            SELECT p.Id, p.RecordedByUserId, COALESCE(u.FullName, ''), p.PaymentNumber, s.Name, COALESCE(p.DebtForeignMinor, p.AmountMinor), p.DebtCurrencyCode
+            FROM PurchasePayments p
+            INNER JOIN Suppliers s ON s.Id = p.SupplierId
+            LEFT JOIN Users u ON u.Id = p.RecordedByUserId
+            WHERE p.CreatedAtUtc >= @Since
+              AND NOT EXISTS (SELECT 1 FROM PurchasePaymentAllocations a INNER JOIN Purchases i ON i.Id = a.PurchaseId
+                              WHERE a.PaymentId = p.Id AND i.PurchaseDateUtc = p.PaidAtUtc);
+            """,
+            r => Add(NotificationTypes.SupplierPayment, r, false, "سداد للمورد: " + r.GetString(4),
+                $"المبلغ {Amount(r, 5, 6)}" + Optional(r, 3, "السند") + Optional(r, 2, "الموظف")),
+            since);
+    }
 
     private static void AddPurchaseEvents(
         SqliteConnection conn, SqliteTransaction tx, DateTime now, List<NotificationCandidate> found, Func<long, string> amount)

@@ -200,6 +200,12 @@ public static class PurchaseReceivingRules
         }
     }
 
+    public const string CancelledStatus = "ملغاة";
+
+    /// <summary>Payment status of a saved invoice, or that it was cancelled.</summary>
+    public static string DescribeStatus(Purchase purchase) =>
+        purchase.IsCancelled ? CancelledStatus : DescribePaymentStatus(purchase.PaymentStatus);
+
     public static string DescribePaymentStatus(string status) => status switch
     {
         PurchasePaymentStatuses.Paid => "مدفوعة بالكامل",

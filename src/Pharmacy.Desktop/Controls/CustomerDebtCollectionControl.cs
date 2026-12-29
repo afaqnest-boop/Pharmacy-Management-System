@@ -361,6 +361,7 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         if (_services.Customers.GetById(customerId) is not { DeletedAtUtc: null })
             return false;
         SelectCustomer(customerId);
+        AttentionFlash.Figure(_lblOutstanding);
         return true;
     }
 

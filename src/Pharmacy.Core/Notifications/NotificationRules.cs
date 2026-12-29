@@ -19,6 +19,11 @@ public static class NotificationTypes
     public const string CashboxNegative = "CashboxNegative";
     public const string CashboxNotOpened = "CashboxNotOpened";
     public const string HandoverPending = "HandoverPending";
+    /// <summary>Receipt, payment or transfer voucher of the cashbox, or the reversal of one.</summary>
+    public const string CashVoucher = "CashVoucher";
+    public const string FinancialTransfer = "FinancialTransfer";
+    public const string CustomerPayment = "CustomerPayment";
+    public const string SupplierPayment = "SupplierPayment";
     public const string PurchaseReceived = "PurchaseReceived";
     public const string PurchaseReturned = "PurchaseReturned";
     public const string PurchaseWithoutSupplier = "PurchaseWithoutSupplier";
@@ -53,6 +58,8 @@ public static class NotificationRules
     public const int OverdueDebtDays = 30;
     /// <summary>How long a purchase or purchase return stays in the active list.</summary>
     public const int PurchaseEventDays = 2;
+    /// <summary>How long a voucher, transfer, collection or supplier payment stays in the active list.</summary>
+    public const int MoneyEventDays = 2;
     /// <summary>The copy is taken once a day at startup; a few closed days are normal.</summary>
     public const int BackupOverdueDays = 3;
     /// <summary>A failure that no later success cleared leaves the active list after this many days.</summary>
@@ -77,6 +84,10 @@ public static class NotificationRules
         new(NotificationTypes.CashboxNegative, NotificationCategories.Financial, AppNavKeys.Cashbox, true),
         new(NotificationTypes.CashboxNotOpened, NotificationCategories.Financial, AppNavKeys.Cashbox, true),
         new(NotificationTypes.HandoverPending, NotificationCategories.Financial, AppNavKeys.CashierBoxes, true),
+        new(NotificationTypes.CashVoucher, NotificationCategories.Financial, AppNavKeys.Cashbox, true),
+        new(NotificationTypes.FinancialTransfer, NotificationCategories.Financial, AppNavKeys.Accounting, true),
+        new(NotificationTypes.CustomerPayment, NotificationCategories.Financial, AppNavKeys.Customers, true),
+        new(NotificationTypes.SupplierPayment, NotificationCategories.Financial, AppNavKeys.Suppliers, true),
         new(NotificationTypes.PurchaseReceived, NotificationCategories.Operations, AppNavKeys.Purchases, false),
         new(NotificationTypes.PurchaseReturned, NotificationCategories.Operations, AppNavKeys.PurchaseReturn, false),
         new(NotificationTypes.PurchaseWithoutSupplier, NotificationCategories.Operations, AppNavKeys.Purchases, true),
@@ -100,16 +111,21 @@ public static class NotificationRules
     public static IReadOnlyList<string> VisibleTypes(User? user, string? category = null) =>
         All.Where(d => (category is null || d.Category == category) && CanSee(user, d)).Select(d => d.Type).ToList();
 
-    /// <summary>Screen to open for a notification. A failed operation leads to the screen it failed on.</summary>
-    public static string? TargetScreen(string type, string entityId) =>
-        type == NotificationTypes.OperationFailed
-            ? entityId switch
-            {
-                NotificationOperations.Sale => AppNavKeys.Pos,
-                NotificationOperations.Purchase => AppNavKeys.Purchases,
-                _ => null
-            }
-            : Find(type)?.Screen;
+    /// <summary>
+    /// Screen to open for a notification. A failed operation leads to the screen it failed on, and a purchase return to
+    /// the log that can show it: whoever has the purchase return tab may open that log too.
+    /// </summary>
+    public static string? TargetScreen(string type, string entityId) => type switch
+    {
+        NotificationTypes.OperationFailed => entityId switch
+        {
+            NotificationOperations.Sale => AppNavKeys.Pos,
+            NotificationOperations.Purchase => AppNavKeys.Purchases,
+            _ => null
+        },
+        NotificationTypes.PurchaseReturned => AppNavKeys.ReturnsLog,
+        _ => Find(type)?.Screen
+    };
 
     /// <summary>
     /// Rejected input and business rules use these exception types and were already explained to the user on screen.
