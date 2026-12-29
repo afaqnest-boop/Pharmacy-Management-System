@@ -3,6 +3,7 @@ using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Sales;
 using Pharmacy.Desktop.Forms;
+using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -14,8 +15,11 @@ public sealed class SaleShortagesControl : UserControl, IRefreshableScreen
     private readonly AppServices _services;
     private readonly KryptonDataGridView _grid = new();
     private readonly KryptonButton _btnSettle = new() { Text = "تسوية المحدد" };
+    private readonly KryptonButton _btnPrint;
     private readonly Label _lblHint = new();
     private readonly CapturedGridPager _pager;
+    private readonly DateRangeFilter _period;
+    private List<SaleShortage> _all = [];
     private List<SaleShortage> _shortages = [];
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -64,8 +68,14 @@ public sealed class SaleShortagesControl : UserControl, IRefreshableScreen
         };
         PopupStyle.PrepareGrid(_grid, openOnDoubleClick: false);
 
+        _btnPrint = PopupStyle.Button("طباعة", () => ReportExportHelper.PrintLog(this, _grid, _pager!, "مبيعات تحتاج تسوية",
+            $"الفترة {_period!.Period.Describe()} - {_services.CurrentSettings.PharmacyName}", $"عدد السجلات: {_shortages.Count}", _services.PrintContext));
+        _period = new DateRangeFilter("الكل", _btnPrint);
+        _period.RangeChanged += (_, _) => ShowRows();
+
         card.Controls.Add(_grid);
         _pager = CapturedGridPager.Attach(card, _grid);
+        card.Controls.Add(_period);
         var top = new Panel { Dock = DockStyle.Top, Height = 58, Padding = new Padding(0, 0, 0, 12), BackColor = Color.White };
         top.Controls.Add(_lblHint);
         top.Controls.Add(_btnSettle);
@@ -76,7 +86,14 @@ public sealed class SaleShortagesControl : UserControl, IRefreshableScreen
 
     public void RefreshData()
     {
-        _shortages = _services.Sales.GetOpenShortages(_services.RequireUserId());
+        _all = _services.Sales.GetOpenShortages(_services.RequireUserId());
+        _period.SetStart(_all.Select(s => s.SaleDateUtc));
+        ShowRows();
+    }
+
+    private void ShowRows()
+    {
+        _shortages = _all.Where(s => _period.Contains(s.SaleDateUtc)).ToList();
         _grid.Rows.Clear();
         foreach (var shortage in _shortages)
         {
@@ -91,10 +108,19 @@ public sealed class SaleShortagesControl : UserControl, IRefreshableScreen
 
         AppTheme.FitArabicGridColumns(_grid, maxColWidth: 260);
         _pager.Capture(resetPage: true);
+        _btnPrint.Enabled = _shortages.Count > 0;
         _btnSettle.Enabled = _shortages.Count > 0;
-        _lblHint.Text = PopupStyle.Rtl(_shortages.Count == 0
+        _lblHint.Text = PopupStyle.Rtl(_all.Count == 0
             ? "لا توجد مبيعات تحتاج تسوية."
+            : _shortages.Count == 0 ? $"لا نواقص في هذه الفترة. خارجها: {_all.Count}."
             : "سجّل فاتورة الشراء أو المرتجع الناقص أولاً إن وجد، ثم سوِّ النقص.");
+    }
+
+    public bool ShowShortage(string shortageId)
+    {
+        _period.Reset();
+        RefreshData();
+        return AttentionFlash.Row(_grid, _pager, _shortages.FindIndex(s => s.Id == shortageId));
     }
 
     private void SettleSelected()

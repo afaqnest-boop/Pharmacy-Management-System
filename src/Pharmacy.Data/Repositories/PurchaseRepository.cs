@@ -23,7 +23,10 @@ public sealed partial class PurchaseRepository
         _uow = uow;
     }
 
-    public Purchase CreatePurchase(PurchaseCreateRequest request)
+    public Purchase CreatePurchase(PurchaseCreateRequest request) => _uow.ExecuteImmediate(PrepareReceive(request));
+
+    /// <summary>Validates the request; the result posts it inside the caller's transaction.</summary>
+    private Func<SqliteConnection, SqliteTransaction, Purchase> PrepareReceive(PurchaseCreateRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.RecordedByUserId))
             throw new ArgumentException("المستخدم المسجل للفاتورة غير محدد.");
@@ -67,7 +70,7 @@ public sealed partial class PurchaseRepository
         PurchaseReceivingRules.ValidateSupplierForBalance(request.SupplierId, invoiceTotals.RemainingMinor);
         var totals = invoiceCurrency is null ? invoiceTotals : BaseTotals(invoiceTotals, subtotal, rate);
 
-        return _uow.ExecuteImmediate((conn, tx) =>
+        return (conn, tx) =>
         {
             UserAccess.Require(conn, tx, request.RecordedByUserId, PharmacyOperation.PurchaseReceive);
             // Idempotent replay: same ClientRequestId returns the original purchase without restocking.
@@ -350,7 +353,7 @@ public sealed partial class PurchaseRepository
             }
             FinancialAccountLabelLookup.AttachToPurchase(conn, tx, purchase);
             return purchase;
-        });
+        };
     }
 
     private string ReadBaseSymbol()
@@ -374,7 +377,9 @@ public sealed partial class PurchaseRepository
 
     private const string ForeignColumns = """
         p.CurrencyCode, p.ExchangeRate, COALESCE(p.ForeignTotalMinor, 0), p.ForeignPaidMinor,
-        (SELECT COALESCE(SUM(fr.ForeignDebtCancelledMinor), 0) FROM PurchaseReturns fr WHERE fr.PurchaseId = p.Id)
+        (SELECT COALESCE(SUM(fr.ForeignDebtCancelledMinor), 0) FROM PurchaseReturns fr WHERE fr.PurchaseId = p.Id),
+        (SELECT COALESCE(SUM(rv.MerchandiseValueMinor), 0) FROM PurchaseReturns rv WHERE rv.PurchaseId = p.Id),
+        EXISTS (SELECT 1 FROM PurchaseReturns rc WHERE rc.ClientRequestId = 'purchase-cancel:' || p.Id)
         """;
 
     private static Purchase WithForeign(Purchase purchase, SqliteDataReader r, int at)
@@ -384,6 +389,8 @@ public sealed partial class PurchaseRepository
         purchase.ForeignTotalMinor = r.GetInt64(at + 2);
         purchase.ForeignPaidMinor = r.GetInt64(at + 3);
         purchase.ForeignDebtCancelledMinor = r.GetInt64(at + 4);
+        purchase.ReturnedValueMinor = r.GetInt64(at + 5);
+        purchase.IsCancelled = r.GetInt64(at + 6) != 0;
         return purchase;
     }
 
@@ -419,19 +426,21 @@ public sealed partial class PurchaseRepository
         }
     }
 
-    public List<Purchase> GetRecent(int limit = 50, string? search = null)
+    public List<Purchase> GetRecent(int limit = 50, string? search = null) => List(limit, search, null);
+
+    private List<Purchase> List(int limit, string? search, (string From, string To)? period)
     {
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        var filter = "";
+        var filter = period is null ? "" : "WHERE p.PurchaseDateUtc >= @From AND p.PurchaseDateUtc < @To";
         if (!string.IsNullOrWhiteSpace(search))
         {
             var raw = search.Trim();
             var norm = HumanIdRules.NormalizeSearchQuery(raw);
             var hasSupCanonical = HumanIdRules.TryCanonicalize(raw, out var supCanonical, HumanIdRules.SupplierPrefix);
             var hasEmpCanonical = HumanIdRules.TryCanonicalize(raw, out var empCanonical, HumanIdRules.EmployeePrefix);
-            filter = """
-                WHERE (
+            filter += (period is null ? "WHERE " : " AND ") + """
+                (
                     p.InvoiceNumber LIKE @RawQ
                     OR p.InvoiceNumber LIKE @NormQ
                     OR COALESCE(s.Name, '') LIKE @RawQ
@@ -466,6 +475,11 @@ public sealed partial class PurchaseRepository
             LIMIT @Limit;
             """;
         cmd.Parameters.AddWithValue("@Limit", limit);
+        if (period is { } range)
+        {
+            cmd.Parameters.AddWithValue("@From", range.From);
+            cmd.Parameters.AddWithValue("@To", range.To);
+        }
 
         var list = new List<Purchase>();
         using var r = cmd.ExecuteReader();

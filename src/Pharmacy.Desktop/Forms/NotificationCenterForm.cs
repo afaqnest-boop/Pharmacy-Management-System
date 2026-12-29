@@ -3,6 +3,7 @@ using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Notifications;
 using Pharmacy.Desktop.Controls;
+using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -21,6 +22,8 @@ public sealed class NotificationCenterForm : KryptonForm
     private readonly KryptonButton _btnOpen;
     private readonly KryptonButton _btnRead;
     private readonly KryptonButton _btnAllRead;
+    private readonly KryptonButton _btnPrint;
+    private readonly DateRangeFilter _period = new("الكل");
     private IReadOnlyList<Notification> _page = [];
     private int _loadVersion;
 
@@ -62,6 +65,7 @@ public sealed class NotificationCenterForm : KryptonForm
         var body = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(16), RightToLeft = RightToLeft.No };
         body.Controls.Add(_grid);
         body.Controls.Add(_pager);
+        body.Controls.Add(_period);
         body.Controls.Add(BuildFilters());
         if (_services.DesktopAlerts.Problem is { } problem)
             body.Controls.Add(new Label
@@ -84,6 +88,8 @@ public sealed class NotificationCenterForm : KryptonForm
         _btnRead.Click += (_, _) => { if (Selected is { } item) MarkRead(item); };
         _btnOpen = new KryptonButton { Text = "فتح الشاشة" };
         _btnOpen.Click += (_, _) => OpenSelected();
+        _btnPrint = new KryptonButton { Text = "طباعة السجل" };
+        _btnPrint.Click += (_, _) => LoadTask = PrintAsync();
         var footer = new FlowLayoutPanel
         {
             Dock = DockStyle.Bottom,
@@ -93,7 +99,7 @@ public sealed class NotificationCenterForm : KryptonForm
             BackColor = Color.White,
             RightToLeft = RightToLeft.No
         };
-        foreach (var button in new[] { btnClose, _btnAllRead, _btnRead, _btnOpen })
+        foreach (var button in new[] { btnClose, _btnPrint, _btnAllRead, _btnRead, _btnOpen })
         {
             if (button == _btnOpen)
                 AppTheme.StylePrimaryButton(button, 10f);
@@ -114,6 +120,7 @@ public sealed class NotificationCenterForm : KryptonForm
 
         foreach (var combo in new[] { _cmbState, _cmbSeverity, _cmbCategory })
             combo.SelectedIndexChanged += (_, _) => Reload(resetPage: true);
+        _period.RangeChanged += (_, _) => Reload(resetPage: true);
         UpdateButtons();
         Load += (_, _) => Reload(resetPage: true);
     }
@@ -135,7 +142,10 @@ public sealed class NotificationCenterForm : KryptonForm
     private NotificationQuery Query() => ((NotificationQuery)((Choice)_cmbState.SelectedItem!).Value!) with
     {
         Severity = ((Choice)_cmbSeverity.SelectedItem!).Value as NotificationSeverity?,
-        Category = ((Choice)_cmbCategory.SelectedItem!).Value as string
+        Category = ((Choice)_cmbCategory.SelectedItem!).Value as string,
+        // Until the user picks dates nothing is left out, so an old alert that is still active is always listed.
+        LocalFrom = _period.IsCustom ? _period.Period.From : null,
+        LocalTo = _period.IsCustom ? _period.Period.To : null
     };
 
     private void Reload(bool resetPage) => LoadTask = LoadAsync(resetPage, markRead: false, item: null);
@@ -160,7 +170,7 @@ public sealed class NotificationCenterForm : KryptonForm
                 var total = service.Count(_userId, query);
                 // Reading or resolving may have emptied the last page.
                 var from = total == 0 ? 0 : Math.Min(offset, (total - 1) / size * size);
-                return new Page(total, service.List(_userId, query, size, from));
+                return new Page(total, service.List(_userId, query, size, from), service.OldestRaisedAt(_userId, query with { LocalFrom = null, LocalTo = null }));
             });
             if (result is null || version != _loadVersion || IsDisposed)
                 return;
@@ -178,16 +188,12 @@ public sealed class NotificationCenterForm : KryptonForm
         var selectedId = Selected?.Id;
         _pager.Bind(result.Total, resetToFirstPage: resetPage);
         _page = result.Items;
+        _period.SetStart(result.OldestRaisedAt is { } oldest ? [oldest] : []);
         _grid.Rows.Clear();
         foreach (var item in _page)
         {
             var row = _grid.Rows[_grid.Rows.Add(
-                NotificationRules.SeverityLabel(item.Severity),
-                item.Title,
-                item.Message,
-                UtcClock.FormatLocalDateTime(item.RaisedAtUtc),
-                item.IsRead ? "مقروء" : "غير مقروء",
-                item.State == NotificationStates.Active ? "نشط" : "حُلّ " + UtcClock.FormatLocalDate(item.ResolvedAtUtc ?? ""))];
+                [.. Cells(item)])];
             row.Cells["Severity"].Style.ForeColor = NotificationVisuals.Accent(item.Severity);
             if (!item.IsRead)
                 foreach (var name in new[] { "Severity", "Title", "Read" })
@@ -199,11 +205,56 @@ public sealed class NotificationCenterForm : KryptonForm
         UpdateButtons();
     }
 
+    private static string[] Cells(Notification item) =>
+    [
+        NotificationRules.SeverityLabel(item.Severity),
+        item.Title,
+        item.Message,
+        UtcClock.FormatLocalDateTime(item.RaisedAtUtc),
+        item.IsRead ? "مقروء" : "غير مقروء",
+        item.State == NotificationStates.Active ? "نشط" : "حُلّ " + UtcClock.FormatLocalDate(item.ResolvedAtUtc ?? "")
+    ];
+
+    /// <summary>Every notification of the current filters, not only the page on screen.</summary>
+    public async Task<ReportTable?> BuildLogTableAsync()
+    {
+        var query = Query();
+        var filters = string.Join(" · ", new[] { _cmbState, _cmbSeverity, _cmbCategory }.Select(c => c.Text));
+        var period = "الفترة " + _period.Period.Describe();
+        var items = await _services.Notifications.RunAsync(service => service.List(_userId, query, -1));
+        return items is null ? null : new ReportTable
+        {
+            Title = "سجل الإشعارات",
+            Subtitle = $"{period} · {filters} - {_services.CurrentSettings.PharmacyName}",
+            SummaryLine = $"عدد الإشعارات: {items.Count}",
+            Landscape = true,
+            Columns = [new("المستوى", 0.7f), new("العنوان", 1.6f), new("التفاصيل", 3f), new("الوقت", 1.1f), new("القراءة", 0.8f), new("الحالة", 1f)],
+            Rows = items.Select(i => (IReadOnlyList<string>)Cells(i)).ToList()
+        };
+    }
+
+    private async Task PrintAsync()
+    {
+        try
+        {
+            if (await BuildLogTableAsync() is { } table && !IsDisposed)
+                ReportExportHelper.PrintTablePreview(table, _services.PrintContext, this);
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed)
+                AppTheme.ShowRtlMessage(this, ex.Message, "تعذرت الطباعة", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    public DateRangeFilter PeriodForTests => _period;
+
     private readonly Font _unreadFont = AppTheme.FontBold(10.5f);
 
     private void UpdateButtons()
     {
         var item = Selected;
+        _btnPrint.Enabled = _pager.TotalCount > 0;
         _btnRead.Enabled = item is { IsRead: false };
         _btnAllRead.Enabled = _page.Any(i => !i.IsRead);
         _btnOpen.Enabled = item is not null
@@ -316,7 +367,7 @@ public sealed class NotificationCenterForm : KryptonForm
         base.Dispose(disposing);
     }
 
-    private sealed record Page(int Total, IReadOnlyList<Notification> Items);
+    private sealed record Page(int Total, IReadOnlyList<Notification> Items, string? OldestRaisedAt);
 
     private sealed record Choice(string Label, object? Value)
     {

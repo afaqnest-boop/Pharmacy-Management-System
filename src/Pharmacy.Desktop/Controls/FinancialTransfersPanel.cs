@@ -20,6 +20,7 @@ public sealed class FinancialTransfersPanel : UserControl
     private readonly KryptonButton _btnNew = new() { Text = "تحويل جديد" };
     private readonly KryptonButton _btnReverse = new() { Text = "عكس التحويل" };
     private readonly KryptonButton _btnPrint = new() { Text = "طباعة السند" };
+    private readonly KryptonButton _btnPrintLog = new() { Text = "طباعة السجل" };
     private readonly ToolTip _tips = new();
     private List<FinancialTransfer> _transfers = [];
     private CapturedGridPager _pager = null!;
@@ -44,7 +45,7 @@ public sealed class FinancialTransfersPanel : UserControl
         _grid.CellFormatting += FormatRow;
         GridCopyHelper.Attach(_grid, openOnDoubleClick: true);
 
-        foreach (var btn in new[] { _btnNew, _btnReverse, _btnPrint })
+        foreach (var btn in new[] { _btnNew, _btnReverse, _btnPrint, _btnPrintLog })
             AppTheme.StyleToolbarButton(btn);
         AppTheme.StyleToolbarButton(_btnNew, emphasize: true);
 
@@ -55,6 +56,9 @@ public sealed class FinancialTransfersPanel : UserControl
             if (Selected() is { } transfer)
                 ReceiptPrinter.PrintOrPreview(PrintDocuments.Transfer(transfer, _services.PrintContext), previewOnly: true, FindForm());
         };
+
+        _btnPrintLog.Click += (_, _) => ReportExportHelper.PrintLog(this, _grid, _pager, "سجل التحويلات",
+            $"الفترة {_period.Describe()} - {_services.CurrentSettings.PharmacyName}", $"عدد التحويلات: {_transfers.Count}", _services.PrintContext);
 
         var toolbar = new FlowLayoutPanel
         {
@@ -70,7 +74,8 @@ public sealed class FinancialTransfersPanel : UserControl
         _btnNew.Margin = new Padding(8, 4, 0, 4);
         _btnReverse.Margin = new Padding(8, 4, 0, 4);
         _btnPrint.Margin = new Padding(8, 4, 0, 4);
-        toolbar.Controls.AddRange([_btnNew, _btnReverse, _btnPrint]);
+        _btnPrintLog.Margin = new Padding(8, 4, 0, 4);
+        toolbar.Controls.AddRange([_btnNew, _btnReverse, _btnPrint, _btnPrintLog]);
 
         var card = AppTheme.CreateCardPanel(new Padding(8));
         card.Dock = DockStyle.Fill;
@@ -124,6 +129,12 @@ public sealed class FinancialTransfersPanel : UserControl
 
         _summary.Text = $"\u200Fالتحويلات بين الحسابات المالية · {_transfers.Count} حركة · {_period.Describe()}";
         UpdateButtons();
+    }
+
+    public bool ShowTransfer(string transferId)
+    {
+        RefreshData();
+        return AttentionFlash.Row(_grid, _pager, _transfers.FindIndex(t => t.Id == transferId));
     }
 
     /// <summary>One amount, or what went out and what came in when the currencies differ.</summary>
@@ -190,6 +201,7 @@ public sealed class FinancialTransfersPanel : UserControl
         var selected = Selected();
         _btnNew.Enabled = canTransfer;
         _btnPrint.Enabled = selected is not null;
+        _btnPrintLog.Enabled = _transfers.Count > 0;
         _btnReverse.Enabled = canTransfer && selected is { IsReversal: false, IsReversed: false };
         _tips.SetToolTip(_btnReverse, selected switch
         {

@@ -23,10 +23,17 @@ public sealed class CustomerAccountForm : KryptonForm
     private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
     private readonly Panel _payBar = new();
     private readonly Panel _footer = new();
+    private readonly PharmacyTabHost _tabs = new() { Dock = DockStyle.Fill };
     private CustomerAccount _account = new();
     private CapturedGridPager _salesPager = null!;
     private CapturedGridPager _outstandingPager = null!;
     private CapturedGridPager _paymentsPager = null!;
+    private readonly DateRangeFilter _invoicesPeriod;
+    private readonly DateRangeFilter _paymentsPeriod;
+    private readonly KryptonButton _btnPrintInvoices;
+    private readonly KryptonButton _btnPrintOutstanding;
+    private readonly KryptonButton _btnPrintPayments;
+    private List<SalePayment> _shownPayments = [];
 
     public CustomerAccountForm(AppServices services, string customerId)
     {
@@ -54,7 +61,7 @@ public sealed class CustomerAccountForm : KryptonForm
         };
         PopupStyle.AutoHeight(_lblSummary);
 
-        var tabs = new PharmacyTabHost { Dock = DockStyle.Fill };
+        var tabs = _tabs;
 
         _gridSales = CreateGrid();
         _gridSales.Columns.Add("Inv", "رقم الفاتورة");
@@ -85,10 +92,14 @@ public sealed class CustomerAccountForm : KryptonForm
         FitActionButton(_btnPay, 40, minWidth: 260);
         _btnPay.Click += (_, _) => CollectPayment();
         _payBar.Controls.Add(_btnPay);
+        _btnPrintOutstanding = PopupStyle.Button("طباعة المستحقات", () => PrintLog(_gridOutstanding, _outstandingPager, "الفواتير المستحقة", null));
+        _btnPrintOutstanding.Size = new Size(TextRenderer.MeasureText(_btnPrintOutstanding.Text, AppTheme.FontBold(10.5f)).Width + 44, 40);
+        _payBar.Controls.Add(_btnPrintOutstanding);
         _payBar.Resize += (_, _) =>
         {
             _btnPay.Top = (_payBar.ClientSize.Height - _btnPay.Height) / 2;
             _btnPay.Left = _payBar.ClientSize.Width - _payBar.Padding.Right - _btnPay.Width;
+            _btnPrintOutstanding.Location = new Point(_payBar.Padding.Left, _btnPay.Top);
         };
         outstandingHost.Controls.Add(_gridOutstanding);
         _outstandingPager = CapturedGridPager.Attach(outstandingHost, _gridOutstanding, hideWhenSinglePage: true);
@@ -107,6 +118,14 @@ public sealed class CustomerAccountForm : KryptonForm
         _salesPager = CapturedGridPager.Attach(salesHost, _gridSales, hideWhenSinglePage: true);
         var paymentsHost = WrapGrid(_gridPayments);
         _paymentsPager = CapturedGridPager.Attach(paymentsHost, _gridPayments, hideWhenSinglePage: true);
+        _btnPrintInvoices = PopupStyle.Button("طباعة السجل", () => PrintLog(_gridSales, _salesPager, "سجل المبيعات", _invoicesPeriod));
+        _invoicesPeriod = new DateRangeFilter("الكل", _btnPrintInvoices);
+        _invoicesPeriod.RangeChanged += (_, _) => ShowInvoices();
+        salesHost.Controls.Add(_invoicesPeriod);
+        _btnPrintPayments = PopupStyle.Button("طباعة السجل", () => PrintLog(_gridPayments, _paymentsPager, "سجل الدفعات", _paymentsPeriod));
+        _paymentsPeriod = new DateRangeFilter("الكل", _btnPrintPayments);
+        _paymentsPeriod.RangeChanged += (_, _) => ShowPayments();
+        paymentsHost.Controls.Add(_paymentsPeriod);
         var statementPanel = new PartyStatementPanel(_services, supplier: false, _customerId);
         tabs.AddPage("كل المبيعات", salesHost);
         tabs.AddPage("الفواتير المستحقة", outstandingHost);
@@ -114,7 +133,7 @@ public sealed class CustomerAccountForm : KryptonForm
         tabs.AddPage("كشف الحساب", statementPanel);
         tabs.UseDialogLayout();
         // The receipt button belongs to the payments tab.
-        paymentsHost.VisibleChanged += (_, _) => _btnPrintPayment.Visible = paymentsHost.Visible && _account.Payments.Count > 0;
+        paymentsHost.VisibleChanged += (_, _) => _btnPrintPayment.Visible = paymentsHost.Visible && _shownPayments.Count > 0;
         PopupStyle.PrepareGrid(_gridSales, openOnDoubleClick: false);
         PopupStyle.PrepareGrid(_gridOutstanding, openOnDoubleClick: true);
         PopupStyle.PrepareGrid(_gridPayments, openOnDoubleClick: true);
@@ -167,6 +186,13 @@ public sealed class CustomerAccountForm : KryptonForm
 
         LoadAccount();
     }
+
+    /// <summary>Call before showing the window: it opens on the payments, at this one.</summary>
+    public void HighlightPayment(string paymentId) => Shown += (_, _) =>
+    {
+        _tabs.SelectPage(2);
+        AttentionFlash.Row(_gridPayments, _paymentsPager, _shownPayments.FindIndex(p => p.Id == paymentId));
+    };
 
     private static KryptonDataGridView CreateGrid()
     {
@@ -243,19 +269,6 @@ public sealed class CustomerAccountForm : KryptonForm
                 ? $"\nالدين الافتتاحي المتبقي: {Money.Format(opening.RemainingMinor, cur)}"
                 : ""));
 
-        _gridSales.Rows.Clear();
-        foreach (var s in _account.Sales)
-        {
-            _gridSales.Rows.Add(
-                s.InvoiceNumber,
-                UtcClock.FormatLocalDateTime(s.SaleDateUtc),
-                Money.Format(s.NetTotalMinor, cur),
-                Money.Format(s.PaidAmountMinor, cur),
-                Money.Format(s.CollectibleRemainingMinor, cur),
-                SalePaymentRules.DescribePaymentStatus(s.PaymentStatus));
-            _gridSales.Rows[^1].Tag = s.Id;
-        }
-
         _gridOutstanding.Rows.Clear();
         var openingDebt = _account.OpeningDebt;
         if (openingDebt is not null && openingDebt.RemainingMinor > 0)
@@ -283,8 +296,40 @@ public sealed class CustomerAccountForm : KryptonForm
             _gridOutstanding.Rows[^1].Tag = "sale";
         }
 
+        ShowGrid(_gridOutstanding, _outstandingPager);
+        _btnPrintOutstanding.Enabled = _outstandingPager.TotalCount > 0;
+        _invoicesPeriod.SetStart(_account.Sales.Select(s => s.SaleDateUtc));
+        _paymentsPeriod.SetStart(_account.Payments.Select(p => p.PaidAtUtc));
+        ShowInvoices();
+        ShowPayments();
+    }
+
+    private void ShowInvoices()
+    {
+        var cur = _services.CurrentSettings.CurrencySymbol;
+        _gridSales.Rows.Clear();
+        foreach (var s in _account.Sales.Where(s => _invoicesPeriod.Contains(s.SaleDateUtc)))
+        {
+            _gridSales.Rows.Add(
+                s.InvoiceNumber,
+                UtcClock.FormatLocalDateTime(s.SaleDateUtc),
+                Money.Format(s.NetTotalMinor, cur),
+                Money.Format(s.PaidAmountMinor, cur),
+                Money.Format(s.CollectibleRemainingMinor, cur),
+                SalePaymentRules.DescribePaymentStatus(s.PaymentStatus));
+            _gridSales.Rows[^1].Tag = s.Id;
+        }
+
+        ShowGrid(_gridSales, _salesPager);
+        _btnPrintInvoices.Enabled = _salesPager.TotalCount > 0;
+    }
+
+    private void ShowPayments()
+    {
+        var cur = _services.CurrentSettings.CurrencySymbol;
+        _shownPayments = _account.Payments.Where(p => _paymentsPeriod.Contains(p.PaidAtUtc)).ToList();
         _gridPayments.Rows.Clear();
-        foreach (var p in _account.Payments)
+        foreach (var p in _shownPayments)
         {
             var alloc = string.Join("، ", p.Allocations.Select(a =>
                 $"{a.SaleInvoiceNumber ?? a.SaleId}: {Money.Format(a.AmountMinor, cur)}"));
@@ -299,21 +344,28 @@ public sealed class CustomerAccountForm : KryptonForm
             _gridPayments.Rows[^1].Tag = p.Id;
         }
 
-        foreach (var grid in new[] { _gridSales, _gridOutstanding, _gridPayments })
-        {
-            foreach (DataGridViewColumn col in grid.Columns)
-            {
-                col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-                col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
-            }
-        }
+        ShowGrid(_gridPayments, _paymentsPager, "Account", "Alloc", "Notes");
+        _btnPrintPayments.Enabled = _shownPayments.Count > 0;
+        _btnPrintPayment.Visible = _gridPayments.Visible && _shownPayments.Count > 0;
+    }
 
-        PopupStyle.FitColumns(_gridSales);
-        PopupStyle.FitColumns(_gridOutstanding);
-        PopupStyle.FitColumns(_gridPayments, "Account", "Alloc", "Notes");
-        _salesPager.Capture(resetPage: true);
-        _outstandingPager.Capture(resetPage: true);
-        _paymentsPager.Capture(resetPage: true);
+    private static void ShowGrid(KryptonDataGridView grid, CapturedGridPager pager, params string[] textColumns)
+    {
+        foreach (DataGridViewColumn col in grid.Columns)
+        {
+            col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        }
+        PopupStyle.FitColumns(grid, textColumns);
+        pager.Capture(resetPage: true);
+    }
+
+    private void PrintLog(DataGridView grid, CapturedGridPager pager, string title, DateRangeFilter? period)
+    {
+        var party = _account.Customer;
+        var dates = period is null ? "حتى " + DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "الفترة " + period.Period.Describe();
+        ReportExportHelper.PrintLog(this, grid, pager, $"{title} - {HumanIdRules.FormatNameWithCode(party.Name, party.Code)}",
+            $"{dates} - {_services.CurrentSettings.PharmacyName}", $"عدد السجلات: {pager.TotalCount}", _services.PrintContext);
     }
 
     private void OpenSelectedSale(KryptonDataGridView grid)

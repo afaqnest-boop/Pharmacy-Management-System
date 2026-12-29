@@ -1,6 +1,8 @@
+using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Search;
+using Pharmacy.Core.Security;
 using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
@@ -58,12 +60,12 @@ public sealed partial class MainForm
         }
     }
 
-    private void ShowSearchMessage(string message)
+    private void ShowSearchMessage(string message, string title = "بحث شامل")
     {
         if (SearchMessageForTests is not null)
             SearchMessageForTests(message);
         else
-            AppTheme.ShowRtlMessage(this, message, "بحث شامل", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            AppTheme.ShowRtlMessage(this, message, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     /// <summary>Set by tests, so that no message box waits for a click.</summary>
@@ -90,8 +92,13 @@ public sealed partial class MainForm
 
         var id = result.Id;
         var section = SearchCatalog.Find(id)?.Section ?? -1;
+        if (result.Kind == SearchKinds.Action)
+            return SearchCatalog.Find(id) is { } action && RunSearchAction(action);
         switch (_screens[result.Screen])
         {
+            case PurchasesControl purchases when section >= 0:
+                purchases.ShowTab(section);
+                return true;
             case InventoryControl inventory when result.Kind == SearchKinds.Batch:
                 return _services.Search.FindBatchMedicine(userId, id) is { } medicineId && inventory.ShowMedicine(medicineId, id);
             case InventoryControl inventory when result.Kind == SearchKinds.Medicine:
@@ -152,10 +159,55 @@ public sealed partial class MainForm
         }
     }
 
-    /// <summary>Vouchers, transfers and journal entries have no window of their own, and their screens list one period.</summary>
-    private bool ShowRecordFields(GlobalSearchResult result, string title)
+    /// <summary>Presses the button of the screen itself, so its own checks and messages apply.</summary>
+    private bool RunSearchAction(SearchDestination action)
     {
-        var fields = _services.Search.DescribeRecord(_services.RequireUserId(), result.Kind, result.Id, _services.CurrentSettings.CurrencySymbol);
+        if (!GlobalSearchRules.CanSee(_services.CurrentUser, action))
+            throw new UnauthorizedAccessException(AccessPolicy.DeniedMessage);
+        var screen = _screens[action.Screen];
+        if (action.Section >= 0)
+        {
+            switch (screen)
+            {
+                case AccountingControl accounting: accounting.ShowTab(action.Section); break;
+                case SettingsControl settings: settings.ShowTab(action.Section); break;
+                case PurchasesControl purchases: purchases.ShowTab(action.Section); break;
+            }
+        }
+        if (action.Button is null)
+            return true;
+
+        var button = FindButton(screen, action.Button);
+        if (button is not { Enabled: true })
+            throw new InvalidOperationException($"«{action.Title}» غير متاحة الآن.");
+        if (SearchActionForTests is not null)
+            SearchActionForTests(button);
+        else
+            button.PerformClick();
+        return true;
+    }
+
+    private static KryptonButton? FindButton(Control parent, string text)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            if (child is KryptonButton button && button.Text.Trim('\u200F') == text)
+                return button;
+            if (FindButton(child, text) is { } inside)
+                return inside;
+        }
+        return null;
+    }
+
+    /// <summary>Set by tests instead of the click, which would open a dialog and wait.</summary>
+    public Action<KryptonButton>? SearchActionForTests;
+
+    /// <summary>Vouchers, transfers and journal entries have no window of their own, and their screens list one period.</summary>
+    private bool ShowRecordFields(GlobalSearchResult result, string title) => ShowRecordFields(result.Kind, result.Id, title);
+
+    private bool ShowRecordFields(string kind, string id, string title)
+    {
+        var fields = _services.Search.DescribeRecord(_services.RequireUserId(), kind, id, _services.CurrentSettings.CurrencySymbol);
         if (fields.Count == 0)
             return false;
         using var dialog = new GridRowDetailDialog(fields.Select(f => new GridField(f.Header, f.Value)).ToList()) { Text = title };

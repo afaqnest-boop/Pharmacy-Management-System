@@ -12,10 +12,10 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
 {
     private readonly AppServices _services;
 
-    private readonly KryptonDateTimePicker _dtFromDate;
-    private readonly KryptonDateTimePicker _tmFromTime;
-    private readonly KryptonDateTimePicker _dtToDate;
-    private readonly KryptonDateTimePicker _tmToTime;
+    private readonly WesternDateField _dtFromDate;
+    private readonly WesternTimeField _tmFromTime;
+    private readonly WesternDateField _dtToDate;
+    private readonly WesternTimeField _tmToTime;
     private readonly ReportTypeChooser _reportType;
     private readonly Panel _typeHost;
     private readonly Label _typeCaption;
@@ -160,22 +160,19 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         var monthStart = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
         var dayEndTime = new DateTime(DateTime.Today.Year, DateTime.Today.Month, DateTime.Today.Day, 23, 59, 0);
 
-        // Wider so the date text, including a culture long date, clears the drop button.
-        var dateW = 188;
-        var timeW = 124;
         var labelW = 78;
         const int periodGap = 8;
         var pickerH = AppTheme.InputHeight();
         EnsureWesternDigitCulture();
 
-        _dtFromDate = CreateReportDatePicker(monthStart, dateW, pickerH);
-        _tmFromTime = CreateReportTimePicker(monthStart, timeW, pickerH);
-        _dtToDate = CreateReportDatePicker(DateTime.Today, dateW, pickerH);
-        _tmToTime = CreateReportTimePicker(dayEndTime, timeW, pickerH);
-        dateW = Math.Max(dateW, Math.Max(_dtFromDate.Width, _dtToDate.Width));
-        timeW = Math.Max(timeW, Math.Max(_tmFromTime.Width, _tmToTime.Width));
-        labelW = Math.Max(labelW, TextRenderer.MeasureText("إلى تاريخ", AppTheme.FontBold(10f)).Width + 16);
-        var periodPickerH = Math.Max(pickerH, Math.Max(_dtFromDate.Height, _dtToDate.Height));
+        _dtFromDate = new WesternDateField { Value = monthStart };
+        _tmFromTime = new WesternTimeField { Value = monthStart };
+        _dtToDate = new WesternDateField { Value = DateTime.Today };
+        _tmToTime = new WesternTimeField { Value = dayEndTime };
+        var dateW = _dtFromDate.Width;
+        var timeW = _tmFromTime.Width;
+        // Room for the side padding every label gets; without it the second word wraps out of sight.
+        labelW = Math.Max(labelW, TextRenderer.MeasureText("إلى تاريخ", AppTheme.FontBold(10f)).Width + 36);
 
         // RightToLeft=Yes → column 0 is physical right. Same geometry for both rows.
         var periodTable = new TableLayoutPanel
@@ -194,8 +191,8 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         periodTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, dateW + periodGap));
         periodTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, labelW));
         periodTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, timeW + periodGap));
-        periodTable.RowStyles.Add(new RowStyle(SizeType.Absolute, periodPickerH + 10));
-        periodTable.RowStyles.Add(new RowStyle(SizeType.Absolute, periodPickerH + 10));
+        periodTable.RowStyles.Add(new RowStyle(SizeType.Absolute, pickerH + 10));
+        periodTable.RowStyles.Add(new RowStyle(SizeType.Absolute, pickerH + 10));
 
         void AddPeriodCell(Control control, int col, int row, int cellW)
         {
@@ -224,7 +221,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         var periodRow = new Panel
         {
             Dock = DockStyle.Top,
-            Height = (periodPickerH + 10) * 2 + 8,
+            Height = (pickerH + 10) * 2 + 8,
             BackColor = Color.White,
             RightToLeft = RightToLeft.Yes,
             Padding = Padding.Empty
@@ -793,114 +790,6 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         public string Id { get; } = id;
         public string DisplayName { get; } = displayName;
         public override string ToString() => DisplayName;
-    }
-
-    private static KryptonDateTimePicker CreateReportDatePicker(DateTime value, int width, int height)
-    {
-        var picker = new KryptonDateTimePicker
-        {
-            Format = DateTimePickerFormat.Custom,
-            CustomFormat = "yyyy/MM/dd",
-            Value = value.Date,
-            ShowUpDown = false,
-            Width = width,
-            Height = height
-        };
-        StyleReportPeriodPicker(picker, "yyyy/MM/dd", width, height, showUpDown: false);
-        WireLatinDisplayWhileIdle(picker, "yyyy/MM/dd");
-        return picker;
-    }
-
-    /// <summary>Hour and minute picker, also used by the accounting screen period.</summary>
-    internal static KryptonDateTimePicker CreateReportTimePicker(DateTime value, int width, int height)
-    {
-        var picker = new KryptonDateTimePicker
-        {
-            Format = DateTimePickerFormat.Custom,
-            CustomFormat = "HH:mm",
-            Value = value,
-            ShowUpDown = true,
-            Width = width,
-            Height = height
-        };
-        StyleReportPeriodPicker(picker, "HH:mm", width, height, showUpDown: true);
-        WireLatinDisplayWhileIdle(picker, "HH:mm");
-        return picker;
-    }
-
-    /// <summary>
-    /// Shared chrome: LTR field, centered value, padding clears drop/spin button.
-    /// </summary>
-    private static void StyleReportPeriodPicker(
-        KryptonDateTimePicker picker,
-        string customFormat,
-        int width,
-        int height,
-        bool showUpDown)
-    {
-        AppTheme.StyleDate(picker);
-        picker.RightToLeft = RightToLeft.No;
-        picker.Format = DateTimePickerFormat.Custom;
-        picker.CustomFormat = customFormat;
-        picker.ShowUpDown = showUpDown;
-        picker.StateCommon.Content.TextH = PaletteRelativeAlign.Center;
-        picker.StateCommon.Content.Padding = showUpDown
-            ? new Padding(10, 6, 30, 6)
-            : new Padding(10, 6, 34, 6);
-        var minW = showUpDown
-            ? TextRenderer.MeasureText("23:59", picker.StateCommon.Content.Font ?? AppTheme.FontRegular(10.5f)).Width + 64
-            : picker.MinimumSize.Width;
-        var fittedW = Math.Max(width, minW);
-        var fittedH = Math.Max(height, picker.MinimumSize.Height);
-        picker.MinimumSize = new Size(fittedW, fittedH);
-        picker.MaximumSize = new Size(0, 0);
-        picker.Size = new Size(fittedW, fittedH);
-    }
-
-    /// <summary>
-    /// While idle: show InvariantCulture quoted text (pure 0-9, no 202٤ mix).
-    /// While focused / calendar open / spinning: restore real pattern so the user can edit.
-    /// </summary>
-    private static void WireLatinDisplayWhileIdle(KryptonDateTimePicker picker, string pattern)
-    {
-        var calendarOpen = false;
-
-        void ShowLatin()
-        {
-            var text = picker.Value.ToString(pattern, System.Globalization.CultureInfo.InvariantCulture);
-            var next = "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'";
-            if (!string.Equals(picker.CustomFormat, next, StringComparison.Ordinal))
-                picker.CustomFormat = next;
-        }
-
-        void ShowEditable()
-        {
-            if (!string.Equals(picker.CustomFormat, pattern, StringComparison.Ordinal))
-                picker.CustomFormat = pattern;
-        }
-
-        ShowLatin();
-        picker.GotFocus += (_, _) => ShowEditable();
-        picker.LostFocus += (_, _) =>
-        {
-            if (!calendarOpen)
-                ShowLatin();
-        };
-        picker.DropDown += (_, _) =>
-        {
-            calendarOpen = true;
-            ShowEditable();
-        };
-        picker.CloseUp += (_, _) =>
-        {
-            calendarOpen = false;
-            ShowLatin();
-        };
-        picker.ValueChanged += (_, _) =>
-        {
-            if (!picker.Focused && !calendarOpen)
-                ShowLatin();
-        };
     }
 
     /// <summary>

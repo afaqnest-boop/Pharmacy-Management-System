@@ -34,9 +34,11 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnReverse = new() { Text = "عكس سند" };
     private readonly KryptonButton _btnExport = new() { Text = "تصدير CSV" };
     private readonly KryptonButton _btnPrint = new() { Text = "طباعة الكشف" };
+    private readonly DateRangeFilter _period = new("آخر 30 يوماً");
     private readonly Panel _header;
     private CapturedGridPager _pager = null!;
     private string _statementSummary = "";
+    private List<CashStatementRow> _statementRows = [];
 
     public CashboxControl(AppServices services)
     {
@@ -83,6 +85,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
             if (!_fillingBoxes)
                 ShowStatement();
         };
+        _period.RangeChanged += (_, _) => ShowStatement();
         _btnOpen.Click += (_, _) => OpenWizard();
         _btnReceipt.Click += (_, _) => OpenVoucher(CashVoucherTypes.Receipt);
         _btnPayment.Click += (_, _) => OpenVoucher(CashVoucherTypes.Payment);
@@ -130,6 +133,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         HighlightOpenButton(!snap.IsOpened);
         _btnTransfer.Enabled = FinancialTransferService.CanTransfer(_services.CurrentUser);
 
+        _period.SetStart(DateTime.Today.AddDays(-30), DateTime.Today);
         ShowStatement();
         FitStatusWidth();
     }
@@ -158,6 +162,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
     }
 
     public string? StatementCurrencyForTests => ForeignBox?.CurrencyCode;
+    public DateRangeFilter PeriodForTests => _period;
     public string StatementSummaryForTests => _statementSummary;
     public void SelectBoxForTests(string financialAccountId) => SelectBox(financialAccountId);
 
@@ -165,8 +170,9 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
 
     private void ShowStatement()
     {
-        var statement = _services.Cashbox.GetStatement(ReportPeriod.Days(DateTime.Today.AddDays(-30), DateTime.Today), ForeignBox?.Id);
+        var statement = _services.Cashbox.GetStatement(_period.Period, ForeignBox?.Id);
         var cur = statement.CurrencyCode ?? _services.CurrentSettings.CurrencySymbol;
+        _statementRows = statement.Rows;
         _grid.DataSource = statement.Rows.Select(r => new
         {
             التاريخ = "\u202A" + UtcClock.FormatLocalDateTime(r.EntryDateUtc) + "\u202C",
@@ -184,6 +190,25 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         AlignStatementColumns();
         ShowEmptyState(_pager.TotalCount == 0);
     }
+
+    /// <summary>Looks in the statement of every box. False for an older voucher or one that did not move cash.</summary>
+    public bool ShowVoucher(string voucherId)
+    {
+        _period.Reset();
+        RefreshData();
+        for (var box = 0; box < _box.Items.Count; box++)
+        {
+            _box.SelectedIndex = box;
+            var index = _statementRows.FindIndex(r => r.SourceType == JournalSourceTypes.CashVoucher && r.SourceId == voucherId);
+            if (AttentionFlash.Row(_grid, _pager, index))
+                return true;
+        }
+        _box.SelectedIndex = 0;
+        return false;
+    }
+
+    /// <summary>The balance, or the line that says the cashbox was never opened.</summary>
+    public void HighlightState() => AttentionFlash.Figure(_services.Cashbox.GetSnapshot().IsOpened ? _lblBalance : _lblStatus);
 
     private Panel BuildHeader()
     {
@@ -289,6 +314,8 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         _box.Visible = false;
         admin.Controls.Add(_box);
 
+        _period.BackColor = AppTheme.CanvasBg;
+        toolbar.Controls.Add(_period);
         toolbar.Controls.Add(admin);
         toolbar.Controls.Add(operations);
         return toolbar;
@@ -396,12 +423,9 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
 
     private void PrintStatement()
     {
-        var from = DateTime.Today.AddDays(-30);
-        var to = DateTime.Today;
-        var subtitle = $"الفترة من {from:yyyy-MM-dd} إلى {to:yyyy-MM-dd} - {_services.CurrentSettings.PharmacyName}";
-        _pager.ShowAll();
-        try { ReportExportHelper.PrintGridPreview(_grid, ForeignBox is { } box ? "كشف " + PaymentAccountUi.Label(box) : "كشف الصندوق", subtitle, _statementSummary, _services.PrintContext, FindForm()); }
-        finally { _pager.ShowPage(); }
+        var title = ForeignBox is { } box ? "كشف " + PaymentAccountUi.Label(box) : "كشف الصندوق";
+        var subtitle = $"الفترة {_period.Period.Describe()} - {_services.CurrentSettings.PharmacyName}";
+        ReportExportHelper.PrintLog(this, _grid, _pager, title, subtitle, _statementSummary, _services.PrintContext);
     }
 
     private void OpenWizard()
@@ -418,6 +442,8 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(FindForm()) == DialogResult.OK && dlg.PostedVoucher is not null)
             ReceiptPrinter.PrintOrPreviewCashVoucher(CashVoucherReceiptDocument.From(dlg.PostedVoucher), _services.CurrentSettings, previewOnly: true, FindForm());
+        if (dlg.PostedVoucher is not null && _period.Period.To.Date < DateTime.Today)
+            _period.Reset();
         RefreshData();
         // Leave the new voucher in view: the statement moves to the box it was recorded on.
         if (dlg.PostedVoucher is { PaymentMethod: PaymentMethods.Cash } posted)

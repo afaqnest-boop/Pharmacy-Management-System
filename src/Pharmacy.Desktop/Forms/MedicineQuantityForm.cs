@@ -2,6 +2,7 @@ using System.Globalization;
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -26,7 +27,7 @@ public sealed class MedicineQuantityForm : KryptonForm
     private readonly Label _lblNotes = new();
     private readonly KryptonComboBox _cmbBatch = new();
     private readonly KryptonTextBox _txtBatch = new();
-    private readonly KryptonDateTimePicker _dtExpiry = new();
+    private readonly WesternDateField _dtExpiry = new();
     private readonly KryptonNumericUpDown _numNewQty = new();
     private readonly KryptonTextBox _txtNotes = new();
     private readonly KryptonButton _btnSave = new() { Text = "حفظ الكمية" };
@@ -80,7 +81,6 @@ public sealed class MedicineQuantityForm : KryptonForm
         }
         _txtBatch.Text = $"B-{DateTime.Today:yyyyMM}";
 
-        AppTheme.StyleDate(_dtExpiry);
         _dtExpiry.Value = DateTime.Today.AddYears(1);
 
         _numNewQty.Minimum = 0;
@@ -256,9 +256,8 @@ public sealed class MedicineQuantityForm : KryptonForm
             field.Visible = true;
             label.SetBounds(x, y, w, labelH);
             y += labelH + gapLabelField;
-            var h = field is KryptonDateTimePicker ? Math.Max(inputH, field.Height) : inputH;
-            field.SetBounds(x, y, w, h);
-            y += h + gapFields;
+            field.SetBounds(x, y, w, inputH);
+            y += inputH + gapFields;
         }
 
         Place(_lblBatch, _cmbBatch);

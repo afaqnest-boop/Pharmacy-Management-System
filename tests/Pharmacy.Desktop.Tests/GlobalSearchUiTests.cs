@@ -332,12 +332,57 @@ public sealed class GlobalSearchUiTests
         Run(services =>
         {
             using var main = Show(services);
+            var pressed = new List<string>();
+            var unavailable = new List<string>();
+            main.SearchActionForTests = button => pressed.Add(button.Text);
+            main.SearchMessageForTests = unavailable.Add;
             // «My shift» opens only for a cashier on shifts.
             foreach (var destination in SearchCatalog.All.Where(d => d.Screen != AppNavKeys.MyShift))
             {
                 main.OpenSearchResultForTests(Result(destination.Kind, destination.Id) with { Screen = destination.Screen });
                 Assert.Equal(destination.Screen, main.ActiveScreenForTests);
             }
+            // The cashbox is set up only once, so that button alone may be off. A renamed button would show up here.
+            Assert.All(unavailable, message => Assert.Contains("تهيئة الصندوق", message));
+            Assert.Equal(SearchCatalog.All.Count(d => d.Button is not null), pressed.Count + unavailable.Count);
+            main.Close();
+        });
+    }
+
+    [Fact]
+    public void Operations_AreFoundByEverydayWords_AndOpenTheirWindow()
+    {
+        Run(services =>
+        {
+            string First(string text) => Assert.Single(Find(services, text, SearchKinds.Action).Groups).Results[0].Title;
+            Assert.Equal("أسعار الصرف", First("سعر الصرف"));
+            Assert.Equal("سند قبض", First("سند قبض"));
+            Assert.Equal("إضافة عميل", First("عميل جديد"));
+            Assert.Equal("تنبيه الخصم", First("حد الخصم"));
+            using var main = Show(services);
+            OpenDialog(main, services, SearchKinds.Action, "عميل جديد");
+            OpenDialog(main, services, SearchKinds.Action, "سعر الصرف");
+            Assert.Equal(AppNavKeys.Accounting, main.ActiveScreenForTests);
+            main.Close();
+        });
+    }
+
+    [Fact]
+    public void Operation_IsRefused_ForAUserWhoMayNotCarryItOut()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            services.CurrentUser = services.Users.Create("box", "1234", "كاشير", UserRoles.Cashier, allowedTabs: AppNavKeys.Cashbox, actingUserId: admin.Id);
+            using var main = Show(services);
+            Assert.Empty(Find(services, "سند صرف", SearchKinds.Action).Groups);
+            Assert.Empty(Find(services, "سعر الصرف", SearchKinds.Action).Groups);
+            var messages = new List<string>();
+            main.SearchMessageForTests = messages.Add;
+            main.SearchActionForTests = _ => Assert.Fail("pressed");
+            var payment = SearchCatalog.All.First(d => d.Title == "سند صرف");
+            main.OpenSearchResultForTests(Result(SearchKinds.Action, payment.Id) with { Screen = payment.Screen });
+            Assert.Equal([Pharmacy.Core.Security.AccessPolicy.DeniedMessage], messages);
             main.Close();
         });
     }

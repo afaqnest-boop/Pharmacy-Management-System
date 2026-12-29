@@ -4,6 +4,7 @@ using Pharmacy.Core.Common;
 using Pharmacy.Core.Sales;
 using Pharmacy.Data.Services;
 using Pharmacy.Desktop.Forms;
+using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
 
@@ -24,9 +25,11 @@ public sealed class FinancialAccountsPanel : UserControl
     private readonly KryptonButton _btnDeactivate = new() { Text = "إيقاف" };
     private readonly KryptonButton _btnTransfer = new() { Text = "تحويل بين الحسابات" };
     private readonly KryptonButton _btnRates = new() { Text = "أسعار الصرف" };
+    private readonly KryptonButton _btnPrintHistory = new() { Text = "طباعة الكشف" };
     private readonly KryptonCheckBox _chkInactive = new() { Text = "إظهار الموقوفة" };
     private readonly ToolTip _tips = new();
     private List<FinancialAccount> _accounts = [];
+    private ReportPeriod? _period;
     private bool _loading;
     private CapturedGridPager _accountsPager = null!;
     private CapturedGridPager _historyPager = null!;
@@ -49,7 +52,7 @@ public sealed class FinancialAccountsPanel : UserControl
         _accountsGrid.CellFormatting += FormatInactiveRow;
         ConfigureGrid(_historyGrid);
 
-        foreach (var btn in new[] { _btnNew, _btnEdit, _btnDeactivate, _btnTransfer, _btnRates })
+        foreach (var btn in new[] { _btnNew, _btnEdit, _btnDeactivate, _btnTransfer, _btnRates, _btnPrintHistory })
             AppTheme.StyleToolbarButton(btn);
         AppTheme.StyleToolbarButton(_btnNew, emphasize: true);
         AppTheme.StyleCheck(_chkInactive, 10f);
@@ -64,6 +67,7 @@ public sealed class FinancialAccountsPanel : UserControl
             using var form = new SaleRatesForm(_services);
             form.ShowDialog(FindForm());
         };
+        _btnPrintHistory.Click += (_, _) => PrintHistory();
         _chkInactive.CheckedChanged += (_, _) => RefreshData();
 
         var toolbar = new FlowLayoutPanel
@@ -79,7 +83,18 @@ public sealed class FinancialAccountsPanel : UserControl
         toolbar.Controls.AddRange([_btnNew, _btnEdit, _btnDeactivate, _btnTransfer, _btnRates, _chkInactive]);
 
         var accountsCard = BuildSection(_accountsSummary, _accountsGrid, toolbar);
-        var historyCard = BuildSection(_historyTitle, _historyGrid, null);
+        var historyBar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = _btnPrintHistory.Height + 10,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            BackColor = Color.White,
+            Padding = new Padding(0, 2, 0, 4),
+            RightToLeft = RightToLeft.No
+        };
+        historyBar.Controls.Add(_btnPrintHistory);
+        var historyCard = BuildSection(_historyTitle, _historyGrid, historyBar);
         _accountsPager = CapturedGridPager.Attach(accountsCard, _accountsGrid);
         _historyPager = CapturedGridPager.Attach(historyCard, _historyGrid);
         _accountsPager.PageChanged += (_, _) =>
@@ -105,6 +120,13 @@ public sealed class FinancialAccountsPanel : UserControl
         layout.Controls.Add(historyCard, 0, 1);
         Controls.Add(layout);
         GridPageScrollHost.Wrap(this, null, _accountsGrid, _historyGrid);
+    }
+
+    /// <summary>Uses the accounting screen period instead of a second date bar. Without one the whole history is listed.</summary>
+    public void SetPeriod(ReportPeriod period)
+    {
+        _period = period;
+        LoadHistory();
     }
 
     public void RefreshData()
@@ -260,7 +282,7 @@ public sealed class FinancialAccountsPanel : UserControl
         if (_accounts.All(a => a.Id != accountId))
             _chkInactive.Checked = true;
         RefreshAndSelect(accountId);
-        return SelectedAccount()?.Id == accountId;
+        return AttentionFlash.Row(_accountsGrid, _accountsPager, _accounts.FindIndex(a => a.Id == accountId));
     }
 
     public string? SelectedAccountIdForTests => SelectedAccount()?.Id;
@@ -302,11 +324,14 @@ public sealed class FinancialAccountsPanel : UserControl
             _historyGrid.Rows.Clear();
             _historyPager.Capture(resetPage: true);
             _historyTitle.Text = "\u200Fكشف الحساب";
+            _btnPrintHistory.Enabled = false;
             return;
         }
 
         var cur = _services.CurrentSettings.CurrencySymbol;
-        var lines = _services.FinancialAccounts.GetHistory(user, account.Id);
+        var lines = _period is null
+            ? _services.FinancialAccounts.GetHistory(user, account.Id)
+            : _services.FinancialAccounts.GetHistory(user, account.Id, _period);
         string Side(LedgerLineRow row, long baseMinor) => account.IsForeign
             ? Money.Format(baseMinor > 0 ? Math.Abs(row.ForeignMinor) : 0, account.CurrencyCode)
             : Money.Format(baseMinor, cur);
@@ -325,9 +350,19 @@ public sealed class FinancialAccountsPanel : UserControl
         if (_historyGrid.Columns["القيمة_الدفترية"] is { } book)
             book.Visible = account.IsForeign;
         _historyPager.Capture(resetPage: true);
+        _btnPrintHistory.Enabled = lines.Count > 0;
         var shortCode = string.IsNullOrWhiteSpace(account.Code) ? "" : $"{account.Code} · ";
         _historyTitle.Text = "\u200Fكشف حساب: " + account.NameAr + " (" + shortCode + FinancialAccountRules.DisplayCode(account.AccountCode) + ")"
-            + (account.IsActive ? "" : " · موقوف") + " · " + lines.Count + " حركة";
+            + (account.IsActive ? "" : " · موقوف") + " · " + lines.Count + " حركة" + (_period is null ? "" : " · " + _period.Describe());
+    }
+
+    private void PrintHistory()
+    {
+        if (SelectedAccount() is not { } account)
+            return;
+        var period = _period is null ? "كل الحركات" : "الفترة " + _period.Describe();
+        ReportExportHelper.PrintLog(this, _historyGrid, _historyPager, "كشف حساب: " + account.NameAr,
+            $"{period} - {_services.CurrentSettings.PharmacyName}", $"عدد الحركات: {_historyPager.TotalCount}", _services.PrintContext);
     }
 
     private FinancialAccount? SelectedAccount()

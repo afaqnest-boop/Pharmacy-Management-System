@@ -89,6 +89,14 @@ public sealed class FinancialAccountService
         return _reports.GetAccountLedger(account.AccountCode, localFrom ?? HistoryStart, localTo ?? DateTime.Today);
     }
 
+    public List<LedgerLineRow> GetHistory(User actingUser, string financialAccountId, ReportPeriod period)
+    {
+        OperationAuthorization.Require(actingUser, PharmacyOperation.FinancialAccountsView);
+        var account = _accounts.GetById(financialAccountId)
+            ?? throw new ArgumentException(FinancialAccountRules.NotFoundMessage);
+        return _reports.GetAccountLedger(account.AccountCode, period);
+    }
+
     public static bool CanManage(User? user)
     {
         if (user is null)

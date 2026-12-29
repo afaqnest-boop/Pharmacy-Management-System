@@ -32,19 +32,23 @@ public sealed class Notification
 }
 
 /// <summary>A condition that holds right now, before it is matched with the stored notifications.</summary>
+/// <param name="ActorUserId">Who did it. A new notification starts as read for them: they already know. Not stored.</param>
 public sealed record NotificationCandidate(
     string Type,
     string EntityId,
     NotificationSeverity Severity,
     string Title,
-    string Message);
+    string Message,
+    string? ActorUserId = null);
 
 /// <summary>Null filters mean "all".</summary>
 public sealed record NotificationQuery(
     string? State = null,
     bool UnreadOnly = false,
     NotificationSeverity? Severity = null,
-    string? Category = null);
+    string? Category = null,
+    DateTime? LocalFrom = null,
+    DateTime? LocalTo = null);
 
 /// <summary>What the header shows for one user: the counter and the latest active notifications.</summary>
 public sealed record NotificationSnapshot(string UserId, int UnreadCount, IReadOnlyList<Notification> Recent);

@@ -1,4 +1,5 @@
 ﻿using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
@@ -29,6 +30,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
     private readonly Label _empty;
     private readonly KryptonButton _btnDetails = new() { Text = "تفاصيل" };
     private readonly KryptonButton _btnPrint = new() { Text = "إعادة طباعة" };
+    private readonly KryptonButton _btnPrintLog = new() { Text = "طباعة السجل" };
     private readonly KryptonButton _btnPrev = new() { Text = "السابق" };
     private readonly KryptonButton _btnNext = new() { Text = "التالي" };
     private readonly Label _pager;
@@ -207,12 +209,14 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         gridHost.Controls.Add(_grid);
         gridHost.Resize += (_, _) => PlaceEmptyState();
 
-        foreach (var btn in new[] { _btnDetails, _btnPrint, _btnPrev, _btnNext })
+        foreach (var btn in new[] { _btnDetails, _btnPrint, _btnPrintLog, _btnPrev, _btnNext })
             StyleButton(btn, ButtonKind.Neutral);
         SizeButtons(buttonH, _btnDetails, _btnPrint);
+        SizeButtons(buttonH, _btnPrintLog);
         SizeButtons(buttonH, _btnPrev, _btnNext);
         _btnDetails.Click += (_, _) => OpenDetails();
         _btnPrint.Click += (_, _) => Reprint();
+        _btnPrintLog.Click += (_, _) => PrintLog();
         _btnPrev.Click += (_, _) => GoToPage(_page - 1);
         _btnNext.Click += (_, _) => GoToPage(_page + 1);
 
@@ -227,7 +231,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
             RightToLeft = RightToLeft.No,
             Padding = new Padding(0, 0, 4, 0)
         };
-        actions.Controls.AddRange([_btnDetails, _btnPrint]);
+        actions.Controls.AddRange([_btnDetails, _btnPrint, _btnPrintLog]);
         foreach (Control c in actions.Controls)
             c.Margin = new Padding(5, 0, 5, 0);
         actions.Width = actions.Padding.Horizontal
@@ -299,6 +303,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         _guide.ShowPrompt(GuidePrompt);
         _tips.SetToolTip(_btnDetails, "عرض تفاصيل الفاتورة [Enter]");
         _tips.SetToolTip(_btnPrint, "إعادة طباعة الفاتورة [Ctrl+P]");
+        _tips.SetToolTip(_btnPrintLog, "طباعة كل الفواتير المطابقة للفترة والبحث");
         _btnDetails.AccessibleName = "عرض تفاصيل الفاتورة (Enter)";
         _btnPrint.AccessibleName = "إعادة طباعة الفاتورة (Ctrl+P)";
 
@@ -362,20 +367,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         _grid.Rows.Clear();
         foreach (var sale in _rows)
         {
-            var customerCell = string.IsNullOrWhiteSpace(sale.CustomerName)
-                ? "عميل نقدي"
-                : HumanIdRules.FormatNameWithCode(sale.CustomerName, sale.CustomerCode);
-            var cashierCell = string.IsNullOrWhiteSpace(sale.CashierFullName)
-                ? "—"
-                : HumanIdRules.FormatNameWithCode(sale.CashierFullName, sale.CashierCode);
-            var index = _grid.Rows.Add(
-                sale.InvoiceNumber,
-                UtcClock.FormatLocalDateTime(sale.SaleDateUtc),
-                customerCell,
-                cashierCell,
-                Money.Format(sale.NetTotalMinor, cur),
-                SalePaymentRules.DescribePaymentStatus(sale.PaymentStatus),
-                SaleStatuses.Describe(sale.Status));
+            var index = _grid.Rows.Add([.. Cells(sale, cur)]);
             _grid.Rows[index].Tag = sale.Id;
         }
         _grid.ResumeLayout();
@@ -388,6 +380,60 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         PlaceEmptyState();
         UpdatePager();
         UpdateButtons();
+    }
+
+    private static string[] Cells(Sale sale, string cur) =>
+    [
+        sale.InvoiceNumber,
+        UtcClock.FormatLocalDateTime(sale.SaleDateUtc),
+        string.IsNullOrWhiteSpace(sale.CustomerName) ? "عميل نقدي" : HumanIdRules.FormatNameWithCode(sale.CustomerName, sale.CustomerCode),
+        string.IsNullOrWhiteSpace(sale.CashierFullName) ? "—" : HumanIdRules.FormatNameWithCode(sale.CashierFullName, sale.CashierCode),
+        Money.Format(sale.NetTotalMinor, cur),
+        SalePaymentRules.DescribePaymentStatus(sale.PaymentStatus),
+        SaleStatuses.Describe(sale.Status)
+    ];
+
+    /// <summary>Every invoice of the current filters, not only the page on screen.</summary>
+    public ReportTable BuildLogTable()
+    {
+        var cur = _services.CurrentSettings.CurrencySymbol;
+        var sales = new List<Sale>();
+        // The search returns a limited number of rows at a time.
+        while (true)
+        {
+            var part = _services.SalesCheckout.Search(new SaleHistoryQuery
+            {
+                LocalFrom = _query.LocalFrom, LocalTo = _query.LocalTo, Text = _query.Text, Status = _query.Status,
+                Limit = SaleVoidRules.MaxHistoryResults, Offset = sales.Count
+            });
+            sales.AddRange(part);
+            if (part.Count < SaleVoidRules.MaxHistoryResults)
+                break;
+        }
+        var completed = sales.Where(s => s.Status == SaleStatuses.Completed).ToList();
+        var search = string.IsNullOrWhiteSpace(_query.Text) ? "" : " · بحث: " + _query.Text.Trim();
+        var status = _query.Status is null ? "" : " · " + SaleStatuses.Describe(_query.Status);
+        return new ReportTable
+        {
+            Title = "سجل المبيعات",
+            Subtitle = $"الفترة {ReportPeriod.Days(_query.LocalFrom, _query.LocalTo).Describe()}{status}{search} - {_services.CurrentSettings.PharmacyName}",
+            SummaryLine = $"عدد الفواتير: {sales.Count} · إجمالي صافي المكتملة: {Money.Format(completed.Sum(s => s.NetTotalMinor), cur)}",
+            Landscape = true,
+            Columns = _grid.Columns.Cast<DataGridViewColumn>().Select(c => new ReportTableColumn(c.HeaderText)).ToList(),
+            Rows = sales.Select(s => (IReadOnlyList<string>)Cells(s, cur)).ToList()
+        };
+    }
+
+    private void PrintLog()
+    {
+        try
+        {
+            ReportExportHelper.PrintTablePreview(BuildLogTable(), _services.PrintContext, FindForm());
+        }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(FindForm(), ex.Message, "تعذرت الطباعة", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     public void SelectRow(int index)
@@ -410,6 +456,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         _pager.Text = _total == 0
             ? "\u200Fلا توجد نتائج"
             : $"\u200Fعرض {first}–{last} من {_total}";
+        _btnPrintLog.Enabled = _total > 0;
         _btnPrev.Enabled = _page > 0;
         _btnNext.Enabled = last < _total;
     }

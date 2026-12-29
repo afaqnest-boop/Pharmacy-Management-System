@@ -29,7 +29,7 @@ internal static class NotificationVisuals
 /// <summary>Header bell with the number of unread notifications.</summary>
 public sealed class NotificationBell : Control
 {
-    private readonly Font _glyphFont = new("Segoe MDL2 Assets", 15f);
+    private readonly Font _glyphFont = new("Segoe MDL2 Assets", 18f);
     private readonly Font _countFont = AppTheme.FontBold(8.5f);
     private int _unread;
     private bool _hot;
@@ -39,7 +39,8 @@ public sealed class NotificationBell : Control
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint
                  | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
         var side = Math.Max(44, _glyphFont.Height + 20);
-        Size = new Size(side + 8, side);
+        // Room for the widest badge on the right, and the same on the left so that the bell stays in the middle.
+        Size = new Size(side + side * 3 / 5, side);
         BackColor = Color.White;
         Cursor = Cursors.Hand;
         TabStop = true;
@@ -93,14 +94,29 @@ public sealed class NotificationBell : Control
             return;
 
         var text = _unread > 99 ? "99+" : _unread.ToString();
-        var size = TextRenderer.MeasureText(text, _countFont, Size.Empty, TextFormatFlags.NoPadding);
-        var h = Math.Min(size.Height, 20);
-        var badge = new Rectangle(0, 2, Math.Max(h, size.Width + 8), h);
-        badge.X = Math.Min(Width - badge.Width - 1, Width / 2 + 2);
+        // Placed by the drawn shape of the digits: the line height of the Arabic font would push them off the middle.
+        using var digits = new GraphicsPath();
+        digits.AddString(text, _countFont.FontFamily, (int)_countFont.Style, _countFont.SizeInPoints * g.DpiY / 72f, PointF.Empty, StringFormat.GenericTypographic);
+        var ink = digits.GetBounds();
+        var bell = _glyphFont.SizeInPoints * g.DpiY / 72f;
+        var h = (int)Math.Round(bell * 0.75f);
+        var badge = new Rectangle(0, 0, Math.Max(h, (int)Math.Ceiling(ink.Width) + h / 2 + 2), h);
+        // On the upper right corner of the bell, leaving most of it in view.
+        badge.X = Math.Min(Width - badge.Width - 3, (int)(Width / 2f + bell * 0.14f));
+        badge.Y = Math.Max(3, (int)(Height / 2f - bell * 0.5f - h * 0.4f));
+
+        // A ring of the background separates the badge from the bell.
+        var ring = Rectangle.Inflate(badge, 2, 2);
+        using (var gap = new SolidBrush(_hot || Focused ? AppTheme.CanvasBg : BackColor))
+        using (var path = SidebarNavItem.Rounded(ring, ring.Height / 2))
+            g.FillPath(gap, path);
         using (var fill = new SolidBrush(AppTheme.PrimaryDark))
         using (var path = SidebarNavItem.Rounded(badge, h / 2))
             g.FillPath(fill, path);
-        TextRenderer.DrawText(g, text, _countFont, badge, Color.White, center);
+        using var move = new Matrix();
+        move.Translate(badge.X + badge.Width / 2f - (ink.X + ink.Width / 2f), badge.Y + badge.Height / 2f - (ink.Y + ink.Height / 2f));
+        digits.Transform(move);
+        g.FillPath(Brushes.White, digits);
     }
 
     protected override void Dispose(bool disposing)

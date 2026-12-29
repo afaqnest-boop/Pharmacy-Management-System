@@ -38,6 +38,8 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     private CapturedGridPager _sessionsPager = null!;
     private GridPagerBar _linesPager = null!;
     private readonly int _pagerHeight;
+    private readonly DateRangeFilter _sessionsPeriod;
+    private readonly KryptonButton _btnPrintSessions;
     private List<InventoryCountSession> _sessions = [];
     private List<InventoryCountLine> _visibleLines = [];
     private string _lastLineFilter = "";
@@ -171,6 +173,12 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _sessionsPager = CapturedGridPager.Attach(sessionsCard, _gridSessions);
         _sessionsPager.PageChanged += (_, _) => LoadSelectedSession();
         _gridSessions.BringToFront();
+        _btnPrintSessions = PopupStyle.Button("طباعة", PrintSessions);
+        _sessionsPeriod = new DateRangeFilter("الكل", _btnPrintSessions);
+        _sessionsPeriod.RangeChanged += (_, _) => RefreshData();
+        sessionsCard.Controls.Add(_sessionsPeriod);
+        // Under the title, above the list.
+        sessionsCard.Controls.SetChildIndex(_sessionsPeriod, 1);
 
         var detailCard = AppTheme.CreateCardPanel(new Padding(12));
         detailCard.Dock = DockStyle.Fill;
@@ -326,7 +334,10 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     public void RefreshData()
     {
         var keepId = _active?.Id;
-        _sessions = _services.InventoryCounts.ListSessions().ToList();
+        var sessions = _services.InventoryCounts.ListSessions();
+        _sessionsPeriod.SetStart(sessions.Select(s => s.CountDateUtc));
+        _sessions = sessions.Where(s => _sessionsPeriod.Contains(s.CountDateUtc)).ToList();
+        _btnPrintSessions.Enabled = _sessions.Count > 0;
         _gridSessions.Rows.Clear();
         foreach (var s in _sessions)
         {
@@ -363,6 +374,30 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         }
 
         UpdateActionState();
+    }
+
+    private void PrintSessions()
+    {
+        try
+        {
+            ReportExportHelper.PrintTablePreview(new ReportTable
+            {
+                Title = "سجل جلسات الجرد",
+                Subtitle = $"الفترة {_sessionsPeriod.Period.Describe()} - {_services.CurrentSettings.PharmacyName}",
+                SummaryLine = $"عدد الجلسات: {_sessions.Count}",
+                Columns = [new("الجلسة", 2f), new("التاريخ"), new("الحالة")],
+                Rows = _sessions.Select(s => (IReadOnlyList<string>)
+                [
+                    string.IsNullOrWhiteSpace(s.SessionNumber) ? s.Name : $"{s.SessionNumber} · {s.Name}",
+                    UtcClock.FormatLocalDateTime(s.CountDateUtc),
+                    InventoryCountRules.DescribeStatus(s.Status)
+                ]).ToList()
+            }, _services.PrintContext, FindForm());
+        }
+        catch (Exception ex)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "تعذر الطباعة", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private void LoadSelectedSession()
@@ -793,6 +828,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
                 Notes = dlg.SessionNotes,
                 CreatedByUserId = userId
             });
+            _sessionsPeriod.Reset();
             RefreshData();
             foreach (DataGridViewRow row in _gridSessions.Rows)
             {
@@ -1003,6 +1039,8 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     /// <summary>Selects one session, on whichever page of the list it is.</summary>
     public bool ShowSession(string sessionId)
     {
+        if (_sessions.TrueForAll(s => s.Id != sessionId))
+            _sessionsPeriod.Reset();
         var index = _sessions.FindIndex(s => s.Id == sessionId);
         if (index < 0)
             return false;

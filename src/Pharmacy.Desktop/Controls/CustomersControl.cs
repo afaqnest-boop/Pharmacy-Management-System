@@ -542,17 +542,22 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
     }
 
     /// <summary>Opens the account of one customer, whatever the list shows at the moment.</summary>
-    public bool OpenCustomer(string customerId)
+    public void HighlightList() => AttentionFlash.List(_grid);
+
+    /// <param name="paymentId">One payment of the customer to point at.</param>
+    public bool OpenCustomer(string customerId, string? paymentId = null)
     {
         if (_services.Customers.GetById(customerId) is not { DeletedAtUtc: null } customer)
             return false;
-        OpenDetails(customer);
+        OpenDetails(customer, paymentId);
         return true;
     }
 
-    private void OpenDetails(Customer customer)
+    private void OpenDetails(Customer customer, string? paymentId = null)
     {
         using var dlg = new CustomerAccountForm(_services, customer.Id);
+        if (paymentId is not null)
+            dlg.HighlightPayment(paymentId);
         AppTheme.PolishText(dlg);
         dlg.ShowDialog(FindForm());
         RefreshData();

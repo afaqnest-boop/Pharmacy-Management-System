@@ -111,6 +111,8 @@ public sealed class GridPageScrollHost : PageScrollPanel
     public static GridPageScrollHost Wrap(Control owner, IEnumerable<Control>? pinned, params DataGridView[] grids)
     {
         var keep = new HashSet<Control>(pinned ?? []);
+        // The dialog title stays outside the page: moved into it, the form would not find it and would add a second one.
+        keep.UnionWith(owner.Controls.OfType<Panel>().Where(p => Equals(p.Tag, AppTheme.ClientTitleTag)));
         var host = new GridPageScrollHost { BackColor = owner.BackColor };
         host._content.BackColor = owner.BackColor;
         host._content.RightToLeft = owner.RightToLeft;

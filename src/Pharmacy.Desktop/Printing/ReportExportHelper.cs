@@ -1,4 +1,5 @@
 using System.Text;
+using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Theme;
 
 namespace Pharmacy.Desktop.Printing;
@@ -16,6 +17,15 @@ public static class ReportExportHelper
         DataGridView grid, string reportTitle, string subtitle, string summaryLine, PrintContext context,
         IWin32Window? owner = null, IReadOnlyList<string>? totals = null) =>
         PrintTablePreview(WithMovementTotals(FromGrid(grid, reportTitle, subtitle, summaryLine) with { TotalsRow = totals }), context, owner);
+
+    /// <summary>Prints every row of a log, not only the page on screen.</summary>
+    public static void PrintLog(Control owner, DataGridView grid, CapturedGridPager pager, string title, string subtitle, string summary, PrintContext context)
+    {
+        pager.ShowAll();
+        try { PrintGridPreview(grid, title, subtitle, summary, context, owner.FindForm()); }
+        catch (Exception ex) { AppTheme.ShowRtlMessage(owner.FindForm(), ex.Message, "تعذرت الطباعة", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        finally { pager.ShowPage(); }
+    }
 
     /// <returns>True when a file was written; false when the user cancelled.</returns>
     public static bool ExportTableToCsv(ReportTable table, string defaultFileName, IWin32Window? owner = null)

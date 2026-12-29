@@ -22,6 +22,8 @@ public static class SearchKinds
     public const string InventoryCount = "cnt";
     public const string User = "usr";
     public const string Notification = "ntf";
+    /// <summary>A button that opens a window, or a setting: things to do rather than to look at.</summary>
+    public const string Action = "act";
     public const string Screen = "scr";
     public const string Report = "rep";
 }
@@ -56,6 +58,7 @@ public static class GlobalSearchRules
         new(SearchKinds.User, "المستخدمون", [AppNavKeys.Users], AdminOnly: true),
         // Each notification type has its own rule, applied on top of this.
         new(SearchKinds.Notification, "الإشعارات", []),
+        new(SearchKinds.Action, "العمليات", []),
         new(SearchKinds.Screen, "الشاشات", []),
         new(SearchKinds.Report, "التقارير", [])
     ];
@@ -69,14 +72,18 @@ public static class GlobalSearchRules
             : category.Screens.FirstOrDefault(screen => AccessPolicy.CanOpen(user, screen));
 
     public static bool CanSee(User? user, SearchDestination destination) =>
-        AccessPolicy.CanOpen(user, destination.Screen) && (!destination.AdminOnly || AccessPolicy.IsManager(user));
+        AccessPolicy.CanOpen(user, destination.Screen) && (!destination.AdminOnly || AccessPolicy.IsManager(user))
+        && (destination.Operation is not { } operation || OperationAuthorization.IsAllowed(user, operation));
 }
 
-/// <summary>A screen or a report that can be opened by name.</summary>
+/// <summary>A screen, a report or an operation that can be opened by name.</summary>
 /// <param name="Section">Tab or report index inside the screen; -1 opens the screen as it is.</param>
-/// <param name="Keywords">Other words people use for it.</param>
+/// <param name="Keywords">Other words people use for it, separated by «،».</param>
+/// <param name="Operation">Listed only for those who may carry it out.</param>
+/// <param name="Button">Text of the button to press on that screen; null only opens the screen.</param>
 public sealed record SearchDestination(
-    string Kind, string Id, string Title, string Details, string Screen, int Section = -1, string Keywords = "", bool AdminOnly = false);
+    string Kind, string Id, string Title, string Details, string Screen, int Section = -1, string Keywords = "", bool AdminOnly = false,
+    PharmacyOperation? Operation = null, string? Button = null);
 
 /// <param name="Kind">One category only, or null for all of them.</param>
 public sealed record GlobalSearchRequest(string UserId, string Text, string? Kind = null, string CurrencySymbol = "");

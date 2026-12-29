@@ -88,7 +88,7 @@ public static partial class PrintDocuments
                     [
                         .. Payment("طريقة الدفع", purchase.PaidAmountMinor, purchase.PaymentMethod, purchase.FinancialAccountId,
                             purchase.FinancialAccountCode, purchase.FinancialAccountNameAr, purchase.FinancialAccountIsActive),
-                        new("حالة الدفع", PurchaseReceivingRules.DescribePaymentStatus(purchase.PaymentStatus), Strong: true)
+                        new(purchase.IsCancelled ? "حالة الفاتورة" : "حالة الدفع", PurchaseReceivingRules.DescribeStatus(purchase), Strong: true)
                     ]),
                     new PrintTotals(
                         [

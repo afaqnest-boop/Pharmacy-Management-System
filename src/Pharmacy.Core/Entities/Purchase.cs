@@ -1,3 +1,4 @@
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Purchases;
 
 namespace Pharmacy.Core.Entities;
@@ -31,6 +32,11 @@ public sealed class Purchase
     public long ForeignPaidMinor { get; set; }
     public long ForeignDebtCancelledMinor { get; set; }
     public bool IsForeign => CurrencyCode is not null;
+    /// <summary>Invoice value taken back by supplier returns, in the base currency.</summary>
+    public long ReturnedValueMinor { get; set; }
+    public long NativeReturnedMinor => IsForeign ? ExchangeRules.ForeignShare(TotalCostMinor, ForeignTotalMinor, ReturnedValueMinor) : ReturnedValueMinor;
+    /// <summary>Reversed as a whole. The invoice stays in the log; see PurchaseCorrectionRules.CancellationRequestId.</summary>
+    public bool IsCancelled { get; set; }
     public long NativeTotalMinor => IsForeign ? ForeignTotalMinor : TotalCostMinor;
     public long NativePaidMinor => IsForeign ? ForeignPaidMinor : PaidAmountMinor;
     public long NativeDebtCancelledMinor => IsForeign ? ForeignDebtCancelledMinor : ReturnDebtCancelledMinor;
