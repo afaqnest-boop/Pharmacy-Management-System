@@ -90,7 +90,7 @@ public sealed partial class GlobalSearchService
                 cancellation.ThrowIfCancellationRequested();
                 if (request.Kind is not null && request.Kind != category.Kind)
                     continue;
-                var group = category.Kind is SearchKinds.Screen or SearchKinds.Report
+                var group = category.Kind is SearchKinds.Screen or SearchKinds.Report or SearchKinds.Action
                     ? FindDestinations(run, category)
                     : FindRecords(run, category);
                 if (group is { Results.Count: > 0 })

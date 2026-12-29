@@ -993,6 +993,8 @@ public sealed class PurchasesControl : UserControl, IRefreshableScreen
         OpenPurchase(purchaseId);
     }
 
+    public void ShowTab(int index) => _tabs.SelectPage(index);
+
     public void OpenPurchase(string purchaseId)
     {
         _tabs.SelectPage(1);

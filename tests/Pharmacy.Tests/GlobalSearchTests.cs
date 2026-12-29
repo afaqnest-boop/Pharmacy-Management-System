@@ -119,7 +119,7 @@ public sealed class GlobalSearchTests
             Assert.NotEqual("", found[0].Screen);
         }
         Assert.Equal(
-            GlobalSearchRules.Categories.Select(c => c.Kind).Where(k => k is not (SearchKinds.Screen or SearchKinds.Report)).Order(),
+            GlobalSearchRules.Categories.Select(c => c.Kind).Where(k => k is not (SearchKinds.Screen or SearchKinds.Report or SearchKinds.Action)).Order(),
             world.Samples.Select(s => s.Kind).Distinct().Order());
     }
 
@@ -215,6 +215,19 @@ public sealed class GlobalSearchTests
         Assert.Empty(await Ids(Cashier(fx, AppNavKeys.Cashbox), "اعمار ديون"));
         Assert.Equal(["s1"], await Ids(Cashier(fx, AppNavKeys.Cashbox), "الصندوق"));
         Assert.Empty(await Ids(Cashier(fx, AppNavKeys.Pos), "الصندوق"));
+    }
+
+    [Fact]
+    public void Operations_AreListedOnlyForThoseWhoMayCarryThemOut()
+    {
+        using var fx = new TestDatabaseFixture();
+        var payment = new SearchDestination(SearchKinds.Action, "a", "سند صرف", "", AppNavKeys.Cashbox, Operation: Pharmacy.Core.Security.PharmacyOperation.CashPaymentWrite);
+        var receipt = payment with { Operation = Pharmacy.Core.Security.PharmacyOperation.CashReceiptWrite };
+        var cashier = Cashier(fx, AppNavKeys.Cashbox);
+        Assert.True(GlobalSearchRules.CanSee(fx.Admin, payment));
+        Assert.False(GlobalSearchRules.CanSee(cashier, payment));
+        Assert.True(GlobalSearchRules.CanSee(cashier, receipt));
+        Assert.False(GlobalSearchRules.CanSee(Cashier(fx, AppNavKeys.Pos), receipt));
     }
 
     // ── Index upkeep ────────────────────────────────────────────────────────
