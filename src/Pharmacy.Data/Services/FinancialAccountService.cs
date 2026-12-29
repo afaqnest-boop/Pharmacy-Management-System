@@ -31,12 +31,31 @@ public sealed class FinancialAccountService
     }
 
     /// <summary>Active accounts a user may choose while posting a payment or refund.</summary>
-    public List<PaymentAccountOption> ListForPayment(User actingUser, string paymentMethod, bool allowForeign = false)
+    /// <summary>Active accounts for a manual transfer. Cashier boxes move only through shifts, floats and handovers.</summary>
+    public List<FinancialAccount> ListForTransfer(User actingUser)
+    {
+        var boxes = _accounts.CashierAccess(actingUser.Id).Boxes;
+        return List(actingUser, includeInactive: false).Where(a => !boxes.ContainsKey(a.Id)).ToList();
+    }
+
+    public List<PaymentAccountOption> ListForPayment(User actingUser, string paymentMethod, bool allowForeign = false, bool forRefund = false)
     {
         OperationAuthorization.Require(actingUser, PharmacyOperation.FinancialAccountsSelect);
         var method = string.IsNullOrWhiteSpace(paymentMethod) ? PaymentMethods.Cash : paymentMethod.Trim();
+        var (onShifts, boxes) = _accounts.CashierAccess(actingUser.Id);
+        var cash = method == PaymentMethods.Cash;
+
+        bool Offered(FinancialAccount account)
+        {
+            if (!boxes.TryGetValue(account.Id, out var box))
+                return !(onShifts && cash) && FinancialAccountPaymentRules.EligibleForMethod(account, method, allowForeign);
+            // A cashier sees only own boxes. Others see an open drawer only to refund from it.
+            return cash && box.Open && account.IsActive && (allowForeign || !account.IsForeign)
+                && (onShifts ? box.UserId == actingUser.Id : forRefund);
+        }
+
         return _accounts.List(includeInactive: false)
-            .Where(account => FinancialAccountPaymentRules.EligibleForMethod(account, method, allowForeign))
+            .Where(Offered)
             .OrderBy(account => account.IsForeign)
             .ThenByDescending(account => string.Equals(account.DefaultPaymentMethod, method, StringComparison.Ordinal))
             .Select(account => new PaymentAccountOption
@@ -47,9 +66,10 @@ public sealed class FinancialAccountService
                 Kind = account.Kind,
                 AccountCode = account.AccountCode,
                 CurrencyCode = account.CurrencyCode,
-                ForeignBalanceMinor = account.ForeignBalanceMinor,
-                BalanceMinor = account.BalanceMinor,
+                ForeignBalanceMinor = account.IsForeign && boxes.TryGetValue(account.Id, out var drawer) ? drawer.Available : account.ForeignBalanceMinor,
+                BalanceMinor = !account.IsForeign && boxes.TryGetValue(account.Id, out var baseDrawer) ? baseDrawer.Available : account.BalanceMinor,
                 IsDefault = string.Equals(account.DefaultPaymentMethod, method, StringComparison.Ordinal)
+                    || (onShifts && cash && !account.IsForeign)
             })
             .ToList();
     }

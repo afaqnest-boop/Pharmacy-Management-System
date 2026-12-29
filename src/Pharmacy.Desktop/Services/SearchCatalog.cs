@@ -22,6 +22,8 @@ public static class SearchCatalog
         AppNavKeys.Customers => "زبائن،customers",
         AppNavKeys.DebtCollection => "سداد،مستحقات العملاء،debts",
         AppNavKeys.Cashbox => "الخزينة،سند قبض،سند صرف،cashbox",
+        AppNavKeys.MyShift => "فتح وردية،إغلاق وردية،تسليم النقد،shift",
+        AppNavKeys.CashierBoxes => "ورديات،سندات تسليم،عهدة،اعتماد،shifts",
         AppNavKeys.Inventory => "الأدوية،الأصناف،التشغيلات،الصلاحية،inventory،stock",
         AppNavKeys.InventoryCount => "تسوية المخزون،count",
         AppNavKeys.SaleShortages => "بيع بالسالب،نقص المخزون،shortage",

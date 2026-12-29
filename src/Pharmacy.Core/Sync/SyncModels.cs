@@ -36,6 +36,11 @@ public static class SyncAggregateTypes
     public const string CashVoucher = "CashVoucher";
     public const string CashReconciliation = "CashReconciliation";
     public const string StockMovement = "StockMovement";
+    public const string CashierBox = "CashierBox";
+    public const string CashierProfile = "CashierProfile";
+    public const string CashierShift = "CashierShift";
+    public const string CashierFloat = "CashierFloat";
+    public const string ShiftHandover = "ShiftHandover";
     public const string MedicinePackaging = "MedicinePackaging";
     public const string User = "User";
     public const string AppSettings = "AppSettings";

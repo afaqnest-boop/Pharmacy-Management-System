@@ -313,6 +313,8 @@ public sealed partial class MainForm : Form
         AddNav(_navPanel, AppNavKeys.Customers, "\uE77B", "العملاء");
         AddNav(_navPanel, AppNavKeys.DebtCollection, "\uE8CB", "تحصيل ديون العملاء");
         AddNav(_navPanel, AppNavKeys.Cashbox, "\uE8C7", "الصندوق");
+        AddNav(_navPanel, AppNavKeys.MyShift, "\uE121", "ورديتي");
+        AddNav(_navPanel, AppNavKeys.CashierBoxes, "\uE8F9", "صناديق الكاشير");
 
         AddNavSection(_navPanel, "inventory");
         AddNav(_navPanel, AppNavKeys.Inventory, "\uE8F1", "المخزون");
@@ -854,6 +856,8 @@ public sealed partial class MainForm : Form
             "purchase-return" => ("مرتجع للموردين", "اختيار فاتورة مشتريات ثم تسجيل المرتجع من تفاصيلها"),
             "customers" => ("العملاء", "حسابات العملاء والديون والدفعات"),
             "cashbox" => ("الصندوق", "رصيد الصندوق والسندات والمطابقة اليومية"),
+            "my-shift" => ("ورديتي", "فتح الوردية وعدّ النقد وتسليمه للمدير"),
+            "cashier-boxes" => ("صناديق الكاشير", "اعتماد التسليم وصناديق الكاشيرين وتقارير الورديات"),
             "suppliers" => ("الموردون", "حسابات الموردين والمستحقات والدفعات"),
             "reports" => ("التقارير", "المبيعات والمشتريات والأرباح"),
             "accounting" => ("المحاسبة", "القوائم المالية وميزان المراجعة وسلامة القيود"),
@@ -888,6 +892,8 @@ public sealed partial class MainForm : Form
                 "suppliers" => new SuppliersControl(_services),
                 "customers" => new CustomersControl(_services),
                 "cashbox" => new CashboxControl(_services),
+                "my-shift" => new MyShiftControl(_services),
+                "cashier-boxes" => new CashierBoxesControl(_services),
                 "reports" => new ReportsControl(_services),
                 "accounting" => new AccountingControl(_services),
                 "users" => new UsersControl(_services),

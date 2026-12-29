@@ -116,8 +116,8 @@ public sealed class SettingsRepository
                 if ((known is null || used == symbol) && CurrencyCatalog.TryCreate(customs, known?.Name ?? used, used, out var kept, out _))
                     customs = [.. customs, kept];
             }
-            if (!CurrencyCatalog.Same(symbol, before.CurrencySymbol) && ForeignLedger.IsUsed(conn, tx, null))
-                throw new InvalidOperationException("لا يمكن تغيير العملة الأساسية بعد تسجيل صناديق أو ديون بعملات أجنبية.");
+            if (!CurrencyCatalog.Same(symbol, before.CurrencySymbol) && (ForeignLedger.IsUsed(conn, tx, null) || CashierCustody.AnyBox(conn, tx)))
+                throw new InvalidOperationException("لا يمكن تغيير العملة الأساسية بعد تسجيل صناديق كاشير أو صناديق أو ديون بعملات أجنبية.");
             var removed = before.CustomCurrencies.FirstOrDefault(old =>
                 !CurrencyCatalog.All(customs).Any(c => CurrencyCatalog.Same(c.Symbol, old.Symbol)) && ForeignLedger.IsUsed(conn, tx, old.Symbol));
             if (removed is not null)

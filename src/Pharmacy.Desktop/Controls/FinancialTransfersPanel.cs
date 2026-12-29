@@ -144,7 +144,7 @@ public sealed class FinancialTransfersPanel : UserControl
         if (user is null)
             return null;
         using var form = new FinancialTransferForm(
-            services.FinancialAccounts.List(user, includeInactive: false),
+            services.FinancialAccounts.ListForTransfer(user),
             sourceId,
             services.FinancialTransfers.GetDateBounds(),
             services.Cashbox.GetSnapshot().IsOpened,

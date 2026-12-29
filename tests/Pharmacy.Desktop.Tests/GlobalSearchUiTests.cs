@@ -332,7 +332,8 @@ public sealed class GlobalSearchUiTests
         Run(services =>
         {
             using var main = Show(services);
-            foreach (var destination in SearchCatalog.All)
+            // «My shift» opens only for a cashier on shifts.
+            foreach (var destination in SearchCatalog.All.Where(d => d.Screen != AppNavKeys.MyShift))
             {
                 main.OpenSearchResultForTests(Result(destination.Kind, destination.Id) with { Screen = destination.Screen });
                 Assert.Equal(destination.Screen, main.ActiveScreenForTests);

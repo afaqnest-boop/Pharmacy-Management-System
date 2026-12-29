@@ -68,7 +68,8 @@ public static class FinancialAccountPaymentRules
         long amountMinor,
         bool outgoing,
         string? currencySymbol = null,
-        bool allowForeign = false)
+        bool allowForeign = false,
+        bool cashierBox = false)
     {
         ArgumentNullException.ThrowIfNull(account);
         if (!account.IsActive)
@@ -84,9 +85,9 @@ public static class FinancialAccountPaymentRules
                 throw new InvalidOperationException(ForeignNotSupportedMessage);
             return;
         }
-        if (string.Equals(paymentMethod, PaymentMethods.Cash, StringComparison.Ordinal) && !IsSharedCashbox(account))
+        if (string.Equals(paymentMethod, PaymentMethods.Cash, StringComparison.Ordinal) && !cashierBox && !IsSharedCashbox(account))
             throw new InvalidOperationException(CashboxOnlyMessage);
-        if (string.Equals(account.Kind, FinancialAccountKinds.Cash, StringComparison.Ordinal) && !IsSharedCashbox(account))
+        if (string.Equals(account.Kind, FinancialAccountKinds.Cash, StringComparison.Ordinal) && !cashierBox && !IsSharedCashbox(account))
             throw new InvalidOperationException(CashboxOnlyMessage);
 
         if (!outgoing || amountMinor <= 0)

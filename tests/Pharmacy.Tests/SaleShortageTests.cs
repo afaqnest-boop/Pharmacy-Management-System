@@ -196,7 +196,7 @@ public sealed class SaleShortageTests
         using (var conn = fx.Factory.OpenConnection())
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "UPDATE Users SET AllowedTabs = 'pos,users' WHERE Role = 'Admin'; DELETE FROM SchemaMigrations WHERE Version = 40;";
+            cmd.CommandText = "UPDATE Users SET AllowedTabs = 'pos,users' WHERE Role = 'Admin'; DELETE FROM SchemaMigrations WHERE Version >= 40;";
             cmd.ExecuteNonQuery();
         }
         fx.Initializer.Initialize();

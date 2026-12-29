@@ -33,7 +33,8 @@ public static class UserAccess
         cmd.Transaction = tx;
         cmd.CommandText = """
             SELECT Id, Username, PasswordHash, FullName, Role, IsActive, RowVersion, UpdatedAtUtc, DeletedAtUtc,
-                   JobDescription, AllowedTabs, Code
+                   JobDescription, AllowedTabs, Code,
+                   EXISTS (SELECT 1 FROM CashierProfiles p WHERE p.UserId = Users.Id AND p.IsActive = 1)
             FROM Users
             WHERE Id = @Id
             LIMIT 1;
@@ -55,7 +56,8 @@ public static class UserAccess
             DeletedAtUtc = reader.IsDBNull(8) ? null : reader.GetString(8),
             JobDescription = reader.IsDBNull(9) ? null : reader.GetString(9),
             AllowedTabs = reader.IsDBNull(10) ? null : reader.GetString(10),
-            Code = reader.IsDBNull(11) ? string.Empty : reader.GetString(11)
+            Code = reader.IsDBNull(11) ? string.Empty : reader.GetString(11),
+            UsesCashierBoxes = reader.GetInt32(12) == 1
         };
     }
 }

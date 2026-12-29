@@ -1,4 +1,5 @@
 ﻿using System.ComponentModel;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Security;
 using System.Globalization;
 using Krypton.Toolkit;
@@ -1828,6 +1829,13 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
         var netTotal = subtotal - discount;
         var cur = _services.CurrentSettings.CurrencySymbol;
+
+        // Said before the payment window, not after it was filled in.
+        if (_services.CurrentUser is { UsesCashierBoxes: true } cashier && _services.CashierShifts.GetDesk(cashier) is { IsActivated: true, OpenShift: null })
+        {
+            AppTheme.ShowRtlMessage(this, CashierShiftRules.ShiftRequiredMessage, "الوردية غير مفتوحة", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
 
         try
         {

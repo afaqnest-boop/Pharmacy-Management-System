@@ -49,6 +49,15 @@ public sealed class FinancialAccountRepository
         return list;
     }
 
+    /// <summary>Which cash accounts this user may pick: own boxes for a cashier on shifts, otherwise none of the cashier boxes.</summary>
+    internal (bool OnShifts, Dictionary<string, (string? UserId, bool Open, long Available)> Boxes) CashierAccess(string userId)
+    {
+        using var conn = _factory.OpenConnection();
+        return (CashierCustody.IsOnShifts(conn, null, userId),
+            CashierCustody.LoadBoxes(conn, null).ToDictionary(b => b.FinancialAccountId,
+                b => (b.UserId, b.ShiftId is not null, CashierCustody.Available(conn, null, b.Id)), StringComparer.Ordinal));
+    }
+
     public decimal? LastRate(string currency)
     {
         using var conn = _factory.OpenConnection();
@@ -101,7 +110,13 @@ public sealed class FinancialAccountRepository
         return _uow.ExecuteImmediate((conn, tx) =>
         {
             var actor = UserAccess.Require(conn, tx, request.ActingUserId, PharmacyOperation.FinancialAccountsManage);
+            return CreateInTx(conn, tx, request, actor);
+        });
+    }
 
+    /// <summary>For a caller that already checked its own permission and holds the write transaction.</summary>
+    internal static FinancialAccount CreateInTx(SqliteConnection conn, SqliteTransaction tx, FinancialAccountCreateRequest request, User actor)
+    {
             var existingId = FindIdByClientRequest(conn, tx, request.ClientRequestId);
             if (existingId is not null)
                 return Load(conn, tx, existingId)!;
@@ -219,7 +234,6 @@ public sealed class FinancialAccountRepository
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.FinancialAccountCreated,
                 $"{request.NameAr} ({humanCode} / {code}) رصيد افتتاحي {Money.FormatPlain(request.OpeningBalanceMinor, currency ?? baseSymbol)}");
             return Load(conn, tx, financialId)!;
-        });
     }
 
     public FinancialAccount Update(FinancialAccountUpdateRequest request)
@@ -287,6 +301,8 @@ public sealed class FinancialAccountRepository
             if (current.RowVersion != request.ExpectedRowVersion)
                 throw new InvalidOperationException(FinancialAccountRules.ConcurrencyMessage);
 
+            if (CashierCustody.IsBox(conn, tx, current.Id) || CashierCustody.ReceivesHandovers(conn, tx, current.Id))
+                throw new InvalidOperationException("الحساب مرتبط بصناديق الكاشير. أوقف صندوق الكاشير أولاً من شاشة «صناديق الكاشير».");
             var reason = FinancialAccountRules.DeactivationBlockReason(current, LedgerWriter.CurrencySymbol(conn, tx));
             if (reason is not null)
                 throw new InvalidOperationException(reason);

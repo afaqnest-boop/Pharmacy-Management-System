@@ -353,6 +353,24 @@ public static class PostingRules
         return WithForeign(Compact(lines), accountCode, Math.Abs(foreignDifference));
     }
 
+    /// <summary>
+    /// Approved shift handover in one currency. Values are in the base currency; the foreign amounts travel beside them.
+    /// </summary>
+    public static List<JournalLineDraft> ShiftHandover(
+        string boxCode, string mainCode, long bookMinor, long receivedMinor, long? foreignBook, long? foreignReceived)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, mainCode, receivedMinor, 0, PaymentMethods.Cash, memo: "استلام من وردية كاشير");
+        Add(lines, boxCode, 0, bookMinor, PaymentMethods.Cash, memo: "تسليم وردية كاشير");
+        Add(lines, AccountCodes.CashShort, Math.Max(0, bookMinor - receivedMinor), 0, PaymentMethods.Cash, memo: "عجز وردية كاشير");
+        Add(lines, AccountCodes.CashOver, 0, Math.Max(0, receivedMinor - bookMinor), PaymentMethods.Cash, memo: "زيادة وردية كاشير");
+        if (foreignReceived is { } received)
+            WithForeign(lines, mainCode, received);
+        if (foreignBook is { } book)
+            WithForeign(lines, boxCode, book);
+        return Compact(lines);
+    }
+
     /// <summary>Asset-to-asset move: debit destination, credit source. Never touches income or expense.</summary>
     public static List<JournalLineDraft> FinancialTransfer(
         string fromAccountCode,

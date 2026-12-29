@@ -56,6 +56,14 @@ public static class UserActivityActions
     public const string BackupRestored = "BackupRestored";
     public const string ReceiptReprinted = "ReceiptReprinted";
     public const string DataExported = "DataExported";
+    public const string CashierBoxSaved = "CashierBoxSaved";
+    public const string CashierActivationChanged = "CashierActivationChanged";
+    public const string CashierFloatMoved = "CashierFloatMoved";
+    public const string ShiftOpened = "ShiftOpened";
+    public const string ShiftClosed = "ShiftClosed";
+    public const string HandoverSubmitted = "HandoverSubmitted";
+    public const string HandoverReturned = "HandoverReturned";
+    public const string HandoverApproved = "HandoverApproved";
 }
 
 public sealed class UserActivityLog

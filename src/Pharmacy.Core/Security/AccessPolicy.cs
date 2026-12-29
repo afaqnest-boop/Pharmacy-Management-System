@@ -31,6 +31,7 @@ public static class AccessPolicy
         new(AppNavKeys.DebtCollection, null, [AppNavKeys.Customers]),
         new(AppNavKeys.PurchaseReturn, null, [AppNavKeys.Purchases]),
         new(AppNavKeys.Reports, UserRoles.Admin, [], AssistantToo: true),
+        new(AppNavKeys.CashierBoxes, UserRoles.Admin, []),
         new(AppNavKeys.Accounting, UserRoles.Admin, []),
         new(AppNavKeys.Users, UserRoles.Admin, []),
         new(AppNavKeys.Settings, UserRoles.Admin, [])
@@ -77,6 +78,11 @@ public static class AccessPolicy
     public static bool CanOpen(User? user, string key)
     {
         if (!IsActive(user) || !Rules.ContainsKey(key))
+            return false;
+        if (key.Equals(AppNavKeys.MyShift, StringComparison.OrdinalIgnoreCase))
+            return user!.UsesCashierBoxes;
+        // A cashier on shifts works with own boxes only and never sees the main cashbox.
+        if (key.Equals(AppNavKeys.Cashbox, StringComparison.OrdinalIgnoreCase) && user!.UsesCashierBoxes)
             return false;
         var rule = RuleFor(key);
         return rule.AllowsRole(user!.Role) && HasTab(AppNavKeys.ResolveFor(user), key);

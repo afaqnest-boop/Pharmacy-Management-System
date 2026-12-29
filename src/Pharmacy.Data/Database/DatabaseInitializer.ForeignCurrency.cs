@@ -130,11 +130,11 @@ public sealed partial class DatabaseInitializer
     }
 
     /// <summary>A copy of an existing database before migration 35 changes it. Without the copy the upgrade does not start.</summary>
-    private void BackupBeforeForeignCurrency()
+    private void BackupBefore(int version)
     {
         var folder = _factory.AutoBackupDirectory;
         Directory.CreateDirectory(folder);
-        var path = Path.Combine(folder, $"pharmacy_before_v35_{DateTime.Now:yyyyMMdd_HHmmss}.db");
+        var path = Path.Combine(folder, $"pharmacy_before_v{version}_{DateTime.Now:yyyyMMdd_HHmmss}.db");
         new DatabaseBackupService(_factory).CreateBackup(path);
     }
 

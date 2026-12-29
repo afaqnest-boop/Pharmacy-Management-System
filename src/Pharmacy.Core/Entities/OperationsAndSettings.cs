@@ -79,6 +79,10 @@ public static class AppNavKeys
     public const string PurchaseReturn = "purchase-return";
     public const string Suppliers = "suppliers";
     public const string Cashbox = "cashbox";
+    /// <summary>The cashier's own shift. Follows the activation by the manager, not a stored tab.</summary>
+    public const string MyShift = "my-shift";
+    /// <summary>Cashier boxes, assignments, handover approval and shift reports. Manager only.</summary>
+    public const string CashierBoxes = "cashier-boxes";
     public const string Reports = "reports";
     public const string Accounting = "accounting";
     public const string Users = "users";
@@ -99,6 +103,8 @@ public static class AppNavKeys
         (Customers, "العملاء"),
         (DebtCollection, "تحصيل ديون العملاء"),
         (Cashbox, "الصندوق"),
+        (MyShift, "ورديتي"),
+        (CashierBoxes, "صناديق الكاشير"),
         (Inventory, "المخزون"),
         (InventoryCount, "الجرد"),
         (SaleShortages, "تسوية النقص"),
@@ -112,12 +118,13 @@ public static class AppNavKeys
     ];
 
     /// <summary>Everything a user can be granted: the screens, then the permissions that are not screens.</summary>
-    public static readonly (string Key, string Title)[] Permissions = [.. All, (Notifications, "الإشعارات")];
+    public static readonly (string Key, string Title)[] Permissions =
+        [.. All.Where(x => x.Key != MyShift), (Notifications, "الإشعارات")];
 
     /// <summary>Always visible above the collapsible sections.</summary>
     public static readonly string[] PinnedKeys = [Dashboard, Pos];
     public static readonly string[] SalesKeys = [SalesLog, QuickReturn, ReturnsLog];
-    public static readonly string[] CustomersCashKeys = [Customers, DebtCollection, Cashbox];
+    public static readonly string[] CustomersCashKeys = [Customers, DebtCollection, Cashbox, MyShift, CashierBoxes];
     public static readonly string[] InventoryKeys = [Inventory, InventoryCount, SaleShortages];
     public static readonly string[] PurchasingKeys = [Purchases, PurchaseReturn, Suppliers];
     public static readonly string[] AdminKeys = [Reports, Accounting, Users, Settings];
@@ -135,7 +142,7 @@ public static class AppNavKeys
     public static readonly string[] WarehouseDefaults = [Dashboard, Inventory, InventoryCount, Notifications];
     public static readonly string[] PurchasingDefaults = [Dashboard, Purchases, PurchaseReturn, Suppliers, Notifications];
     public static readonly string[] DebtCollectorDefaults = [Dashboard, DebtCollection, Cashbox, Notifications];
-    public static readonly string[] AssistantManagerDefaults = AdminDefaults.Except([SaleShortages, Accounting, Users, Settings]).ToArray();
+    public static readonly string[] AssistantManagerDefaults = AdminDefaults.Except([SaleShortages, CashierBoxes, Accounting, Users, Settings]).ToArray();
 
     public static string[] DefaultsForRole(string? role) => UserRoles.Normalize(role) switch
     {
@@ -196,6 +203,8 @@ public sealed class User
     /// <summary>Comma-separated <see cref="AppNavKeys"/> values.</summary>
     public string? AllowedTabs { get; set; }
     public bool IsActive { get; set; } = true;
+    /// <summary>The manager moved this cashier to shifts and own boxes. Loaded with the user, never saved from here.</summary>
+    public bool UsesCashierBoxes { get; set; }
     public long RowVersion { get; set; } = 1;
     public string UpdatedAtUtc { get; set; } = string.Empty;
     public string? DeletedAtUtc { get; set; }

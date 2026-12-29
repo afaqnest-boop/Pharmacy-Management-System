@@ -34,7 +34,12 @@ public enum PharmacyOperation
     FinancialAccountsView,
     FinancialAccountsManage,
     FinancialAccountsTransfer,
-    FinancialAccountsSelect
+    FinancialAccountsSelect,
+    /// <summary>Open, close and submit one's own shift.</summary>
+    CashierShiftUse,
+    /// <summary>Boxes, assignments, activation, floats and every shift of every cashier.</summary>
+    CashierBoxesManage,
+    ShiftHandoverApprove
 }
 
 /// <summary>
@@ -85,11 +90,11 @@ public static class OperationAuthorization
             PharmacyOperation.PackagingBase => tabs.Contains(AppNavKeys.Pos)
                 || tabs.Contains(AppNavKeys.Purchases)
                 || tabs.Contains(AppNavKeys.Inventory),
-            PharmacyOperation.CashboxView => tabs.Contains(AppNavKeys.Cashbox),
-            PharmacyOperation.CashReceiptWrite => tabs.Contains(AppNavKeys.Cashbox),
+            PharmacyOperation.CashboxView => tabs.Contains(AppNavKeys.Cashbox) && !user.UsesCashierBoxes,
+            PharmacyOperation.CashReceiptWrite => tabs.Contains(AppNavKeys.Cashbox) && !user.UsesCashierBoxes,
             PharmacyOperation.CashPaymentWrite => manager && tabs.Contains(AppNavKeys.Cashbox),
             PharmacyOperation.CashVoucherReverse => manager && tabs.Contains(AppNavKeys.Cashbox),
-            PharmacyOperation.CashCountWrite => tabs.Contains(AppNavKeys.Cashbox),
+            PharmacyOperation.CashCountWrite => tabs.Contains(AppNavKeys.Cashbox) && !user.UsesCashierBoxes,
             PharmacyOperation.CashReconciliationApprove => manager && tabs.Contains(AppNavKeys.Cashbox),
             PharmacyOperation.CashboxOpen => admin,
             PharmacyOperation.AccountingReports => admin && tabs.Contains(AppNavKeys.Accounting),
@@ -107,6 +112,9 @@ public static class OperationAuthorization
                 || IsAllowed(user, PharmacyOperation.QuickSaleReturn)
                 || IsAllowed(user, PharmacyOperation.PurchaseReturn)
                 || IsAllowed(user, PharmacyOperation.CashPaymentWrite),
+            PharmacyOperation.CashierShiftUse => user.UsesCashierBoxes,
+            PharmacyOperation.CashierBoxesManage => admin && tabs.Contains(AppNavKeys.CashierBoxes),
+            PharmacyOperation.ShiftHandoverApprove => admin && tabs.Contains(AppNavKeys.CashierBoxes),
             _ => false
         };
     }

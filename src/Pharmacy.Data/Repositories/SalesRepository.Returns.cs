@@ -113,7 +113,8 @@ public sealed partial class SalesRepository
             }
 
             var resolved = FinancialAccountPaymentResolver.ResolveRefund(
-                conn, tx, calculation.RefundMethod, request.FinancialAccountId, calculation.RefundMinor, outgoing: true, request.RefundForeignMinor);
+                conn, tx, calculation.RefundMethod, request.FinancialAccountId, calculation.RefundMinor, outgoing: true, request.RefundForeignMinor,
+                actor.Id, shiftRefund: true);
             SaleRateStore.RequireRefund(conn, tx, resolved?.CurrencyCode, calculation.RefundMinor, request.RefundForeignMinor);
             var record = new SaleReturnRecord
             {

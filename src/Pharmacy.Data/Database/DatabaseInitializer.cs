@@ -211,7 +211,7 @@ public sealed partial class DatabaseInitializer
         if (GetCurrentVersion(conn) < ForeignCurrencyMigrationVersion)
         {
             if (currentVersion > 0)
-                BackupBeforeForeignCurrency();
+                BackupBefore(ForeignCurrencyMigrationVersion);
             ApplyMigration35(conn);
         }
 
@@ -238,6 +238,22 @@ public sealed partial class DatabaseInitializer
         if (GetCurrentVersion(conn) < SaleShortagesMigrationVersion)
         {
             ApplyMigration40(conn);
+        }
+
+        if (GetCurrentVersion(conn) < CashierShiftsMigrationVersion)
+        {
+            // An older database was already copied before migration 35 of this same run.
+            if (currentVersion >= ForeignCurrencyMigrationVersion)
+                BackupBefore(CashierShiftsMigrationVersion);
+            ApplyMigration41(conn);
+        }
+
+        if (GetCurrentVersion(conn) < CashierFloatsMigrationVersion)
+        {
+            // A database that already has shifts gets its own copy first; older ones were copied above.
+            if (currentVersion >= CashierShiftsMigrationVersion)
+                BackupBefore(CashierFloatsMigrationVersion);
+            ApplyMigration42(conn);
         }
 
         SeedDefaultsIfNeeded(conn);

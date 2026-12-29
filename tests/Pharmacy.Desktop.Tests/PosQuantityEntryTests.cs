@@ -18,7 +18,7 @@ public sealed class PosQuantityEntryTests
             AddLine(pos, med, PackagingUnitNames.Base, 1);
 
             pos.HandleShortcut(Keys.F4);
-            Application.DoEvents();
+            UiFocus.Settle(pos);
             Assert.True(pos.QuantityInputFocused);
             Assert.Equal(pos.QuantityText.Length, pos.QuantitySelectionLength);
 
@@ -34,6 +34,30 @@ public sealed class PosQuantityEntryTests
             Assert.Equal(4, pos.SelectedLineBaseQuantity);
             Assert.False(pos.QuantityInputFocused);
             Assert.Empty(services.Sales.GetRecent(10));
+        });
+    }
+
+    [Fact]
+    public void AnotherWindowTakingOver_LeavesTheQuantityOpen_AndFocusComesBackWithTheScreen()
+    {
+        Run((services, pos) =>
+        {
+            AddLine(pos, Seed(services, stock: 8), PackagingUnitNames.Base, 1);
+            FocusQuantity(pos);
+
+            // What another program does by coming to the front between F4 and typing.
+            using var other = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000), Size = new Size(200, 100) };
+            other.Show();
+            other.Activate();
+            Application.DoEvents();
+            Assert.False(pos.QuantityInputFocused);
+
+            UiFocus.Settle(pos);
+            Assert.True(pos.QuantityInputFocused);
+            pos.QuantityText = "4";
+            Assert.True(pos.HandleShortcut(Keys.Enter));
+            Reselect(pos);
+            Assert.Equal(4, pos.SelectedLineQuantity);
         });
     }
 
@@ -124,7 +148,7 @@ public sealed class PosQuantityEntryTests
                 second.Id, "LOT", DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"),
                 10, 100, StockMovementTypes.PurchaseIn, null, admin.Id);
             pos.RefreshData();
-            Application.DoEvents();
+            UiFocus.Settle(pos);
 
             var all = Flatten(pos).ToList();
             Assert.DoesNotContain(all.OfType<TableLayoutPanel>(), t => t.ColumnCount == 2 && t.RowCount == 1);
@@ -139,7 +163,7 @@ public sealed class PosQuantityEntryTests
             Assert.True(pos.EntryInputFocused);
 
             quick.Text = "تجري";
-            Application.DoEvents();
+            UiFocus.Settle(pos);
             Assert.True(pos.SuggestionsVisible);
             Assert.Equal(1, pos.SuggestionCount);
             Invoke(pos, "HandleQuickEnter");
@@ -169,7 +193,7 @@ public sealed class PosQuantityEntryTests
             Assert.Equal(3, cart.Rows.Count);
 
             pos.HandleShortcut(Keys.F4);
-            Application.DoEvents();
+            UiFocus.Settle(pos);
             Assert.True(pos.QuantityInputFocused);
             Assert.Equal(2, pos.SelectedLineQuantity);
             pos.QuantityText = "1";
@@ -178,7 +202,7 @@ public sealed class PosQuantityEntryTests
                 ["الرمز", "الصنف", "العبوة", "الكمية", "السعر", "الإجمالي"],
                 cart.Columns.Cast<DataGridViewColumn>().Where(c => c.Visible).OrderBy(c => c.DisplayIndex).Select(c => c.HeaderText));
             var checkout = all.OfType<KryptonButton>().Single(c => c.Text == "حفظ [F9]");
-            Application.DoEvents();
+            UiFocus.Settle(pos);
             Assert.True(checkout.Enabled);
             var labelW = TextRenderer.MeasureText(checkout.Text, checkout.StateCommon.Content.ShortText.Font!).Width;
             Assert.True(checkout.Width >= labelW + 60, $"{checkout.Width} < {labelW + 60}");
@@ -200,30 +224,30 @@ public sealed class PosQuantityEntryTests
             var med = Seed(services, stock: 10);
             Assert.False(string.IsNullOrWhiteSpace(med.Code));
             pos.RefreshData();
-            Application.DoEvents();
+            UiFocus.Settle(pos);
 
             var cart = Flatten(pos).OfType<KryptonDataGridView>().Single(g => g.Columns.Contains("Qty"));
             var quick = Flatten(pos).OfType<KryptonTextBox>().Single(t => t.CueHint.CueHintText == "باركود أو اسم الدواء");
 
             pos.EnterCodeForTests(med.Code);
-            Application.DoEvents();
+            UiFocus.Settle(pos);
             Assert.Equal(2, cart.Rows.Count);
             Assert.Equal(med.Code, cart.Rows[0].Cells["Code"].Value);
             Assert.Equal(med.ArabicName, cart.Rows[0].Cells["Name"].Value);
             Assert.True(pos.EntryInputFocused);
 
             quick.Text = "تجري";
-            Application.DoEvents();
+            UiFocus.Settle(pos);
             Assert.True(pos.SuggestionsVisible);
             Assert.Equal(1, pos.SuggestionCount);
             Assert.Equal("تجري", pos.LastSearchQueryForTests);
 
             quick.Text = "";
-            Application.DoEvents();
+            UiFocus.Settle(pos);
             Assert.False(pos.SuggestionsVisible);
 
             quick.Focus();
-            Application.DoEvents();
+            UiFocus.Settle(pos);
             Assert.Equal("تجري", quick.Text);
             Assert.True(pos.SuggestionsVisible);
             Assert.Equal(1, pos.SuggestionCount);
@@ -241,7 +265,7 @@ public sealed class PosQuantityEntryTests
     private static void FocusQuantity(PosControl pos)
     {
         pos.HandleShortcut(Keys.F4);
-        Application.DoEvents();
+        UiFocus.Settle(pos);
         Assert.True(pos.QuantityInputFocused);
     }
 

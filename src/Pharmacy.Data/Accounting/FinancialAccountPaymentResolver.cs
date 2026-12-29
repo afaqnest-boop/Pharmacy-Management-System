@@ -28,7 +28,9 @@ public static class FinancialAccountPaymentResolver
         string? financialAccountId,
         long amountMinor,
         bool outgoing,
-        bool allowForeign = false)
+        bool allowForeign = false,
+        string? actingUserId = null,
+        bool shiftRefund = false)
     {
         var method = string.IsNullOrWhiteSpace(paymentMethod) ? PaymentMethods.Cash : paymentMethod.Trim();
         if (!TablesReady(conn, tx))
@@ -39,6 +41,12 @@ public static class FinancialAccountPaymentResolver
                 PaymentMethod = method
             };
         }
+
+        // A cashier on shifts receives and returns cash through own boxes only.
+        if (method == PaymentMethods.Cash && CashierCustody.OwnCashAccount(conn, tx, actingUserId, financialAccountId) is { } own)
+            financialAccountId = own;
+        else
+            CashierCustody.RequireUsableBy(conn, tx, financialAccountId, shiftRefund);
 
         FinancialAccount account;
         if (string.IsNullOrWhiteSpace(financialAccountId))
@@ -64,7 +72,8 @@ public static class FinancialAccountPaymentResolver
             amountMinor,
             outgoing,
             LedgerWriter.CurrencySymbol(conn, tx),
-            allowForeign);
+            allowForeign,
+            cashierBox: CashierCustody.IsBox(conn, tx, account.Id));
         if (account.IsForeign && !LedgerWriter.IsEnabled(conn, tx))
             throw new InvalidOperationException(ExchangeRules.AccountingDisabledMessage);
 
@@ -87,12 +96,14 @@ public static class FinancialAccountPaymentResolver
         string? financialAccountId,
         long refundMinor,
         bool outgoing,
-        long? refundForeignMinor = null)
+        long? refundForeignMinor = null,
+        string? actingUserId = null,
+        bool shiftRefund = false)
     {
         if (refundMinor <= 0)
             return null;
         var method = string.IsNullOrWhiteSpace(refundMethod) ? PaymentMethods.Other : refundMethod.Trim();
-        var resolved = Resolve(conn, tx, method, financialAccountId, refundMinor, outgoing, allowForeign: true);
+        var resolved = Resolve(conn, tx, method, financialAccountId, refundMinor, outgoing, allowForeign: true, actingUserId, shiftRefund);
         if (resolved.CurrencyCode is null && refundForeignMinor is not null)
             throw new ArgumentException("حساب الرد بالعملة الأساسية، ولا يحتاج مبلغاً أجنبياً.");
         if (resolved.CurrencyCode is not null && refundForeignMinor is not > 0)
