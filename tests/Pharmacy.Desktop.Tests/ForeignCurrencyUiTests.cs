@@ -286,11 +286,27 @@ public sealed class ForeignCurrencyUiTests
         screen.RefreshData();
         screen.SetCurrencyForTests(Sar, 400);
         Assert.Contains(Sar, screen.UnitCostCaptionForTests);
+        Assert.Contains("(ر.ي)", screen.SalePriceCaptionForTests);
         screen.SetPaidForTests(100);
         screen.SetAccountForTests(FinancialAccountPaymentRules.SharedCashboxAccountId);
         Assert.Equal(4_000_000, screen.PaidFromAccountForTests);
         screen.SetCurrencyForTests("ر.ي", 0);
         Assert.Null(screen.PaidFromAccountForTests);
+        Assert.DoesNotContain("(", screen.SalePriceCaptionForTests);
+    });
+
+    [Fact]
+    public void PurchaseInvoice_InRiyals_ShowsTheUnitCostInTheSaleCurrency() => Run(services =>
+    {
+        var medicine = services.Medicines.Save(new Medicine { ArabicName = "دواء", SalePriceMinor = 7500, DefaultPurchasePriceMinor = 5000 }, services.RequireUserId());
+        using var screen = new PurchasesControl(services);
+        screen.RefreshData();
+        screen.SelectMedicineForTests(medicine.Id);
+        screen.SetCurrencyForTests(Sar, 400);
+        screen.SetUnitCostForTests(1.11m);
+        Assert.Contains("444.00", screen.EntryStatusForTests);
+        screen.SetCurrencyForTests(Sar, 200);
+        Assert.Contains("222.00", screen.EntryStatusForTests);
     });
 
     private static FinancialAccount Box(AppServices services, decimal opening, decimal rate) =>

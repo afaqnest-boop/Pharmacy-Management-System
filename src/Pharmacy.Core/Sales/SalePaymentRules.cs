@@ -189,6 +189,7 @@ public static class SalePaymentRules
         "Card" => "بطاقة",
         "BankTransfer" => "تحويل بنكي",
         "Other" => "أخرى",
+        PaymentMethods.SupplierCredit => "رصيدي عند المورد",
         _ => method
     };
 }

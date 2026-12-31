@@ -354,9 +354,6 @@ public sealed class UserActivityForm : KryptonForm
         var combo = new KryptonComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, MaxDropDownItems = 14 };
         AppTheme.StyleCombo(combo);
         combo.RightToLeft = RightToLeft.Yes;
-        // Krypton does not mirror the closed box, so Far is what puts the text on the right edge.
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
         return combo;
     }
 

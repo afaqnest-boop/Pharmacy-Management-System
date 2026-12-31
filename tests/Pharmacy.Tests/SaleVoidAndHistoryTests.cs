@@ -234,6 +234,16 @@ public sealed class SaleVoidAndHistoryTests
         });
         Assert.Single(one);
 
+        List<string> Sorted(SaleHistorySort sort, int offset = 0) => fx.Sales.Search(new SaleHistoryQuery
+        {
+            LocalFrom = yesterday, LocalTo = DateTime.Today, Sort = sort, Limit = 1, Offset = offset
+        }).Select(s => s.Id).ToList();
+        Assert.Equal([older.Id], Sorted(SaleHistorySort.Oldest));
+        Assert.Equal([todaySale.Id], Sorted(SaleHistorySort.VoidedFirst));
+        // Every order reads all invoices across its pages, none twice.
+        foreach (var sort in Enum.GetValues<SaleHistorySort>())
+            Assert.Equal(new[] { older.Id, todaySale.Id }.Order(), Sorted(sort).Concat(Sorted(sort, 1)).Order());
+
         Assert.Throws<ArgumentException>(() => fx.Sales.Search(new SaleHistoryQuery
         {
             LocalFrom = yesterday,

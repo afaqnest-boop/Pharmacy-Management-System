@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Krypton.Toolkit;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
+using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sales;
 using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Theme;
@@ -128,6 +129,10 @@ public sealed class ReturnsLogDetailForm : KryptonForm
         bool accountActive,
         string? currency)
     {
+        if (refund > 0 && method == PaymentMethods.SupplierCredit)
+            return $"قيمة البضاعة: {Money.Format(merchandise, currency)} · " +
+                   $"إلغاء الدين: {Money.Format(debt, currency)} · " +
+                   $"بقي رصيداً لي عند المورد: {Money.Format(refund, currency)}";
         var methodText = refund > 0 && !string.IsNullOrWhiteSpace(method)
             ? " · " + SalePaymentRules.DescribePaymentMethod(method)
               + " · " + FinancialAccountDisplay.AccountColumn(accountId, accountName, accountActive)

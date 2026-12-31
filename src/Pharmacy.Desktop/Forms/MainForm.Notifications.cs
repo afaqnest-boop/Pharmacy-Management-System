@@ -55,6 +55,8 @@ public sealed partial class MainForm
                 return _services.Search.FindPaymentParty(userId, SearchKinds.CustomerPayment, id) is { } customerId && customers.OpenCustomer(customerId, id);
             case NotificationTypes.SupplierBalanceOverdue when screen is SuppliersControl suppliers:
                 return suppliers.OpenSupplier(id, showDue: true);
+            case NotificationTypes.SupplierCreditOld when screen is SuppliersControl suppliers:
+                return suppliers.OpenSupplier(id);
             case NotificationTypes.SupplierBalancesTotal when screen is SuppliersControl suppliers:
                 suppliers.HighlightList();
                 return true;
@@ -74,7 +76,8 @@ public sealed partial class MainForm
             case NotificationTypes.HandoverPending when screen is CashierBoxesControl boxes:
                 return boxes.ShowHandover(id);
 
-            case NotificationTypes.PurchaseReceived or NotificationTypes.PurchaseWithoutSupplier when screen is PurchasesControl purchases:
+            case NotificationTypes.PurchaseReceived or NotificationTypes.PurchaseWithoutSupplier
+                or NotificationTypes.PurchaseDueTomorrow or NotificationTypes.PurchaseDue when screen is PurchasesControl purchases:
                 purchases.OpenPurchase(id);
                 return true;
             case NotificationTypes.PurchaseReturned when screen is ReturnsLogControl returns:

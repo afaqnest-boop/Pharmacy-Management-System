@@ -427,8 +427,6 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
         combo.Items.AddRange(items);
         AppTheme.StyleCombo(combo);
         combo.RightToLeft = RightToLeft.Yes;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Near;
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
         return combo;
     }
 

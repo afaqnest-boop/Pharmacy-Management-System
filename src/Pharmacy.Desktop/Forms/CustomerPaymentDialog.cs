@@ -145,12 +145,10 @@ public sealed class CustomerPaymentDialog : KryptonForm
         _cmbMethod.Items.AddRange(["نقدي", "بطاقة", "تحويل بنكي", "أخرى"]);
         _cmbMethod.SelectedIndex = 0;
         AppTheme.StyleCombo(_cmbMethod);
-        StyleArabicCombo(_cmbMethod);
         _cmbMethod.SelectedIndexChanged += (_, _) => RefreshAccounts();
 
         _cmbAccount.DropDownStyle = ComboBoxStyle.DropDownList;
         AppTheme.StyleCombo(_cmbAccount);
-        StyleArabicCombo(_cmbAccount);
         _cmbAccount.SelectedIndexChanged += (_, _) => ApplyAccountCurrency();
         _numAmount.ValueChanged += (_, _) => DescribeForeign();
         _tender.Rate.ValueChanged += (_, _) =>
@@ -225,16 +223,6 @@ public sealed class CustomerPaymentDialog : KryptonForm
         lbl.TextAlign = ContentAlignment.MiddleRight;
         lbl.Padding = new Padding(4, 4, 4, 4);
         lbl.BackColor = Color.White;
-    }
-
-    private static void StyleArabicCombo(KryptonComboBox combo)
-    {
-        combo.RightToLeft = RightToLeft.No;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateCommon.ComboBox.Content.Padding = new Padding(12, 6, 36, 6);
-        combo.StateNormal.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateActive.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Far;
     }
 
     private void LayoutBody()

@@ -20,7 +20,9 @@ public sealed class SupplierAccountForm : KryptonForm
     private readonly KryptonDataGridView _gridPayments;
     private readonly KryptonButton _btnPay = new() { Text = "تسجيل دفعة على الفاتورة المحددة" };
     private readonly KryptonButton _btnPrintPayment = new() { Text = "طباعة سند الدفعة المحددة", Visible = false };
+    private readonly KryptonButton _btnReceiveCredit = new() { Text = "استلام الرصيد", Visible = false };
     private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
+    private readonly PartyStatementPanel _statement;
     private readonly Panel _payBar = new();
     private readonly Panel _footer = new();
     private readonly PharmacyTabHost _tabs = new() { Dock = DockStyle.Fill };
@@ -38,6 +40,7 @@ public sealed class SupplierAccountForm : KryptonForm
     private const string OpeningRowPrefix = "opening:";
 
     public int OutstandingRowCount => _outstandingCount;
+    public bool CanReceiveCredit { get; private set; }
     public string SummaryText => PopupStyle.Plain(_lblSummary.Text);
 
     public SupplierAccountForm(AppServices services, string supplierId)
@@ -131,11 +134,11 @@ public sealed class SupplierAccountForm : KryptonForm
         _paymentsPeriod = new DateRangeFilter("الكل", _btnPrintPayments);
         _paymentsPeriod.RangeChanged += (_, _) => ShowPayments();
         paymentsHost.Controls.Add(_paymentsPeriod);
-        var statementPanel = new PartyStatementPanel(_services, supplier: true, _supplierId);
+        _statement = new PartyStatementPanel(_services, supplier: true, _supplierId);
         tabs.AddPage("كل المشتريات", purchasesHost);
         tabs.AddPage("الفواتير المستحقة", outstandingHost);
         tabs.AddPage("سجل الدفعات", paymentsHost);
-        tabs.AddPage("كشف الحساب", statementPanel);
+        tabs.AddPage("كشف الحساب", _statement);
         tabs.UseDialogLayout();
         // The receipt button belongs to the payments tab.
         paymentsHost.VisibleChanged += (_, _) => _btnPrintPayment.Visible = paymentsHost.Visible && _shownPayments.Count > 0;
@@ -162,6 +165,10 @@ public sealed class SupplierAccountForm : KryptonForm
         AppTheme.StyleSecondaryButton(_btnPrintPayment, 10f);
         FitActionButton(_btnPrintPayment, btnH, minWidth: 220);
         _btnPrintPayment.Click += (_, _) => PrintSelectedPayment();
+        AppTheme.StylePrimaryButton(_btnReceiveCredit, 10f);
+        FitActionButton(_btnReceiveCredit, btnH, minWidth: 160);
+        _btnReceiveCredit.Click += (_, _) => ReceiveCredit();
+        _footer.Controls.Add(_btnReceiveCredit);
         _footer.Controls.Add(_btnClose);
         _footer.Controls.Add(_btnPrintPayment);
         _footer.Resize += (_, _) =>
@@ -169,6 +176,7 @@ public sealed class SupplierAccountForm : KryptonForm
             _btnClose.Top = _footer.Padding.Top;
             _btnClose.Left = _footer.Padding.Left;
             _btnPrintPayment.Top = _footer.Padding.Top;
+            _btnReceiveCredit.Location = new Point(_btnClose.Right + 12, _footer.Padding.Top);
             PlacePrintButton();
         };
         // It also gets wider once the window's own text style is applied.
@@ -271,9 +279,12 @@ public sealed class SupplierAccountForm : KryptonForm
             $"\nإجمالي المشتريات: {Money.Format(s.TotalPurchasesMinor, cur)}" +
             $"  ·  المدفوع: {Money.Format(s.TotalPaidMinor, cur)}" +
             $"  ·  المستحق: {ExchangeUi.DebtText(s, cur)}" +
+            (s.Credits.Count > 0 ? $"  ·  لك عند المورد: {SupplierCreditRules.Describe(s.Credits, cur)}" : "") +
             (s.ForeignDebts.Count > 0 ? $"  ·  قيمته الدفترية: {Money.Format(s.BalanceMinor, cur)}" : "") +
             string.Concat(_account.OpeningBalances.Select(o =>
                 $"\nالرصيد الافتتاحي: {Money.Format(o.NativeAmountMinor, o.CurrencyCode ?? cur)}  ·  المتبقي منه: {Money.Format(o.NativeRemainingMinor, o.CurrencyCode ?? cur)}")));
+
+        CanReceiveCredit = _btnReceiveCredit.Visible = s.Credits.Count > 0;
 
         _gridOutstanding.Rows.Clear();
         _outstandingCount = 0;
@@ -396,6 +407,17 @@ public sealed class SupplierAccountForm : KryptonForm
         payment.SupplierName ??= _account.Supplier.Name;
         payment.SupplierCode ??= _account.Supplier.Code;
         ReceiptPrinter.PrintOrPreview(PrintDocuments.SupplierPayment(payment, _services.PrintContext), previewOnly: true, this);
+    }
+
+    private void ReceiveCredit()
+    {
+        using var dlg = new SupplierCreditReceiptForm(_services, _account.Supplier);
+        AppTheme.PolishText(dlg);
+        if (dlg.ShowDialog(this) != DialogResult.OK)
+            return;
+        _services.SyncCoordinator.NotifyLocalChange();
+        LoadAccount();
+        _statement.Reload();
     }
 
     private void CollectPayment()

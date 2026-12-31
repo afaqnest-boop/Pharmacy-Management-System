@@ -342,7 +342,6 @@ public sealed class CheckoutDialog : KryptonForm
         _cmbPayment.Items.Add("تحويل بنكي");
         _cmbPayment.Items.Add("أخرى");
         AppTheme.StyleCombo(_cmbPayment);
-        StyleArabicCombo(_cmbPayment);
         _cmbPayment.SelectedIndex = 0;
         _cmbPayment.SelectedIndexChanged += (_, _) => RefreshAccounts();
         AddLabeledControl(body, "\u200Fطريقة الدفع", _cmbPayment, AppTheme.CaptionHeight() + AppTheme.InputHeight() + 18);
@@ -353,7 +352,6 @@ public sealed class CheckoutDialog : KryptonForm
             DropDownStyle = ComboBoxStyle.DropDownList
         };
         AppTheme.StyleCombo(_cmbAccount);
-        StyleArabicCombo(_cmbAccount);
         AddLabeledControl(body, "\u200Fالحساب المالي", _cmbAccount, AppTheme.CaptionHeight() + AppTheme.InputHeight() + 18);
         _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
         _lblAccountIssue.Dock = DockStyle.Top;
@@ -666,18 +664,6 @@ public sealed class CheckoutDialog : KryptonForm
         wrap.Controls.Add(lbl);
         parent.Controls.Add(wrap);
         wrap.BringToFront();
-    }
-
-    private static void StyleArabicCombo(KryptonComboBox combo)
-    {
-        // LTR shell + Far text keeps Arabic/parentheses readable without clipping the start.
-        combo.RightToLeft = RightToLeft.No;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateCommon.ComboBox.Content.Padding = new Padding(12, 6, 36, 6);
-        combo.StateNormal.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateActive.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Far;
-        combo.StateCommon.Item.Content.ShortText.Trim = PaletteTextTrim.Hide;
     }
 
     private static void PolishCheck(KryptonCheckBox check)

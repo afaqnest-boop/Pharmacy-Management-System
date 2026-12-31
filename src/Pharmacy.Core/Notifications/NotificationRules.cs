@@ -15,6 +15,8 @@ public static class NotificationTypes
     public const string CustomerCreditExceeded = "CustomerCreditExceeded";
     public const string SupplierBalancesTotal = "SupplierBalancesTotal";
     public const string SupplierBalanceOverdue = "SupplierBalanceOverdue";
+    /// <summary>The supplier has been holding pharmacy money for long: collect it or use it.</summary>
+    public const string SupplierCreditOld = "SupplierCreditOld";
     public const string AccountNegative = "AccountNegative";
     public const string CashboxNegative = "CashboxNegative";
     public const string CashboxNotOpened = "CashboxNotOpened";
@@ -27,6 +29,10 @@ public static class NotificationTypes
     public const string PurchaseReceived = "PurchaseReceived";
     public const string PurchaseReturned = "PurchaseReturned";
     public const string PurchaseWithoutSupplier = "PurchaseWithoutSupplier";
+    /// <summary>The agreed payment day of a credit purchase is tomorrow.</summary>
+    public const string PurchaseDueTomorrow = "PurchaseDueTomorrow";
+    /// <summary>The payment day has come. Stays until the invoice is paid.</summary>
+    public const string PurchaseDue = "PurchaseDue";
     public const string OperationFailed = "OperationFailed";
     public const string SyncFailed = "SyncFailed";
     public const string BackupOverdue = "BackupOverdue";
@@ -80,6 +86,7 @@ public static class NotificationRules
         new(NotificationTypes.CustomerCreditExceeded, NotificationCategories.Financial, AppNavKeys.DebtCollection, false),
         new(NotificationTypes.SupplierBalancesTotal, NotificationCategories.Financial, AppNavKeys.Suppliers, true),
         new(NotificationTypes.SupplierBalanceOverdue, NotificationCategories.Financial, AppNavKeys.Suppliers, true),
+        new(NotificationTypes.SupplierCreditOld, NotificationCategories.Financial, AppNavKeys.Suppliers, true),
         new(NotificationTypes.AccountNegative, NotificationCategories.Financial, AppNavKeys.Accounting, true),
         new(NotificationTypes.CashboxNegative, NotificationCategories.Financial, AppNavKeys.Cashbox, true),
         new(NotificationTypes.CashboxNotOpened, NotificationCategories.Financial, AppNavKeys.Cashbox, true),
@@ -91,6 +98,8 @@ public static class NotificationRules
         new(NotificationTypes.PurchaseReceived, NotificationCategories.Operations, AppNavKeys.Purchases, false),
         new(NotificationTypes.PurchaseReturned, NotificationCategories.Operations, AppNavKeys.PurchaseReturn, false),
         new(NotificationTypes.PurchaseWithoutSupplier, NotificationCategories.Operations, AppNavKeys.Purchases, true),
+        new(NotificationTypes.PurchaseDueTomorrow, NotificationCategories.Financial, AppNavKeys.Purchases, false),
+        new(NotificationTypes.PurchaseDue, NotificationCategories.Financial, AppNavKeys.Purchases, false),
         new(NotificationTypes.OperationFailed, NotificationCategories.Operations, AppNavKeys.Settings, true),
         new(NotificationTypes.SyncFailed, NotificationCategories.Operations, AppNavKeys.Settings, true),
         new(NotificationTypes.BackupOverdue, NotificationCategories.Operations, AppNavKeys.Settings, true)

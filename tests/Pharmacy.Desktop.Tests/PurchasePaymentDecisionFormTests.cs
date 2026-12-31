@@ -15,6 +15,9 @@ public sealed class PurchasePaymentDecisionFormTests
                 Assert.True(withSupplier.CanRecordDebt);
                 Assert.True(withSupplier.CanPayPartial);
                 Assert.Null(withSupplier.SelectedMode);
+                Assert.Null(withSupplier.DueDate);
+                withSupplier.SetDueDateForTests(DateTime.Today.AddDays(7));
+                Assert.Equal(DateTime.Today.AddDays(7), withSupplier.DueDate);
             }
 
             using (var noSupplier = new PurchasePaymentDecisionForm(2000, 0, 500, null, "نقدي", "ر.ي"))

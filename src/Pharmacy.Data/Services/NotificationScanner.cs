@@ -3,6 +3,7 @@ using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Notifications;
+using Pharmacy.Core.Purchases;
 using Pharmacy.Core.Sales;
 using Pharmacy.Data.Accounting;
 
@@ -39,14 +40,16 @@ internal static class NotificationScanner
         string Amount(long minor) => Money.FormatPlain(minor, currency);
 
         AddExpiry(conn, tx, now.Date, found);
-        AddStock(conn, tx, found);
+        AddStock(conn, tx, now.Date, found);
         AddSaleShortages(conn, tx, found);
         AddCustomerDebts(conn, tx, now, found, Amount);
         AddSupplierBalances(conn, tx, now, found, Amount);
+        AddSupplierCredits(conn, tx, now, found, currency);
         AddAccounts(conn, tx, found, Amount);
         AddHandovers(conn, tx, found);
         AddMoneyEvents(conn, tx, now, found, currency);
         AddPurchaseEvents(conn, tx, now, found, Amount);
+        AddPurchaseDueDates(conn, tx, now.Date, found, currency);
         AddSystem(conn, tx, now.Date, found);
         return found;
     }
@@ -76,9 +79,9 @@ internal static class NotificationScanner
     }
 
     /// <summary>Same quantity rule as the low-stock report. A medicine that never had a batch was never stocked, so it is not "out".</summary>
-    private static void AddStock(SqliteConnection conn, SqliteTransaction tx, List<NotificationCandidate> found) =>
+    private static void AddStock(SqliteConnection conn, SqliteTransaction tx, DateTime today, List<NotificationCandidate> found) =>
         Read(conn, tx, """
-            SELECT m.Id, m.ArabicName, m.ReorderLevel, SUM(MAX(b.QuantityRemaining, 0)) AS Qty
+            SELECT m.Id, m.ArabicName, m.ReorderLevel, SUM(CASE WHEN b.ExpiryDate >= @Today THEN MAX(b.QuantityRemaining, 0) ELSE 0 END) AS Qty
             FROM Medicines m
             INNER JOIN MedicineBatches b ON b.MedicineId = m.Id
             WHERE m.DeletedAtUtc IS NULL AND m.IsActive = 1
@@ -90,10 +93,11 @@ internal static class NotificationScanner
                 var quantity = r.GetInt64(3);
                 found.Add(quantity == 0
                     ? new NotificationCandidate(NotificationTypes.OutOfStock, r.GetString(0), NotificationSeverity.Critical,
-                        "نفد من المخزون: " + r.GetString(1), $"لا توجد كمية متبقية. حد إعادة الطلب {r.GetInt64(2)} حبة.")
+                        "نفد من المخزون: " + r.GetString(1), $"لا توجد كمية صالحة للبيع. حد إعادة الطلب {r.GetInt64(2)} حبة.")
                     : new NotificationCandidate(NotificationTypes.LowStock, r.GetString(0), NotificationSeverity.Warning,
                         "مخزون منخفض: " + r.GetString(1), $"المتبقي {quantity} حبة، وحد إعادة الطلب {r.GetInt64(2)} حبة."));
-            });
+            },
+            ("@Today", Day(today)));
 
     /// <summary>Seen only by those who may settle it, see <see cref="NotificationRules.CanSee"/>.</summary>
     private static void AddSaleShortages(SqliteConnection conn, SqliteTransaction tx, List<NotificationCandidate> found) =>
@@ -176,6 +180,28 @@ internal static class NotificationScanner
                 "مستحق متأخر للمورد: " + r.GetString(1),
                 $"مبلغ {amount(r.GetInt64(2))} مضى عليه أكثر من {NotificationRules.OverdueDebtDays} يوماً، وأقدمه بتاريخ {UtcClock.FormatLocalDate(r.GetString(3))}.")),
             ("@Before", Before(now, NotificationRules.OverdueDebtDays)));
+    }
+
+    /// <summary>Pharmacy money a supplier has been holding for long. The oldest part counts, whatever was used since.</summary>
+    private static void AddSupplierCredits(
+        SqliteConnection conn, SqliteTransaction tx, DateTime now, List<NotificationCandidate> found, string currency)
+    {
+        var balances = SupplierCreditLedger.Load(conn, tx);
+        if (balances.Count == 0)
+            return;
+        var before = Before(now, NotificationRules.OverdueDebtDays);
+        foreach (var supplier in SupplierCreditLedger.Movements(conn, tx).GroupBy(m => m.SupplierId))
+        {
+            var since = supplier.GroupBy(m => m.CurrencyCode ?? "", StringComparer.OrdinalIgnoreCase)
+                .Select(SupplierCreditRules.OpenSince).OfType<string>().Min(StringComparer.Ordinal);
+            if (since is null || string.CompareOrdinal(since, before) >= 0 || !balances.TryGetValue(supplier.Key, out var held))
+                continue;
+            Read(conn, tx, "SELECT Name FROM Suppliers WHERE Id = @Id AND DeletedAtUtc IS NULL;",
+                r => found.Add(new NotificationCandidate(NotificationTypes.SupplierCreditOld, supplier.Key, NotificationSeverity.Warning,
+                    "لك رصيد عند المورد: " + r.GetString(0),
+                    $"{SupplierCreditRules.Describe(held, currency)} منذ أكثر من {NotificationRules.OverdueDebtDays} يوماً، وأقدمه بتاريخ {UtcClock.FormatLocalDate(since)}. استلمه أو اخصمه من فاتورة.")),
+                ("@Id", supplier.Key));
+        }
     }
 
     /// <summary>One line for all parties: a new debt is routine and must not raise a notification of its own.</summary>
@@ -363,6 +389,35 @@ internal static class NotificationScanner
                         "مشتريات غير مسددة بلا مورد: " + r.GetString(1), $"المتبقي {amount(r.GetInt64(2))} غير محسوب على أي مورد."));
             });
     }
+
+    /// <summary>Two types, so the payment day raises a new notification even when the one of the day before was read.</summary>
+    private static void AddPurchaseDueDates(
+        SqliteConnection conn, SqliteTransaction tx, DateTime today, List<NotificationCandidate> found, string currency) =>
+        Read(conn, tx, """
+            SELECT p.Id, p.InvoiceNumber, COALESCE(s.Name, 'غير محدد'), p.DueDate, p.CurrencyCode,
+                   CASE WHEN p.CurrencyCode IS NULL
+                        THEN p.TotalCostMinor - p.PaidAmountMinor
+                             - COALESCE((SELECT SUM(r.DebtCancelledMinor) FROM PurchaseReturns r WHERE r.PurchaseId = p.Id), 0)
+                        ELSE COALESCE(p.ForeignTotalMinor, 0) - p.ForeignPaidMinor
+                             - COALESCE((SELECT SUM(r.ForeignDebtCancelledMinor) FROM PurchaseReturns r WHERE r.PurchaseId = p.Id), 0)
+                   END AS Remaining
+            FROM Purchases p
+            LEFT JOIN Suppliers s ON s.Id = p.SupplierId
+            WHERE p.DueDate <= @Tomorrow AND p.TotalCostMinor > p.PaidAmountMinor;
+            """,
+            r =>
+            {
+                if (r.GetInt64(5) <= 0)
+                    return;
+                var due = string.CompareOrdinal(r.GetString(3), Day(today)) <= 0;
+                found.Add(new NotificationCandidate(
+                    due ? NotificationTypes.PurchaseDue : NotificationTypes.PurchaseDueTomorrow,
+                    r.GetString(0),
+                    due ? NotificationSeverity.Critical : NotificationSeverity.Warning,
+                    (due ? "حان موعد السداد للمورد: " : "غداً موعد السداد للمورد: ") + r.GetString(2),
+                    $"الفاتورة {r.GetString(1)}، المتبقي {Money.FormatPlain(r.GetInt64(5), r.IsDBNull(4) ? currency : r.GetString(4))}، الموعد {r.GetString(3).Replace('-', '/')}."));
+            },
+            ("@Tomorrow", Day(today.AddDays(1))));
 
     private static void AddSystem(SqliteConnection conn, SqliteTransaction tx, DateTime today, List<NotificationCandidate> found)
     {

@@ -88,7 +88,7 @@ public static partial class PrintDocuments
                     [
                         .. Payment("طريقة الدفع", purchase.PaidAmountMinor, purchase.PaymentMethod, purchase.FinancialAccountId,
                             purchase.FinancialAccountCode, purchase.FinancialAccountNameAr, purchase.FinancialAccountIsActive),
-                        new(purchase.IsCancelled ? "حالة الفاتورة" : "حالة الدفع", PurchaseReceivingRules.DescribeStatus(purchase), Strong: true)
+                        new(purchase.IsCancelled || purchase.IsFullyReturned ? "حالة الفاتورة" : "حالة الدفع", PurchaseReceivingRules.DescribeStatus(purchase), Strong: true)
                     ]),
                     new PrintTotals(
                         [
@@ -242,11 +242,12 @@ public static partial class PrintDocuments
     public static PrintSheet SupplierPayment(PurchasePayment payment, PrintContext context)
     {
         var cur = context.Settings.CurrencySymbol;
-        return Receipt("سند صرف لمورد", "رقم السند", payment.PaymentNumber, context) with
+        var fromCredit = payment.PaymentMethod == PaymentMethods.SupplierCredit;
+        return Receipt(fromCredit ? "سند سداد من رصيدي عند المورد" : "سند صرف لمورد", "رقم السند", payment.PaymentNumber, context) with
         {
             Blocks =
             [
-                Amount("المبلغ المدفوع", Money.Format(
+                Amount(fromCredit ? "المبلغ المخصوم من الرصيد" : "المبلغ المدفوع", Money.Format(
                     payment.IsCrossCurrency ? payment.NativePaidMinor : payment.NativeDebtMinor,
                     (payment.IsCrossCurrency ? payment.PaidCurrencyCode : payment.DebtCurrencyCode) ?? cur)),
                 new PrintFields(
@@ -439,6 +440,8 @@ public static partial class PrintDocuments
             yield break;
         yield return new(label, SalePaymentRules.DescribePaymentMethod(method ?? ""));
         if (FinancialAccountDisplay.ReceiptAccountName(accountId, accountName, isActive) is not { Length: > 0 } account)
+            yield break;
+        if (account == SupplierCreditRules.AccountLabel)
             yield break;
         yield return new("الحساب المالي", account);
         yield return new("رمز الحساب", accountCode);

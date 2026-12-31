@@ -69,9 +69,6 @@ public sealed class PurchaseCorrectionUiTests
         log.SetPeriod(DateTime.Today.AddDays(-34), DateTime.Today.AddDays(-30));
         Assert.Empty(log.CellsForTests("Inv"));
         Assert.Equal("لا توجد فواتير مشتريات في هذه الفترة.", log.SummaryForTests);
-
-        control.ShowTab(2);
-        Snap(host, "suppliers");
     });
 
     [Fact]

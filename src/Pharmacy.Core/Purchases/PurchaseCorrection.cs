@@ -24,11 +24,14 @@ public sealed class PurchaseCorrectionDraft
     public string? SupplierId { get; init; }
     public string? SupplierInvoiceRef { get; init; }
     public string Notes { get; init; } = string.Empty;
+    public string? DueDate { get; init; }
     public string? CurrencyCode { get; init; }
     public decimal ExchangeRate { get; init; }
     /// <summary>Discount and paid amount of the copy, in the invoice currency.</summary>
     public long DiscountMinor { get; init; }
     public long PaidMinor { get; init; }
+    /// <summary>Part of the original paid from supplier credit; it returns to the credit and is offered again on the copy.</summary>
+    public long SupplierCreditMinor { get; init; }
     public string? PaymentMethod { get; init; }
     public string? FinancialAccountId { get; init; }
     public IReadOnlyList<PurchaseCorrectionLine> Lines { get; init; } = [];
@@ -96,10 +99,10 @@ public static class PurchaseCorrectionRules
             ? discount
             : (long)Math.Round((decimal)discount * copied / subtotal, MidpointRounding.AwayFromZero));
 
-        var refund = Calculate(workspace, returnLines).RefundMinor;
-        var nativeRefund = purchase.IsForeign
-            ? ExchangeRules.ForeignShare(purchase.PaidAmountMinor, purchase.ForeignPaidMinor, refund)
-            : refund;
+        var nativeRefund = NativeRefund(purchase, Calculate(workspace, returnLines).RefundMinor);
+        var credit = CreditPart(workspace, nativeRefund);
+        var copiedNet = copied - copiedDiscount;
+        var paid = Math.Min(nativeRefund - credit, copiedNet);
         var note = CorrectionReason(purchase.InvoiceNumber);
         return new PurchaseCorrectionDraft
         {
@@ -108,11 +111,13 @@ public static class PurchaseCorrectionRules
             SupplierId = purchase.SupplierId,
             SupplierInvoiceRef = purchase.SupplierInvoiceRef,
             Notes = string.IsNullOrWhiteSpace(purchase.Notes) ? note : $"{purchase.Notes.Trim()} - {note}",
+            DueDate = purchase.DueDate,
             CurrencyCode = purchase.CurrencyCode,
             ExchangeRate = purchase.ExchangeRate ?? 0,
             DiscountMinor = copiedDiscount,
-            PaidMinor = Math.Min(nativeRefund, copied - copiedDiscount),
-            PaymentMethod = purchase.PaymentMethod,
+            PaidMinor = paid,
+            SupplierCreditMinor = Math.Min(credit, copiedNet - paid),
+            PaymentMethod = purchase.PaymentMethod == PaymentMethods.SupplierCredit ? PaymentMethods.Cash : purchase.PaymentMethod,
             FinancialAccountId = purchase.FinancialAccountId,
             Lines = lines,
             ReturnLines = returnLines,
@@ -121,6 +126,15 @@ public static class PurchaseCorrectionRules
                 .Select(l => l.MedicineArabicName).Distinct().ToList()
         };
     }
+
+    /// <summary>A refund of the invoice in its own currency.</summary>
+    public static long NativeRefund(Purchase purchase, long refundMinor) => purchase.IsForeign
+        ? ExchangeRules.ForeignShare(purchase.PaidAmountMinor, purchase.ForeignPaidMinor, refundMinor)
+        : refundMinor;
+
+    /// <summary>Part of a refund that was paid from supplier credit, so it goes back to the credit. In the invoice currency.</summary>
+    public static long CreditPart(PurchaseReturnWorkspace workspace, long nativeRefundMinor) =>
+        Math.Min(workspace.CreditPaidMinor, nativeRefundMinor);
 
     /// <summary>What returning these lines cancels from the debt and gives back.</summary>
     public static PurchaseReturnCalculation Calculate(

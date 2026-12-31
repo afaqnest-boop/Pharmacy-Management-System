@@ -115,8 +115,9 @@ public sealed class ReportRepository
                 SELECT COUNT(*)
                 FROM Medicines m
                 WHERE m.DeletedAtUtc IS NULL AND m.IsActive = 1
-                  AND COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0), 0) <= m.ReorderLevel;
+                  AND COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0 AND b.ExpiryDate >= @Today), 0) <= m.ReorderLevel;
                 """;
+            lowCmd.Parameters.AddWithValue("@Today", today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
             summary.LowStockCount = Convert.ToInt32(lowCmd.ExecuteScalar());
         }
 
@@ -586,6 +587,7 @@ public sealed class ReportRepository
             .ToList();
     }
 
+    /// <summary>Only units that can still be sold count, so a medicine whose whole stock has expired is a shortage.</summary>
     public List<StockAlertItem> GetLowStockAlerts()
     {
         using var conn = _factory.OpenConnection();
@@ -593,15 +595,16 @@ public sealed class ReportRepository
         cmd.CommandText = """
             SELECT
                 m.Id, m.Barcode, m.ArabicName, m.Category,
-                COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0), 0) AS CurrentQty,
+                COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0 AND b.ExpiryDate >= @Today), 0) AS CurrentQty,
                 m.ReorderLevel,
                 m.Code
             FROM Medicines m
             WHERE m.DeletedAtUtc IS NULL AND m.IsActive = 1
-              AND COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0), 0) <= m.ReorderLevel
+              AND COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0 AND b.ExpiryDate >= @Today), 0) <= m.ReorderLevel
             ORDER BY CurrentQty ASC, m.ArabicName ASC;
             """;
 
+        cmd.Parameters.AddWithValue("@Today", DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         var list = new List<StockAlertItem>();
         using var r = cmd.ExecuteReader();
         while (r.Read())

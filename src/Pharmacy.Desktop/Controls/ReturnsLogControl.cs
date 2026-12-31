@@ -23,6 +23,7 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnDetails;
     private readonly Label _lblSummary;
     private CapturedGridPager _pager = null!;
+    private readonly GridSorter<ReturnsLogRow> _sorter;
     private ReturnsLogReport _report = new();
 
     private static readonly (string? Key, string Label)[] KindOptions =
@@ -185,8 +186,7 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
 
         _lblSummary = new Label
         {
-            Dock = DockStyle.Top,
-            Height = 32,
+            Dock = DockStyle.Fill,
             Font = AppTheme.FontRegular(10f),
             ForeColor = AppTheme.TextPrimary,
             TextAlign = ContentAlignment.MiddleRight,
@@ -221,8 +221,8 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
         {
             col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
             col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
-            col.SortMode = DataGridViewColumnSortMode.NotSortable;
         }
+        _sorter = new GridSorter<ReturnsLogRow>(_grid, SortOptions.Returns, BindGrid);
         // Keep date then time in reading order inside the RTL grid; the stored value stays plain.
         _grid.CellFormatting += (_, e) =>
         {
@@ -237,7 +237,10 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
         _grid.CellDoubleClick += (_, _) => OpenSelected();
         GridCopyHelper.Attach(_grid);
         gridCard.Controls.Add(_grid);
-        gridCard.Controls.Add(_lblSummary);
+        var summaryRow = new Panel { Dock = DockStyle.Top, Height = inputH + 10, Padding = new Padding(0, 0, 0, 10), BackColor = Color.White, RightToLeft = RightToLeft.No };
+        summaryRow.Controls.Add(_lblSummary);
+        summaryRow.Controls.Add(PurchaseLogPanel.SortBox(_sorter.Combo));
+        gridCard.Controls.Add(summaryRow);
         _pager = CapturedGridPager.Attach(gridCard, _grid);
 
         Controls.Add(gridCard);
@@ -287,6 +290,8 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
     }
 
     public void SearchForTests(string query) => _txtSearch.Text = query;
+
+    public void ClickColumnForTests(string column) => _sorter.ClickColumn(column);
 
     public void SetPeriodForTests(DateTime from, DateTime to)
     {
@@ -349,9 +354,10 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
             // The embedding marks keep RTL order: AppTheme.PolishText resets every label to left-to-right.
             $"\u202Bالعدد: {_report.ReturnCount}  ·  قيمة البضاعة: {Money.Format(_report.MerchandiseValueMinor, cur)}" +
             $"  ·  إلغاء الدين: {Money.Format(_report.DebtCancelledMinor, cur)}" +
-            $"  ·  المردود النقدي: {Money.Format(_report.RefundMinor, cur)}\u202C";
+            $"  ·  المردود النقدي: {Money.Format(_report.RefundMinor - _report.SupplierCreditMinor, cur)}" +
+            (_report.SupplierCreditMinor > 0 ? $"  ·  بقي رصيداً لي عند الموردين: {Money.Format(_report.SupplierCreditMinor, cur)}" : "") + "\u202C";
         _grid.Rows.Clear();
-        foreach (var row in _report.Rows)
+        foreach (var row in _sorter.Apply(_report.Rows))
         {
             _grid.Rows.Add(
                 row.Id,
@@ -415,7 +421,7 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
     }
 
     private string ListSubtitle() =>
-        $"{_services.CurrentSettings.PharmacyName} · القائمة الحالية بعد التصفية";
+        $"{_services.CurrentSettings.PharmacyName} · القائمة الحالية بعد التصفية · فرز: {_sorter.Current.Label}";
 
     private string ListSummary()
     {
@@ -607,9 +613,6 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
         combo.Items.AddRange(items);
         AppTheme.StyleCombo(combo);
         combo.RightToLeft = RightToLeft.Yes;
-        // Krypton does not mirror the closed box, so Far is what puts the text on the right edge.
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
         return combo;
     }
 

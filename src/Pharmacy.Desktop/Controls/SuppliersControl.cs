@@ -12,26 +12,18 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
 {
     private readonly AppServices _services;
     private readonly KryptonTextBox _txtSearch;
-    private readonly KryptonComboBox _cmbSort;
+    private readonly GridSorter<Supplier> _sorter;
     private readonly KryptonDataGridView _grid;
     private readonly KryptonButton _btnEdit;
     private readonly KryptonButton _btnDetails;
+    private readonly KryptonButton _btnDelete;
     private readonly Label _kpiTotalVal;
     private readonly Label _kpiDebtorsVal;
     private readonly Label _kpiDebtVal;
     private List<Supplier> _suppliers = [];
     private CapturedGridPager _pager = null!;
     private string _lastQuery = "";
-    private string _lastSortKey = "Name";
-
-    private static readonly (string Key, string Label)[] SortOptions =
-    [
-        ("Name", "الاسم"),
-        ("DueFirst", "عليه مستحقات أولاً"),
-        ("SettledFirst", "مسدد أولاً"),
-        ("BalanceDesc", "المستحقات من الأعلى"),
-        ("BalanceAsc", "المستحقات من الأقل")
-    ];
+    private string _lastSort = "";
 
     public SuppliersControl(AppServices services)
     {
@@ -136,7 +128,13 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
             Padding = Padding.Empty,
             RightToLeft = RightToLeft.No
         };
+        _btnDelete = new KryptonButton { Text = "حذف", Margin = btnMargin, Enabled = false };
+        AppTheme.StyleDangerButton(_btnDelete, 10f);
+        FitActionButton(_btnDelete, actionBtnH);
+        _btnDelete.Click += (_, _) => DeleteSelectedSupplier();
+
         // LTR + Dock.Right: last added = rightmost (إضافة مورد)
+        actionsFlow.Controls.Add(_btnDelete);
         actionsFlow.Controls.Add(_btnDetails);
         actionsFlow.Controls.Add(_btnEdit);
         actionsFlow.Controls.Add(btnAdd);
@@ -182,9 +180,6 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
         _txtSearch.TextChanged += (_, _) => RefreshData();
         _txtSearch.Height = AppTheme.InputHeight();
 
-        _cmbSort = CreateSortCombo(SortOptions.Select(o => o.Label).ToArray());
-        _cmbSort.SelectedIndex = 0;
-        _cmbSort.SelectedIndexChanged += (_, _) => RefreshData();
 
         var searchHost = new TableLayoutPanel
         {
@@ -203,9 +198,7 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
         searchHost.Controls.Add(MakeFilterCaption("بحث بالاسم أو الهاتف أو رمز المورد"), 0, 0);
         searchHost.Controls.Add(MakeFilterCaption("فرز حسب"), 1, 0);
         searchHost.Controls.Add(_txtSearch, 0, 1);
-        searchHost.Controls.Add(_cmbSort, 1, 1);
         _txtSearch.Margin = new Padding(0, 0, 8, 0);
-        _cmbSort.Margin = Padding.Empty;
 
         // Dock.Top stack: last added = top
         toolbar.Controls.Add(searchHost);
@@ -228,16 +221,21 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
         _grid.Columns.Add("Code", "الرمز");
         _grid.Columns.Add("Name", "اسم المورد");
         _grid.Columns.Add("Phone", "الهاتف");
+        _grid.Columns.Add("Address", "العنوان");
         _grid.Columns.Add("Purchases", "إجمالي المشتريات");
         _grid.Columns.Add("Paid", "المدفوع");
         _grid.Columns.Add("Balance", "الرصيد المستحق");
+        _grid.Columns.Add("Credit", "لك عنده");
         _grid.Columns.Add("Status", "حالة الحساب");
         foreach (DataGridViewColumn col in _grid.Columns)
         {
             col.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
             col.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleLeft;
-            col.SortMode = DataGridViewColumnSortMode.NotSortable;
         }
+        _sorter = new GridSorter<Supplier>(_grid, SortOptions.Suppliers, RefreshData);
+        _sorter.Combo.Dock = DockStyle.Fill;
+        _sorter.Combo.Margin = Padding.Empty;
+        searchHost.Controls.Add(_sorter.Combo, 1, 1);
 
         _grid.SelectionChanged += (_, _) => UpdateActionButtons();
         _grid.CellDoubleClick += (_, _) =>
@@ -269,12 +267,12 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
 
         var selectedId = SelectedSupplier()?.Id;
         var query = _txtSearch.Text ?? "";
-        var sortKey = CurrentSortKey();
+        var sort = _sorter.Current.Label;
         var resetPage = !string.Equals(query, _lastQuery, StringComparison.Ordinal)
-            || !string.Equals(sortKey, _lastSortKey, StringComparison.Ordinal);
+            || !string.Equals(sort, _lastSort, StringComparison.Ordinal);
         _lastQuery = query;
-        _lastSortKey = sortKey;
-        _suppliers = SortSuppliers(_services.SupplierAccounts.Search(query), sortKey).ToList();
+        _lastSort = sort;
+        _suppliers = _sorter.Apply(_services.SupplierAccounts.Search(query));
         _grid.Rows.Clear();
         foreach (var s in _suppliers)
         {
@@ -283,12 +281,15 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
                 string.IsNullOrWhiteSpace(s.Code) ? "-" : s.Code,
                 s.Name,
                 s.Phone ?? "-",
+                string.IsNullOrWhiteSpace(s.Address) ? "-" : s.Address,
                 Money.Format(s.TotalPurchasesMinor, cur),
                 Money.Format(s.TotalPaidMinor, cur),
                 ExchangeUi.DebtText(s, cur),
+                s.Credits.Count > 0 ? SupplierCreditRules.Describe(s.Credits, cur) : "-",
                 s.BalanceMinor > 0 ? "عليه مستحقات" : "مسدد");
         }
 
+        PopupStyle.FitColumns(_grid, "Name", "Address");
         _pager.Capture(resetPage);
         if (selectedId is not null)
         {
@@ -321,6 +322,7 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
         var hasSelection = SelectedSupplier() is not null;
         _btnEdit.Enabled = hasSelection;
         _btnDetails.Enabled = hasSelection;
+        _btnDelete.Enabled = hasSelection;
     }
 
     private void ExportCurrentList()
@@ -356,14 +358,14 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
     private string ListSummary()
     {
         var query = (_txtSearch.Text ?? "").Trim();
-        var sort = _cmbSort.SelectedItem?.ToString() ?? "الاسم";
+        var sort = _sorter.Current.Label;
         var search = string.IsNullOrWhiteSpace(query) ? "بدون بحث" : "بحث: " + query;
         return $"{search}  ·  فرز: {sort}  ·  العدد: {_suppliers.Count}";
     }
 
     public void SearchForTests(string query) => _txtSearch.Text = query;
 
-    public void SelectSortForTests(int index) => _cmbSort.SelectedIndex = index;
+    public void SelectSortForTests(int index) => _sorter.Combo.SelectedIndex = index;
 
     public IReadOnlyList<string> VisibleSupplierNamesForTests() =>
         _grid.Rows.Cast<DataGridViewRow>()
@@ -390,40 +392,6 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
             foreach (var nested in Flatten(child))
                 yield return nested;
         }
-    }
-
-    private string CurrentSortKey()
-    {
-        var index = Math.Max(0, _cmbSort.SelectedIndex);
-        return index < SortOptions.Length ? SortOptions[index].Key : "Name";
-    }
-
-    private static IEnumerable<Supplier> SortSuppliers(IEnumerable<Supplier> source, string sortKey)
-    {
-        var text = StringComparer.CurrentCultureIgnoreCase;
-        return sortKey switch
-        {
-            "DueFirst" => source.OrderByDescending(s => s.BalanceMinor > 0).ThenByDescending(s => s.BalanceMinor).ThenBy(s => s.Name, text),
-            "SettledFirst" => source.OrderBy(s => s.BalanceMinor > 0).ThenBy(s => s.Name, text),
-            "BalanceDesc" => source.OrderByDescending(s => s.BalanceMinor).ThenBy(s => s.Name, text),
-            "BalanceAsc" => source.OrderBy(s => s.BalanceMinor).ThenBy(s => s.Name, text),
-            _ => source.OrderBy(s => s.Name, text)
-        };
-    }
-
-    private static KryptonComboBox CreateSortCombo(string[] items)
-    {
-        var combo = new KryptonComboBox
-        {
-            Dock = DockStyle.Fill,
-            DropDownStyle = ComboBoxStyle.DropDownList
-        };
-        combo.Items.AddRange(items);
-        AppTheme.StyleCombo(combo);
-        combo.RightToLeft = RightToLeft.Yes;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Near;
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
-        return combo;
     }
 
     private static Label MakeFilterCaption(string text) => new()
@@ -522,6 +490,30 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
             return null;
         var id = _grid.SelectedRows[0].Cells["Id"].Value?.ToString();
         return _suppliers.FirstOrDefault(s => s.Id == id);
+    }
+
+    private void DeleteSelectedSupplier()
+    {
+        if (SelectedSupplier() is not { } supplier)
+            return;
+        if (AppTheme.ShowRtlMessage(this, $"هل تريد حذف المورد «{supplier.Name}»؟\nتبقى فواتيره السابقة محفوظة.", "تأكيد",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+        try
+        {
+            DeleteSupplier(supplier.Id);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or UnauthorizedAccessException)
+        {
+            AppTheme.ShowRtlMessage(this, ex.Message, "لا يمكن حذف المورد", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    public void DeleteSupplier(string supplierId)
+    {
+        _services.Suppliers.SoftDelete(supplierId, _services.RequireUserId());
+        _services.SyncCoordinator.NotifyLocalChange();
+        RefreshData();
     }
 
     private void EditSupplier(Supplier? existing)

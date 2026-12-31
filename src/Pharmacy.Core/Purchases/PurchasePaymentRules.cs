@@ -60,6 +60,7 @@ public static class PurchasePaymentRules
         "Card" => "بطاقة",
         "BankTransfer" => "تحويل بنكي",
         "Other" => "أخرى / غير محدد",
+        "SupplierCredit" => "رصيدي عند المورد",
         _ => method
     };
 }

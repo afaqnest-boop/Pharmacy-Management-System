@@ -136,8 +136,6 @@ public sealed class SupplierEditorForm : KryptonForm
         StyleFieldLabel(_lblForeignRate, "");
         StyleFieldLabel(_lblForeignSummary, "", muted: true);
         AppTheme.StyleCombo(_cmbForeign);
-        _cmbForeign.RightToLeft = RightToLeft.No;
-        _cmbForeign.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
         _cmbForeign.DropDownStyle = ComboBoxStyle.DropDownList;
         _cmbForeign.AccessibleName = "عملة الرصيد الافتتاحي الآخر";
         _cmbForeign.Items.Add("بدون");

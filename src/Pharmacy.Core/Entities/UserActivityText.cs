@@ -33,6 +33,7 @@ public static class UserActivityLabels
         (UserActivityActions.PurchaseReceived, "استلام مشتريات"),
         (UserActivityActions.PurchaseReturnRecorded, "تسجيل مرتجع مشتريات"),
         (UserActivityActions.SupplierPaymentRecorded, "دفعة لمورد"),
+        (UserActivityActions.SupplierCreditReceived, "استلام رصيد من مورد"),
         (UserActivityActions.SupplierCreated, "إضافة مورد"),
         (UserActivityActions.SupplierUpdated, "تعديل مورد"),
         (UserActivityActions.SupplierDeleted, "حذف مورد"),

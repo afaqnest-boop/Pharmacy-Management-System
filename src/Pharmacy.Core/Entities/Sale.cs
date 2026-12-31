@@ -8,6 +8,8 @@ public static class PaymentMethods
     public const string Card = "Card";
     public const string BankTransfer = "BankTransfer";
     public const string Other = "Other";
+    /// <summary>Not money: what the supplier holds for the pharmacy after a return. Only supplier documents use it.</summary>
+    public const string SupplierCredit = "SupplierCredit";
 }
 
 public static class SaleStatuses

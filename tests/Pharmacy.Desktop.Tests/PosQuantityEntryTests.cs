@@ -178,6 +178,7 @@ public sealed class PosQuantityEntryTests
             Assert.Equal(3, cart.Rows.Count);
             Assert.Equal("بانادول", cart.Rows[1].Cells["Name"].Value);
             Assert.Null(cart.Rows[2].Cells["Name"].Value);
+            Assert.Equal([1, 2, null], cart.Rows.Cast<DataGridViewRow>().Select(r => r.Cells[AppTheme.RowNumberColumn].Value));
             Assert.True(pos.EntryInputFocused);
             Assert.Equal("", pos.EntryText);
 
@@ -199,7 +200,7 @@ public sealed class PosQuantityEntryTests
             pos.QuantityText = "1";
             pos.HandleShortcut(Keys.Enter);
             Assert.Equal(
-                ["الرمز", "الصنف", "العبوة", "الكمية", "السعر", "الإجمالي"],
+                ["#", "الرمز", "الصنف", "العبوة", "الكمية", "السعر", "الإجمالي"],
                 cart.Columns.Cast<DataGridViewColumn>().Where(c => c.Visible).OrderBy(c => c.DisplayIndex).Select(c => c.HeaderText));
             var checkout = all.OfType<KryptonButton>().Single(c => c.Text == "حفظ [F9]");
             UiFocus.Settle(pos);
@@ -315,6 +316,55 @@ public sealed class PosQuantityEntryTests
         var settings = services.Settings.GetSettings();
         settings.MaxSaleShortageQuantity = 0;
         services.Settings.SaveSettings(settings, actingUserId: services.CurrentUser!.Id);
+    }
+
+    [Fact]
+    public void RowNumbers_ContinueOnTheSecondCartPage_AndSkipTheEntryRow()
+    {
+        Run((services, pos) =>
+        {
+            for (var i = 0; i < 12; i++)
+                AddLine(pos, Seed(services, stock: 5), PackagingUnitNames.Base, 1);
+
+            var cart = Flatten(pos).OfType<KryptonDataGridView>().Single(g => g.Columns.Contains("Qty"));
+            Assert.Equal([11, 12, null], cart.Rows.Cast<DataGridViewRow>().Select(r => r.Cells[AppTheme.RowNumberColumn].Value));
+        });
+    }
+
+    [Fact]
+    public void EntryRow_StartsInTheCodeCell_AndTakesTheShortNumberOrABarcode()
+    {
+        Run((services, pos) =>
+        {
+            var meds = Enumerable.Range(0, 11).Select(_ => Seed(services, stock: 9)).ToList();
+            var target = meds[^1];
+            var number = target.Code!.Split('-')[^1].TrimStart('0');
+            pos.RefreshData();
+            pos.FocusBarcodeInput();
+            var cart = Flatten(pos).OfType<KryptonDataGridView>().Single(g => g.Columns.Contains("Qty"));
+            Assert.Equal("Code", cart.CurrentCell!.OwningColumn!.Name);
+
+            pos.EntryText = number;
+            Assert.True(pos.HandleShortcut(Keys.Enter));
+            Assert.Equal(target.Code, cart.Rows[0].Cells["Code"].Value);
+            Assert.Equal("Code", cart.CurrentCell!.OwningColumn!.Name);
+            Assert.True(pos.EntryInputFocused);
+
+            // A scanned barcode goes through the same cell.
+            var scanned = meds[0];
+            scanned.Barcode = "6281000000017";
+            services.MedicineRegistration.RegisterOrUpdate(scanned, services.CurrentUser!.Id);
+            pos.RefreshData();
+            pos.FocusBarcodeInput();
+            pos.EntryText = "6281000000017";
+            pos.HandleShortcut(Keys.Enter);
+            Assert.Equal(scanned.Code, cart.Rows[1].Cells["Code"].Value);
+
+            // Part of several codes, but no medicine has this number: nothing is added.
+            pos.EntryText = "000";
+            pos.HandleShortcut(Keys.Enter);
+            Assert.Equal(3, cart.Rows.Count);
+        });
     }
 
     private static Medicine Seed(AppServices services, int stock)

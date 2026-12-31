@@ -17,6 +17,7 @@ public static class UserActivityActions
     public const string PurchaseReceived = "PurchaseReceived";
     public const string PurchaseReturnRecorded = "PurchaseReturnRecorded";
     public const string SupplierPaymentRecorded = "SupplierPaymentRecorded";
+    public const string SupplierCreditReceived = "SupplierCreditReceived";
     public const string CustomerPaymentRecorded = "CustomerPaymentRecorded";
     public const string CustomerOpeningDebtRecorded = "CustomerOpeningDebtRecorded";
     public const string SupplierOpeningBalanceRecorded = "SupplierOpeningBalanceRecorded";

@@ -162,7 +162,8 @@ public static class PurchaseReturnRules
         string? method = null;
         if (refund > 0)
         {
-            if (refundMethod is not (PaymentMethods.Cash or PaymentMethods.Card or PaymentMethods.BankTransfer or PaymentMethods.Other))
+            if (refundMethod is not (PaymentMethods.Cash or PaymentMethods.Card or PaymentMethods.BankTransfer or PaymentMethods.Other
+                or PaymentMethods.SupplierCredit))
                 throw new ArgumentException(RefundMethodRequiredMessage);
             method = refundMethod.Trim();
         }

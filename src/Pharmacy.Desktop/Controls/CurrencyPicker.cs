@@ -29,7 +29,6 @@ public sealed class CurrencyPicker : TableLayoutPanel
 
         AppTheme.StyleCombo(_combo);
         _combo.RightToLeft = RightToLeft.Yes;
-        _combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
         _combo.AccessibleName = "العملة";
         _combo.SelectedIndexChanged += (_, _) => UpdateButtons();
 

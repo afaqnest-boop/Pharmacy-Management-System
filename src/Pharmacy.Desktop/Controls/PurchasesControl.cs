@@ -90,6 +90,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
     private int _compositeBaseQty;
     private readonly KryptonNumericUpDown _numUnitCost;
     private readonly KryptonNumericUpDown _numSalePrice;
+    private readonly Label _lblSalePrice;
     /// <summary>Invoice currency: costs, discount and paid amount are in it; sale prices stay in the base currency.</summary>
     private readonly KryptonComboBox _cmbCurrency = new();
     private readonly KryptonNumericUpDown _numRate = ExchangeUi.RateBox();
@@ -104,17 +105,23 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
     private readonly KryptonComboBox _cmbPaymentMethod;
     private readonly KryptonComboBox _cmbAccount = new() { Width = 180, DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly Label _lblAccountIssue = PaymentAccountUi.CreateIssueLabel();
+    private readonly Label _lblAccountHint = new()
+    {
+        Text = "\u200Fيظهر عند إدخال مبلغ مدفوع",
+        ForeColor = AppTheme.TextMuted,
+        BackColor = Color.White,
+        Dock = DockStyle.Fill,
+        TextAlign = ContentAlignment.MiddleRight,
+        RightToLeft = RightToLeft.No
+    };
     private readonly List<PaymentAccountOption> _accounts = [];
     private readonly Label _lblRemaining;
     private readonly KryptonDataGridView _gridDraft;
     private readonly Label _lblDraftTotal;
     private readonly KryptonButton _btnSavePurchase;
     private readonly KryptonButton _btnRemoveDraft;
-    private readonly KryptonButton _btnDelSup;
 
     private readonly PurchaseLogPanel _log;
-    private readonly KryptonDataGridView _gridSuppliers;
-    private CapturedGridPager _suppliersPager = null!;
     private CapturedGridPager _draftPager = null!;
 
     public PurchasesControl(AppServices services)
@@ -189,6 +196,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
                 SuggestUnitCost();
             if (_exchange.Needed && _numRate.Value > 0)
                 _exchange.Rebind();
+            UpdateEntryStatus();
             UpdatePaymentSummary();
         };
 
@@ -277,7 +285,9 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         itemGrid.Controls.Add(FieldCell("الكمية", _numQty), 1, 1);
         itemGrid.Controls.Add(FieldCell("الكمية المركّبة", _btnComposite), 2, 1);
         itemGrid.Controls.Add(CurrencyCell("تكلفة الوحدة", _numUnitCost), 3, 1);
-        itemGrid.Controls.Add(FieldCell("سعر البيع", _numSalePrice), 4, 1);
+        var salePriceCell = FieldCell("سعر البيع", _numSalePrice);
+        _lblSalePrice = salePriceCell.Controls.OfType<Label>().First();
+        itemGrid.Controls.Add(salePriceCell, 4, 1);
         itemGrid.Controls.Add(FieldCell("", _btnAddLine), 5, 1);
         _lblEntryStatus = new Label
         {
@@ -328,13 +338,15 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         var paymentGrid = CreateFieldGrid(2,
             new ColumnStyle(SizeType.Absolute, 200f),
             new ColumnStyle(SizeType.Absolute, 215f),
-            new ColumnStyle(SizeType.Absolute, 180f),
+            new ColumnStyle(SizeType.Absolute, _cmbPaymentMethod.MinimumSize.Width + 12),
             new ColumnStyle(SizeType.Percent, 100f));
         paymentGrid.Controls.Add(CurrencyCell("خصم الفاتورة", _numDiscount), 0, 0);
         paymentGrid.Controls.Add(CurrencyCell("المبلغ المدفوع", _numPaid), 1, 0);
         paymentGrid.Controls.Add(FieldCell("طريقة الدفع", _cmbPaymentMethod), 2, 0);
         paymentGrid.Controls.Add(FieldCell("ملاحظات", _txtNotes), 3, 0);
         var accountCell = FieldCell("الحساب المالي", _cmbAccount);
+        _lblAccountHint.Font = AppTheme.FontRegular(10.5f);
+        _cmbAccount.Parent!.Controls.Add(_lblAccountHint);
         paymentGrid.Controls.Add(accountCell, 0, 1);
         paymentGrid.SetColumnSpan(accountCell, 2);
         var accountNotes = new Panel { Height = AppTheme.InputHeight(), BackColor = Color.White };
@@ -389,6 +401,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         AppTheme.StyleDataGrid(_gridDraft);
         _gridDraft.ColumnHeadersVisible = true;
         _gridDraft.EnableHeadersVisualStyles = false;
+        AppTheme.AddRowNumberColumn(_gridDraft);
         _gridDraft.Columns.Add("Medicine", "الدواء");
         _gridDraft.Columns.Add("Batch", "التشغيلة");
         _gridDraft.Columns.Add("Expiry", "الصلاحية");
@@ -487,85 +500,6 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         _log = new PurchaseLogPanel(services);
         _log.OpenRequested += OpenPurchase;
 
-        // === TAB 3: Suppliers ===
-        var tabSuppliers = new Panel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg, Padding = new Padding(4), RightToLeft = RightToLeft.No };
-
-        var suppliersCard = AppTheme.CreateCardPanel(new Padding(12));
-        suppliersCard.Dock = DockStyle.Fill;
-        suppliersCard.RightToLeft = RightToLeft.No;
-
-        var supTitle = new Label
-        {
-            Text = "\u200Fالموردون",
-            Font = AppTheme.FontBold(11f),
-            ForeColor = AppTheme.TextPrimary,
-            Dock = DockStyle.Top,
-            Height = Math.Max(36, AppTheme.CaptionHeight(11f) + 8),
-            AutoEllipsis = false,
-            TextAlign = ContentAlignment.TopRight,
-            RightToLeft = RightToLeft.No,
-            UseCompatibleTextRendering = true,
-            BackColor = Color.White,
-            Padding = new Padding(0, 4, 0, 4)
-        };
-
-        var btnMargin = new Padding(8, 0, 0, 0);
-        var btnAddSup = new KryptonButton { Text = "إضافة مورد", Margin = btnMargin };
-        AppTheme.StylePrimaryButton(btnAddSup, 10f);
-        FitActionButton(btnAddSup, actionBtnH, 120);
-        btnAddSup.Click += (_, _) => AddSupplierDialog();
-        _btnDelSup = new KryptonButton { Text = "حذف", Enabled = false, Margin = btnMargin };
-        AppTheme.StyleDangerButton(_btnDelSup, 10f);
-        FitActionButton(_btnDelSup, actionBtnH, 90);
-        _btnDelSup.Click += (_, _) => DeleteSelectedSupplier();
-
-        var supActions = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Right,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            BackColor = Color.White,
-            Margin = Padding.Empty,
-            Padding = Padding.Empty,
-            RightToLeft = RightToLeft.No
-        };
-        // LTR + Dock.Right: last added = rightmost (إضافة مورد)
-        supActions.Controls.Add(_btnDelSup);
-        supActions.Controls.Add(btnAddSup);
-
-        var supButtonsRow = new Panel
-        {
-            Dock = DockStyle.Top,
-            Height = actionBtnH + 8,
-            BackColor = Color.White,
-            RightToLeft = RightToLeft.No,
-            Padding = new Padding(0, 0, 0, 4)
-        };
-        supButtonsRow.Controls.Add(supActions);
-
-        _gridSuppliers = new KryptonDataGridView { Dock = DockStyle.Fill };
-        AppTheme.StyleDataGrid(_gridSuppliers);
-        _gridSuppliers.Columns.Add("Id", "Id");
-        _gridSuppliers.Columns["Id"]!.Visible = false;
-        _gridSuppliers.Columns.Add("Code", "الرمز");
-        _gridSuppliers.Columns.Add("Name", "اسم المورد");
-        _gridSuppliers.Columns.Add("Phone", "الهاتف");
-        _gridSuppliers.Columns.Add("Address", "العنوان");
-        _gridSuppliers.Columns.Add("Balance", "الرصيد المستحق");
-        ApplyGridRtlAlignment(_gridSuppliers);
-        PopupStyle.PrepareGrid(_gridSuppliers, openOnDoubleClick: true);
-        _gridSuppliers.SelectionChanged += (_, _) => UpdateSupplierActionButtons();
-
-        suppliersCard.Controls.Add(_gridSuppliers);
-        _suppliersPager = CapturedGridPager.Attach(suppliersCard, _gridSuppliers);
-        suppliersCard.Controls.Add(supButtonsRow);
-        suppliersCard.Controls.Add(supTitle);
-
-        tabSuppliers.Controls.Add(suppliersCard);
-        GridPageScrollHost.Wrap(tabSuppliers, null, _gridSuppliers);
-
         // On shorter windows the form cards + draft grid do not fit: let the whole tab scroll
         // vertically instead of squeezing the grid and footer to nothing.
         const int draftMinH = 280;
@@ -583,7 +517,6 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         tabNewScroll.MinimumContentHeight = formStackH + draftMinH + paymentCard.Height + formGap + tabNew.Padding.Vertical + 8;
         tabs.AddPage("فاتورة جديدة", tabNewPage);
         tabs.AddPage("سجل الفواتير", _log);
-        tabs.AddPage("الموردون", tabSuppliers);
         Controls.Add(tabs);
         RefreshAccounts();
     }
@@ -783,6 +716,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
             Height = AppTheme.CaptionHeight()
         };
 
+        MatchInputHeight(ctrl);
         // Date picker and action buttons are taller than a text box; size the row to the real control.
         var inputH = Math.Max(Math.Max(ctrl.Height, ctrl.MinimumSize.Height), AppTheme.InputHeight());
         if (trailing is not null)
@@ -817,6 +751,18 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         return cell;
     }
 
+    /// <summary>One height for every field of a row: Krypton sizes text boxes from their padding and number boxes from their minimum.</summary>
+    private static void MatchInputHeight(Control input)
+    {
+        if (input is KryptonTextBox text)
+            text.StateCommon.Content.Padding = new Padding(12, 6, 12, 6);
+        else if (input is KryptonNumericUpDown number)
+        {
+            AppTheme.StyleNumericField(number);
+            number.MinimumSize = new Size(0, AppTheme.InputHeight());
+        }
+    }
+
     /// <summary>Lays the text out as one right-to-left line inside a left-to-right label, so the colon and amount do not flip.</summary>
     private static string RtlLine(string text) => "\u202B" + text + "\u202C";
 
@@ -826,17 +772,9 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         _btnEditDraft.Enabled = _editingLine is not null || _btnRemoveDraft.Enabled;
     }
 
-    private void UpdateSupplierActionButtons()
-    {
-        _btnDelSup.Enabled = _gridSuppliers.SelectedRows.Count > 0
-            && !string.IsNullOrWhiteSpace(_gridSuppliers.SelectedRows[0].Cells["Id"].Value?.ToString());
-    }
-
     private static void StyleArabicCombo(KryptonComboBox combo)
     {
         combo.RightToLeft = RightToLeft.Yes;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Near;
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
     }
 
     internal static void ApplyGridRtlAlignment(KryptonDataGridView grid)
@@ -851,7 +789,9 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         grid.CellFormatting += (_, e) =>
         {
             if (e.RowIndex >= 0)
-                e.CellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+                e.CellStyle.Alignment = grid.Columns[e.ColumnIndex].Name == AppTheme.RowNumberColumn
+                    ? DataGridViewContentAlignment.MiddleCenter
+                    : DataGridViewContentAlignment.MiddleLeft;
         };
     }
 
@@ -907,29 +847,12 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         FillSupplierItems(_supplierChoices);
         _cmbSupplier.SelectedItem = _supplierChoices.FirstOrDefault(c => c.Supplier?.Id == supplierId) ?? _supplierChoices[0];
 
-        var cur = _services.CurrentSettings.CurrencySymbol;
         // Settings may have added a currency; an invoice being entered keeps its own.
         if (_draftItems.Count == 0 && InvoiceCurrency is null)
             FillCurrencyList();
         _log.Reload();
 
-        _gridSuppliers.Rows.Clear();
-        foreach (var s in _suppliers)
-        {
-            _gridSuppliers.Rows.Add(
-                s.Id,
-                string.IsNullOrWhiteSpace(s.Code) ? "-" : s.Code,
-                s.Name,
-                s.Phone ?? "-",
-                s.Address ?? "-",
-                ExchangeUi.DebtText(s, cur));
-        }
-
-        AppTheme.FitArabicGridColumns(_gridSuppliers, maxColWidth: 320);
-        _suppliersPager.Capture();
-
         RenderDraft();
-        UpdateSupplierActionButtons();
     }
 
     public void ShowTab(int index) => _tabs.SelectPage(index);
@@ -1192,8 +1115,25 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         var zeroCost = _numUnitCost.Value == 0;
         if (zeroCost)
             text += " تنبيه: تكلفة الوحدة 0.00.";
+        else if (UnitCostInBase() is { } inBaseCurrency)
+            text = $"تكلفة الوحدة = \u200E{Money.FormatPlain(inBaseCurrency, _services.CurrentSettings.CurrencySymbol).Replace(' ', '\u00A0')}\u200F. {text}";
         _lblEntryStatus.Text = RtlLine(text);
         _lblEntryStatus.ForeColor = zeroCost ? AppTheme.Danger : AppTheme.TextMuted;
+    }
+
+    /// <summary>The entered cost in the currency of the sale price; null when the invoice is in it already or has no rate yet.</summary>
+    private long? UnitCostInBase()
+    {
+        if (InvoiceCurrency is null || _numRate.Value <= 0 || _numUnitCost.Value <= 0)
+            return null;
+        try
+        {
+            return ExchangeRules.ToBase(Money.FromDecimal(_numUnitCost.Value), _numRate.Value);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Smallest sellable unit of the selected medicine (حبة, or e.g. باكت for a pack-only medicine).</summary>
@@ -1368,7 +1308,10 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         _rateCell.Visible = foreign is not null;
         foreach (var (label, text) in _currencyCaptions)
             label.Text = "\u200F" + (foreign is null ? text : $"{text} ({foreign})");
+        // Beside a foreign cost, a bare sale price reads as if it were in the invoice currency too.
+        _lblSalePrice.Text = "\u200Fسعر البيع" + (foreign is null ? "" : $" ({_services.CurrentSettings.CurrencySymbol})");
         SuggestUnitCost();
+        UpdateEntryStatus();
         RenderDraft();
     }
 
@@ -1398,6 +1341,8 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         var chosen = PaymentAccountUi.SelectedId(_cmbAccount, _accounts);
         _fillingAccounts = true;
         PaymentAccountUi.Reload(_services, _cmbAccount, _accounts, _lblAccountIssue, PaymentMethodCode(), needed);
+        // The cell decides the width; the measured minimum would push the right border out of sight.
+        _cmbAccount.MinimumSize = new Size(0, _cmbAccount.MinimumSize.Height);
         if (InvoiceCurrency is { } foreign && !_accounts.Any(a => a.Id == chosen))
         {
             var same = _accounts.FindIndex(a => ExchangeRules.SameCurrency(a.CurrencyCode, foreign));
@@ -1414,6 +1359,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
     }
 
     public string UnitCostCaptionForTests => _currencyCaptions[0].Label.Text;
+    public string SalePriceCaptionForTests => _lblSalePrice.Text;
 
     public long? PaidFromAccountForTests => _exchange.ConvertedMinor;
 
@@ -1487,6 +1433,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         {
             var mixed = item.Breakdown is { Count: > 0 };
             var index = _gridDraft.Rows.Add(
+                _gridDraft.Rows.Count + 1,
                 item.MedicineName,
                 item.BatchNumber,
                 item.ExpiryDate,
@@ -1560,7 +1507,9 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         var needsAccount = NeedsPaymentAccount;
         FillAccounts(needsAccount);
         UpdateExchange(Money.FromDecimal(_numPaid.Value));
-        AppTheme.FitCombo(_cmbPaymentMethod);
+        // An empty locked box says nothing; the hint in its place does.
+        _cmbAccount.Visible = needsAccount;
+        _lblAccountHint.Visible = !needsAccount;
     }
 
     /// <summary>Same subtotal the repository stores (entered cost × entered quantity), so totals shown here match the saved invoice.</summary>
@@ -1623,16 +1572,22 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         }
 
         PurchasePaymentMode paymentMode;
+        DateTime? dueDate;
+        long creditUsed;
         using (var decision = new PurchasePaymentDecisionForm(
                    subtotal, discount, manualPaid, supplier?.Name,
                    _cmbPaymentMethod.SelectedItem?.ToString() ?? "نقدي",
-                   InvoiceSymbol))
+                   InvoiceSymbol,
+                   DateTime.TryParseExact(_correction?.DueDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var agreed) ? agreed : null,
+                   AvailableCredit(supplier?.Id), _correction?.SupplierCreditMinor ?? 0))
         {
             AppTheme.PolishText(decision);
             // Cancel / Esc: nothing saved and the idempotency key stays the same.
             if (decision.ShowDialog(FindForm()) != DialogResult.OK || decision.SelectedMode is not { } mode)
                 return;
             paymentMode = mode;
+            dueDate = decision.DueDate;
+            creditUsed = decision.CreditMinor;
         }
 
         try
@@ -1641,13 +1596,10 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
             _btnSavePurchase.Enabled = false;
 
             var supplierId = supplier?.Id;
-            var previewTotals = PurchaseReceivingRules.ComputeTotals(
-                subtotal,
-                discount,
-                PurchaseReceivingRules.ResolvePaidAmount(paymentMode, subtotal, discount, manualPaid));
+            var resolvedPaid = PurchaseReceivingRules.ResolvePaidAmount(paymentMode, subtotal, discount, manualPaid, creditUsed);
+            var previewTotals = PurchaseReceivingRules.ComputeTotals(subtotal, discount, resolvedPaid);
             PurchaseReceivingRules.ValidateSupplierForBalance(supplierId, previewTotals.RemainingMinor);
 
-            var resolvedPaid = PurchaseReceivingRules.ResolvePaidAmount(paymentMode, subtotal, discount, manualPaid);
             string? accountId = null;
             if (resolvedPaid > 0)
             {
@@ -1678,7 +1630,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
             }
 
             var correctedNumber = _correction?.InvoiceNumber;
-            var purchase = PostDraft(BuildRequest(paymentMode, supplierId, accountId, paidFromAccount));
+            var purchase = PostDraft(BuildRequest(paymentMode, supplierId, accountId, paidFromAccount, dueDate, creditUsed));
 
             _services.SyncCoordinator.NotifyLocalChange();
 
@@ -1688,7 +1640,9 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
                 (correctedNumber is null ? "" : $"وأُرجعت كميات الفاتورة القديمة {correctedNumber}.\n") +
                 $"الصافي: {Money.Format(purchase.NativeTotalMinor, cur)}\n" +
                 $"المدفوع: {Money.Format(purchase.NativePaidMinor, cur)}\n" +
+                (creditUsed > 0 ? $"منه من رصيدك عند المورد: {Money.Format(creditUsed, cur)}\n" : "") +
                 $"المتبقي: {Money.Format(purchase.NativeRemainingMinor, cur)} ({PurchaseReceivingRules.DescribePaymentStatus(purchase.PaymentStatus)})\n" +
+                (purchase.DueDate is { } due ? $"موعد السداد: \u200E{due.Replace('-', '/')}\u200E\n" : "") +
                 "تم تحديث أرصدة المخزون بنجاح.",
                 "تم الحفظ", MessageBoxButtons.OK, MessageBoxIcon.Information);
 
@@ -1721,20 +1675,5 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         if (idx >= 0)
             _cmbSupplier.SelectedIndex = idx + 1;
         _cmbSupplier.SelectionLength = 0;
-    }
-
-    private void DeleteSelectedSupplier()
-    {
-        if (_gridSuppliers.SelectedRows.Count == 0) return;
-        var id = _gridSuppliers.SelectedRows[0].Cells["Id"].Value?.ToString();
-        if (string.IsNullOrWhiteSpace(id)) return;
-
-        if (AppTheme.ShowRtlMessage(this, "هل تريد حذف المورد المحدد؟", "تأكيد",
-            MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-            return;
-
-        _services.Suppliers.SoftDelete(id, _services.RequireUserId());
-        _services.SyncCoordinator.NotifyLocalChange();
-        RefreshData();
     }
 }

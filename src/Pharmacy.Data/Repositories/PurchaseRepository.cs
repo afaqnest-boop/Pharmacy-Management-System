@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
@@ -65,7 +66,9 @@ public sealed partial class PurchaseRepository
         // The invoice as the supplier wrote it.
         var invoiceSubtotal = PurchaseReceivingRules.ComputeSubtotal(request.Items);
         var paidMinor = PurchaseReceivingRules.ResolvePaidAmount(
-            request.PaymentMode, invoiceSubtotal, request.DiscountMinor, request.PaidAmountMinor);
+            request.PaymentMode, invoiceSubtotal, request.DiscountMinor, request.PaidAmountMinor, request.SupplierCreditMinor);
+        if (request.SupplierCreditMinor > 0 && string.IsNullOrWhiteSpace(request.SupplierId))
+            throw new ArgumentException(SupplierCreditRules.SupplierRequiredMessage);
         var invoiceTotals = PurchaseReceivingRules.ComputeTotals(invoiceSubtotal, request.DiscountMinor, paidMinor);
         PurchaseReceivingRules.ValidateSupplierForBalance(request.SupplierId, invoiceTotals.RemainingMinor);
         var totals = invoiceCurrency is null ? invoiceTotals : BaseTotals(invoiceTotals, subtotal, rate);
@@ -110,6 +113,7 @@ public sealed partial class PurchaseRepository
                 ForeignPaidMinor = invoiceCurrency is null ? 0 : invoiceTotals.PaidAmountMinor,
                 ClientRequestId = string.IsNullOrWhiteSpace(request.ClientRequestId) ? null : request.ClientRequestId.Trim(),
                 Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
+                DueDate = invoiceTotals.RemainingMinor > request.SupplierCreditMinor ? request.DueDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null,
                 RecordedByUserId = request.RecordedByUserId,
                 CreatedAtUtc = now,
                 Items = []
@@ -123,14 +127,15 @@ public sealed partial class PurchaseRepository
                         Id, PharmacyId, DeviceId, InvoiceNumber, SupplierId, SupplierInvoiceRef,
                         PurchaseDateUtc, TotalCostMinor, DiscountMinor, PaidAmountMinor, PaymentStatus,
                         ClientRequestId, Notes, RecordedByUserId, CreatedAtUtc,
-                        CurrencyCode, ExchangeRate, ForeignTotalMinor, ForeignPaidMinor
+                        CurrencyCode, ExchangeRate, ForeignTotalMinor, ForeignPaidMinor, DueDate
                     ) VALUES (
                         @Id, @PharmacyId, @DeviceId, @InvoiceNumber, @SupplierId, @SupplierInvoiceRef,
                         @PurchaseDateUtc, @TotalCostMinor, @DiscountMinor, @PaidAmountMinor, @PaymentStatus,
                         @ClientRequestId, @Notes, @RecordedByUserId, @Now,
-                        @Currency, @Rate, @ForeignTotal, @ForeignPaid
+                        @Currency, @Rate, @ForeignTotal, @ForeignPaid, @DueDate
                     );
                     """;
+                insPurchase.Parameters.AddWithValue("@DueDate", (object?)purchase.DueDate ?? DBNull.Value);
                 insPurchase.Parameters.AddWithValue("@Currency", (object?)purchase.CurrencyCode ?? DBNull.Value);
                 insPurchase.Parameters.AddWithValue("@Rate", purchase.ExchangeRate is { } used ? ExchangeRules.RateText(used) : DBNull.Value);
                 insPurchase.Parameters.AddWithValue("@ForeignTotal", purchase.IsForeign ? purchase.ForeignTotalMinor : DBNull.Value);
@@ -326,6 +331,8 @@ public sealed partial class PurchaseRepository
             AccountingPoster.PostPurchase(conn, tx, purchase, subtotal, costRounding);
             if (initialPayment is not null)
                 AccountingPoster.PostPurchasePayment(conn, tx, initialPayment);
+            if (request.SupplierCreditMinor > 0)
+                PayFromCredit(conn, tx, purchase, request.SupplierCreditMinor);
             if (purchase.SupplierId is not null)
             {
                 using var supCmd = conn.CreateCommand();
@@ -379,7 +386,8 @@ public sealed partial class PurchaseRepository
         p.CurrencyCode, p.ExchangeRate, COALESCE(p.ForeignTotalMinor, 0), p.ForeignPaidMinor,
         (SELECT COALESCE(SUM(fr.ForeignDebtCancelledMinor), 0) FROM PurchaseReturns fr WHERE fr.PurchaseId = p.Id),
         (SELECT COALESCE(SUM(rv.MerchandiseValueMinor), 0) FROM PurchaseReturns rv WHERE rv.PurchaseId = p.Id),
-        EXISTS (SELECT 1 FROM PurchaseReturns rc WHERE rc.ClientRequestId = 'purchase-cancel:' || p.Id)
+        EXISTS (SELECT 1 FROM PurchaseReturns rc WHERE rc.ClientRequestId = 'purchase-cancel:' || p.Id),
+        p.DueDate
         """;
 
     private static Purchase WithForeign(Purchase purchase, SqliteDataReader r, int at)
@@ -391,6 +399,7 @@ public sealed partial class PurchaseRepository
         purchase.ForeignDebtCancelledMinor = r.GetInt64(at + 4);
         purchase.ReturnedValueMinor = r.GetInt64(at + 5);
         purchase.IsCancelled = r.GetInt64(at + 6) != 0;
+        purchase.DueDate = r.IsDBNull(at + 7) ? null : r.GetString(at + 7);
         return purchase;
     }
 
@@ -666,9 +675,11 @@ public sealed partial class PurchaseRepository
 
         var openings = SupplierRepository.LoadOpeningBalances(conn, null, supplierId);
         supplier.ForeignDebts = SupplierRepository.LoadForeignDebts(conn, supplierId).GetValueOrDefault(supplierId) ?? [];
+        supplier.Credits = SupplierCreditLedger.Load(conn, null, supplierId).GetValueOrDefault(supplierId) ?? [];
 
         return new SupplierAccount
         {
+            Credits = supplier.Credits,
             Supplier = supplier,
             Purchases = purchases,
             OutstandingPurchases = purchases.Where(p => p.NativeRemainingMinor > 0).ToList(),
@@ -694,159 +705,166 @@ public sealed partial class PurchaseRepository
         return _uow.ExecuteImmediate((conn, tx) =>
         {
             UserAccess.Require(conn, tx, request.RecordedByUserId, PharmacyOperation.SupplierWrite);
-            var clientRequestId = string.IsNullOrWhiteSpace(request.ClientRequestId)
-                ? null
-                : request.ClientRequestId.Trim();
-            if (clientRequestId is not null)
-            {
-                var existingId = FindPaymentIdByClientRequest(conn, tx, clientRequestId);
-                if (existingId is not null)
-                    return LoadPaymentInTx(conn, tx, existingId)!;
-            }
-
-            using (var check = conn.CreateCommand())
-            {
-                check.Transaction = tx;
-                check.CommandText = "SELECT 1 FROM Suppliers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
-                check.Parameters.AddWithValue("@Id", request.SupplierId);
-                if (check.ExecuteScalar() is null)
-                    throw new InvalidOperationException("المورد غير موجود.");
-            }
-
-            var now = UtcClock.NowIso();
-            var debtCurrency = ExchangeRules.ForeignOrNull(request.DebtCurrencyCode, LedgerWriter.CurrencySymbol(conn, tx));
-            // Base value released per target, at the rate each debt was recorded with.
-            var released = new Dictionary<string, long>(StringComparer.Ordinal);
-            long? ForeignOf(SupplierPaymentAllocationRequest alloc) => debtCurrency is null ? null : alloc.AmountMinor;
-            foreach (var alloc in request.Allocations.Where(a => a.IsOpeningBalance))
-            {
-                var opening = SupplierRepository.LoadOpeningBalances(conn, tx, request.SupplierId)
-                    .FirstOrDefault(o => string.Equals(o.Id, alloc.OpeningBalanceId!.Trim(), StringComparison.Ordinal))
-                    ?? throw new InvalidOperationException("الرصيد الافتتاحي لا يخص هذا المورد.");
-                if (!ExchangeRules.SameCurrency(opening.CurrencyCode, debtCurrency))
-                    throw new ArgumentException(PurchasePaymentRules.OneCurrencyMessage);
-                if (opening.NativeRemainingMinor <= 0)
-                    throw new ArgumentException("لا يوجد متبقٍ على الرصيد الافتتاحي لهذا المورد.");
-                if (alloc.AmountMinor > opening.NativeRemainingMinor)
-                    throw new ArgumentException("مبلغ الدفعة أكبر من المتبقي على الرصيد الافتتاحي.");
-                released.Add(alloc.TargetKey, debtCurrency is null
-                    ? alloc.AmountMinor
-                    : ExchangeRules.CarryingValue(opening.RemainingMinor, opening.NativeRemainingMinor, alloc.AmountMinor));
-            }
-
-            foreach (var alloc in request.Allocations.Where(a => !a.IsOpeningBalance))
-            {
-                var invoice = TryLoadPurchaseHeader(conn, tx, alloc.PurchaseId)
-                    ?? throw new InvalidOperationException("فاتورة المشتريات غير موجودة.");
-                if (!string.Equals(invoice.SupplierId, request.SupplierId, StringComparison.Ordinal))
-                    throw new InvalidOperationException("الفاتورة لا تخص هذا المورد.");
-                if (!ExchangeRules.SameCurrency(invoice.CurrencyCode, debtCurrency))
-                    throw new ArgumentException(PurchasePaymentRules.OneCurrencyMessage);
-                invoice.ReturnDebtCancelledMinor = LoadPriorReturnMoney(conn, tx, alloc.PurchaseId).Debt;
-                PurchasePaymentRules.ValidateSubsequentPayment(alloc.AmountMinor, invoice.NativeRemainingMinor);
-                released.Add(alloc.TargetKey, debtCurrency is null
-                    ? alloc.AmountMinor
-                    : ExchangeRules.CarryingValue(invoice.CollectibleRemainingMinor, invoice.NativeRemainingMinor, alloc.AmountMinor));
-            }
-
-            var releasedTotal = released.Values.Sum();
-
-            var payment = InsertPaymentWithAllocations(
-                conn, tx,
-                request.SupplierId,
-                releasedTotal,
-                string.IsNullOrWhiteSpace(request.PaymentMethod) ? PaymentMethods.Cash : request.PaymentMethod,
-                now,
-                request.RecordedByUserId,
-                request.Notes,
-                clientRequestId,
-                request.Allocations.Where(a => !a.IsOpeningBalance)
-                    .Select(a => (a.PurchaseId, released[a.TargetKey], ForeignOf(a))).ToList(),
-                now,
-                request.FinancialAccountId,
-                debtCurrency,
-                debtCurrency is null ? null : request.AmountMinor,
-                request.PaidMinor);
-
-            foreach (var alloc in request.Allocations.Where(a => a.IsOpeningBalance))
-            {
-                var allocId = Guid.NewGuid().ToString("D");
-                var openingId = alloc.OpeningBalanceId!.Trim();
-                using (var insA = conn.CreateCommand())
-                {
-                    insA.Transaction = tx;
-                    insA.CommandText = """
-                        INSERT INTO SupplierOpeningBalancePaymentAllocations (Id, PaymentId, OpeningBalanceId, AmountMinor, ForeignMinor)
-                        VALUES (@Id, @PaymentId, @OpeningId, @Amount, @Foreign);
-                        """;
-                    insA.Parameters.AddWithValue("@Foreign", (object?)ForeignOf(alloc) ?? DBNull.Value);
-                    insA.Parameters.AddWithValue("@Id", allocId);
-                    insA.Parameters.AddWithValue("@PaymentId", payment.Id);
-                    insA.Parameters.AddWithValue("@OpeningId", openingId);
-                    insA.Parameters.AddWithValue("@Amount", released[alloc.TargetKey]);
-                    insA.ExecuteNonQuery();
-                }
-
-                using (var updOpening = conn.CreateCommand())
-                {
-                    updOpening.Transaction = tx;
-                    updOpening.CommandText = """
-                        UPDATE SupplierOpeningBalances
-                        SET PaidAmountMinor = PaidAmountMinor + @Amount, ForeignPaidMinor = ForeignPaidMinor + @Foreign, UpdatedAtUtc = @Now
-                        WHERE Id = @Id AND PaidAmountMinor + @Amount <= AmountMinor;
-                        """;
-                    updOpening.Parameters.AddWithValue("@Foreign", ForeignOf(alloc) ?? 0);
-                    updOpening.Parameters.AddWithValue("@Amount", released[alloc.TargetKey]);
-                    updOpening.Parameters.AddWithValue("@Now", now);
-                    updOpening.Parameters.AddWithValue("@Id", openingId);
-                    if (updOpening.ExecuteNonQuery() != 1)
-                        throw new InvalidOperationException("تعذر تحديث الرصيد الافتتاحي للمورد.");
-                }
-
-                payment.Allocations.Add(new PurchasePaymentAllocation
-                {
-                    Id = allocId,
-                    PaymentId = payment.Id,
-                    PurchaseId = "",
-                    PurchaseInvoiceNumber = SupplierOpeningBalance.DisplayName,
-                    OpeningBalanceId = openingId,
-                    AmountMinor = released[alloc.TargetKey],
-                    ForeignMinor = ForeignOf(alloc)
-                });
-            }
-
-            foreach (var alloc in request.Allocations.Where(a => !a.IsOpeningBalance))
-            {
-                using var upd = conn.CreateCommand();
-                upd.Transaction = tx;
-                upd.CommandText = """
-                    UPDATE Purchases
-                    SET PaidAmountMinor = PaidAmountMinor + @Amount,
-                        ForeignPaidMinor = ForeignPaidMinor + @Foreign,
-                        PaymentStatus = CASE
-                            WHEN CurrencyCode IS NOT NULL THEN
-                                CASE WHEN ForeignPaidMinor + @Foreign >= ForeignTotalMinor THEN 'Paid' ELSE 'Partial' END
-                            WHEN PaidAmountMinor + @Amount >= TotalCostMinor THEN 'Paid'
-                            WHEN PaidAmountMinor + @Amount <= 0 THEN 'Unpaid'
-                            ELSE 'Partial'
-                        END
-                    WHERE Id = @PurchaseId;
-                    """;
-                upd.Parameters.AddWithValue("@Foreign", ForeignOf(alloc) ?? 0);
-                upd.Parameters.AddWithValue("@Amount", released[alloc.TargetKey]);
-                upd.Parameters.AddWithValue("@PurchaseId", alloc.PurchaseId);
-                upd.ExecuteNonQuery();
-            }
-
-            AdjustSupplierBalance(conn, tx, request.SupplierId, -releasedTotal, now);
-
-            SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.PurchasePayment, payment.Id,
-                SyncOperations.Append, payment);
-            UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.SupplierPaymentRecorded,
-                (string.IsNullOrWhiteSpace(payment.PaymentNumber) ? payment.Id : payment.PaymentNumber) + PaymentAmountText(payment, LedgerWriter.CurrencySymbol(conn, tx)));
-            AccountingPoster.PostPurchasePayment(conn, tx, payment);
-            return payment;
+            return PostSupplierPayment(conn, tx, request);
         });
+    }
+
+    /// <summary>Posts a validated payment in the caller's transaction. The time paid defaults to now.</summary>
+    private static PurchasePayment PostSupplierPayment(
+        SqliteConnection conn, SqliteTransaction tx, SupplierPaymentRequest request, string? paidAtUtc = null)
+    {
+        var clientRequestId = string.IsNullOrWhiteSpace(request.ClientRequestId)
+            ? null
+            : request.ClientRequestId.Trim();
+        if (clientRequestId is not null)
+        {
+            var existingId = FindPaymentIdByClientRequest(conn, tx, clientRequestId);
+            if (existingId is not null)
+                return LoadPaymentInTx(conn, tx, existingId)!;
+        }
+
+        using (var check = conn.CreateCommand())
+        {
+            check.Transaction = tx;
+            check.CommandText = "SELECT 1 FROM Suppliers WHERE Id = @Id AND DeletedAtUtc IS NULL;";
+            check.Parameters.AddWithValue("@Id", request.SupplierId);
+            if (check.ExecuteScalar() is null)
+                throw new InvalidOperationException("المورد غير موجود.");
+        }
+
+        var now = UtcClock.NowIso();
+        var debtCurrency = ExchangeRules.ForeignOrNull(request.DebtCurrencyCode, LedgerWriter.CurrencySymbol(conn, tx));
+        // Base value released per target, at the rate each debt was recorded with.
+        var released = new Dictionary<string, long>(StringComparer.Ordinal);
+        long? ForeignOf(SupplierPaymentAllocationRequest alloc) => debtCurrency is null ? null : alloc.AmountMinor;
+        foreach (var alloc in request.Allocations.Where(a => a.IsOpeningBalance))
+        {
+            var opening = SupplierRepository.LoadOpeningBalances(conn, tx, request.SupplierId)
+                .FirstOrDefault(o => string.Equals(o.Id, alloc.OpeningBalanceId!.Trim(), StringComparison.Ordinal))
+                ?? throw new InvalidOperationException("الرصيد الافتتاحي لا يخص هذا المورد.");
+            if (!ExchangeRules.SameCurrency(opening.CurrencyCode, debtCurrency))
+                throw new ArgumentException(PurchasePaymentRules.OneCurrencyMessage);
+            if (opening.NativeRemainingMinor <= 0)
+                throw new ArgumentException("لا يوجد متبقٍ على الرصيد الافتتاحي لهذا المورد.");
+            if (alloc.AmountMinor > opening.NativeRemainingMinor)
+                throw new ArgumentException("مبلغ الدفعة أكبر من المتبقي على الرصيد الافتتاحي.");
+            released.Add(alloc.TargetKey, debtCurrency is null
+                ? alloc.AmountMinor
+                : ExchangeRules.CarryingValue(opening.RemainingMinor, opening.NativeRemainingMinor, alloc.AmountMinor));
+        }
+
+        foreach (var alloc in request.Allocations.Where(a => !a.IsOpeningBalance))
+        {
+            var invoice = TryLoadPurchaseHeader(conn, tx, alloc.PurchaseId)
+                ?? throw new InvalidOperationException("فاتورة المشتريات غير موجودة.");
+            if (!string.Equals(invoice.SupplierId, request.SupplierId, StringComparison.Ordinal))
+                throw new InvalidOperationException("الفاتورة لا تخص هذا المورد.");
+            if (!ExchangeRules.SameCurrency(invoice.CurrencyCode, debtCurrency))
+                throw new ArgumentException(PurchasePaymentRules.OneCurrencyMessage);
+            invoice.ReturnDebtCancelledMinor = LoadPriorReturnMoney(conn, tx, alloc.PurchaseId).Debt;
+            PurchasePaymentRules.ValidateSubsequentPayment(alloc.AmountMinor, invoice.NativeRemainingMinor);
+            released.Add(alloc.TargetKey, debtCurrency is null
+                ? alloc.AmountMinor
+                : ExchangeRules.CarryingValue(invoice.CollectibleRemainingMinor, invoice.NativeRemainingMinor, alloc.AmountMinor));
+        }
+
+        var releasedTotal = released.Values.Sum();
+
+        var payment = InsertPaymentWithAllocations(
+            conn, tx,
+            request.SupplierId,
+            releasedTotal,
+            string.IsNullOrWhiteSpace(request.PaymentMethod) ? PaymentMethods.Cash : request.PaymentMethod,
+            paidAtUtc ?? now,
+            request.RecordedByUserId,
+            request.Notes,
+            clientRequestId,
+            request.Allocations.Where(a => !a.IsOpeningBalance)
+                .Select(a => (a.PurchaseId, released[a.TargetKey], ForeignOf(a))).ToList(),
+            now,
+            request.FinancialAccountId,
+            debtCurrency,
+            debtCurrency is null ? null : request.AmountMinor,
+            request.PaidMinor);
+
+        foreach (var alloc in request.Allocations.Where(a => a.IsOpeningBalance))
+        {
+            var allocId = Guid.NewGuid().ToString("D");
+            var openingId = alloc.OpeningBalanceId!.Trim();
+            using (var insA = conn.CreateCommand())
+            {
+                insA.Transaction = tx;
+                insA.CommandText = """
+                    INSERT INTO SupplierOpeningBalancePaymentAllocations (Id, PaymentId, OpeningBalanceId, AmountMinor, ForeignMinor)
+                    VALUES (@Id, @PaymentId, @OpeningId, @Amount, @Foreign);
+                    """;
+                insA.Parameters.AddWithValue("@Foreign", (object?)ForeignOf(alloc) ?? DBNull.Value);
+                insA.Parameters.AddWithValue("@Id", allocId);
+                insA.Parameters.AddWithValue("@PaymentId", payment.Id);
+                insA.Parameters.AddWithValue("@OpeningId", openingId);
+                insA.Parameters.AddWithValue("@Amount", released[alloc.TargetKey]);
+                insA.ExecuteNonQuery();
+            }
+
+            using (var updOpening = conn.CreateCommand())
+            {
+                updOpening.Transaction = tx;
+                updOpening.CommandText = """
+                    UPDATE SupplierOpeningBalances
+                    SET PaidAmountMinor = PaidAmountMinor + @Amount, ForeignPaidMinor = ForeignPaidMinor + @Foreign, UpdatedAtUtc = @Now
+                    WHERE Id = @Id AND PaidAmountMinor + @Amount <= AmountMinor;
+                    """;
+                updOpening.Parameters.AddWithValue("@Foreign", ForeignOf(alloc) ?? 0);
+                updOpening.Parameters.AddWithValue("@Amount", released[alloc.TargetKey]);
+                updOpening.Parameters.AddWithValue("@Now", now);
+                updOpening.Parameters.AddWithValue("@Id", openingId);
+                if (updOpening.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("تعذر تحديث الرصيد الافتتاحي للمورد.");
+            }
+
+            payment.Allocations.Add(new PurchasePaymentAllocation
+            {
+                Id = allocId,
+                PaymentId = payment.Id,
+                PurchaseId = "",
+                PurchaseInvoiceNumber = SupplierOpeningBalance.DisplayName,
+                OpeningBalanceId = openingId,
+                AmountMinor = released[alloc.TargetKey],
+                ForeignMinor = ForeignOf(alloc)
+            });
+        }
+
+        foreach (var alloc in request.Allocations.Where(a => !a.IsOpeningBalance))
+        {
+            using var upd = conn.CreateCommand();
+            upd.Transaction = tx;
+            upd.CommandText = """
+                UPDATE Purchases
+                SET PaidAmountMinor = PaidAmountMinor + @Amount,
+                    ForeignPaidMinor = ForeignPaidMinor + @Foreign,
+                    PaymentStatus = CASE
+                        WHEN CurrencyCode IS NOT NULL THEN
+                            CASE WHEN ForeignPaidMinor + @Foreign >= ForeignTotalMinor THEN 'Paid' ELSE 'Partial' END
+                        WHEN PaidAmountMinor + @Amount >= TotalCostMinor THEN 'Paid'
+                        WHEN PaidAmountMinor + @Amount <= 0 THEN 'Unpaid'
+                        ELSE 'Partial'
+                    END
+                WHERE Id = @PurchaseId;
+                """;
+            upd.Parameters.AddWithValue("@Foreign", ForeignOf(alloc) ?? 0);
+            upd.Parameters.AddWithValue("@Amount", released[alloc.TargetKey]);
+            upd.Parameters.AddWithValue("@PurchaseId", alloc.PurchaseId);
+            upd.ExecuteNonQuery();
+        }
+
+        AdjustSupplierBalance(conn, tx, request.SupplierId, -releasedTotal, now);
+
+        SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.PurchasePayment, payment.Id,
+            SyncOperations.Append, payment);
+        UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.SupplierPaymentRecorded,
+            (string.IsNullOrWhiteSpace(payment.PaymentNumber) ? payment.Id : payment.PaymentNumber) + PaymentAmountText(payment, LedgerWriter.CurrencySymbol(conn, tx)));
+        AccountingPoster.PostPurchasePayment(conn, tx, payment);
+        return payment;
     }
 
     /// <summary>Both amounts of a payment that involves a foreign currency; nothing for an ordinary one.</summary>
@@ -972,9 +990,18 @@ public sealed partial class PurchaseRepository
     {
         // A base account pays what the user entered for it, which differs from the book value of a foreign debt.
         var leavingBase = debtCurrency is null ? amountMinor : Math.Max(1, accountMinor ?? 0);
-        var resolved = FinancialAccountPaymentResolver.Resolve(
-            conn, tx, paymentMethod, financialAccountId, leavingBase, outgoing: true, allowForeign: true);
-        var money = ResolveMoney(amountMinor, debtCurrency, debtForeignMinor, resolved.CurrencyCode, accountMinor);
+        // Supplier credit is no money account: it is used in the currency of the debt and leaves at its own book value.
+        var fromCredit = paymentMethod == PaymentMethods.SupplierCredit;
+        var creditReleased = fromCredit
+            ? SupplierCreditLedger.Release(conn, tx, supplierId, debtCurrency, debtForeignMinor ?? amountMinor)
+            : 0;
+        var resolved = fromCredit
+            ? new ResolvedPaymentAccount { AccountCode = AccountCodes.SupplierCredits, PaymentMethod = paymentMethod, CurrencyCode = debtCurrency }
+            : FinancialAccountPaymentResolver.Resolve(
+                conn, tx, paymentMethod, financialAccountId, leavingBase, outgoing: true, allowForeign: true);
+        var money = !fromCredit
+            ? ResolveMoney(amountMinor, debtCurrency, debtForeignMinor, resolved.CurrencyCode, accountMinor)
+            : debtCurrency is null ? (null, null, null) : (debtForeignMinor, creditReleased, null);
         if (money.Rate is { } usedRate)
             ForeignLedger.RememberRate(conn, tx, debtCurrency ?? resolved.CurrencyCode!, usedRate);
         var paymentId = Guid.NewGuid().ToString("D");
@@ -1011,6 +1038,21 @@ public sealed partial class PurchaseRepository
             ins.Parameters.AddWithValue("@Now", now);
             ins.Parameters.AddWithValue("@FinancialAccountId", (object?)resolved.FinancialAccountId ?? DBNull.Value);
             ins.ExecuteNonQuery();
+        }
+        if (fromCredit)
+        {
+            SupplierCreditLedger.Insert(conn, tx, new SupplierCreditMovement
+            {
+                SupplierId = supplierId!,
+                Kind = SupplierCreditKinds.Payment,
+                ReferenceId = paymentId,
+                CurrencyCode = debtCurrency,
+                AmountMinor = -creditReleased,
+                ForeignMinor = debtCurrency is null ? null : -debtForeignMinor,
+                Notes = paymentNumber,
+                RecordedByUserId = recordedByUserId,
+                OccurredAtUtc = now
+            });
         }
 
         var allocEntities = new List<PurchasePaymentAllocation>();

@@ -34,7 +34,7 @@ public sealed class FinancialAccountPaymentTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(42L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(43L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(after, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 33 AND Name = 'FinancialAccountPayments';"));
         foreach (var table in DatabaseInitializer.FinancialAccountPaymentTables)
         {
@@ -74,7 +74,7 @@ public sealed class FinancialAccountPaymentTests
 
         fx.Initializer.Initialize();
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(42L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(43L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(after, "SELECT COUNT(*) FROM pragma_table_info('SalePayments') WHERE name = 'FinancialAccountId';"));
     }
 

@@ -221,7 +221,6 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     {
         AppTheme.StyleCombo(combo);
         combo.RightToLeft = RightToLeft.Yes;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
     }
 
     /// <summary>

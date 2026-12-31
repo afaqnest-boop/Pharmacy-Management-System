@@ -63,7 +63,6 @@ public sealed class SaleShortageSettleForm : KryptonForm
 
         AppTheme.StyleCombo(_cmbBatch);
         _cmbBatch.RightToLeft = RightToLeft.Yes;
-        _cmbBatch.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
         _cmbBatch.DropDownStyle = ComboBoxStyle.DropDownList;
         foreach (var batch in _batches)
             _cmbBatch.Items.Add($"{batch.BatchNumber} · {batch.ExpiryDate} · الرصيد {batch.QuantityRemaining} حبة");

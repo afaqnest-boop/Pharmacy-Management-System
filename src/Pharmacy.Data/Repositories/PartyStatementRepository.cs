@@ -3,6 +3,7 @@ using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Purchases;
 using Pharmacy.Core.Reports;
 using Pharmacy.Core.Sales;
 using Pharmacy.Data.Database;
@@ -57,7 +58,10 @@ public sealed class PartyStatementRepository
         LoadPurchases(conn, party.Id, currency, movements);
         LoadPurchasePayments(conn, party.Id, currency, movements);
         LoadPurchaseReturns(conn, party.Id, currency, movements);
+        LoadCreditReceipts(conn, party.Id, currency, movements);
         var statement = BuildStatement(party, movements, fromIso, toIso);
+        statement.SupplierCreditMinor = SupplierCreditLedger.Load(conn, null, party.Id, toIso).GetValueOrDefault(party.Id)
+            ?.FirstOrDefault(c => ExchangeRules.SameCurrency(c.CurrencyCode, currency))?.NativeMinor ?? 0;
         statement.CurrencyCode = currency;
         return statement;
     }
@@ -384,7 +388,7 @@ public sealed class PartyStatementRepository
             SELECT r.ReturnDateUtc, r.ReturnNumber,
                    CASE WHEN p.CurrencyCode IS NULL THEN r.DebtCancelledMinor ELSE r.ForeignDebtCancelledMinor END,
                    r.RefundMinor, p.InvoiceNumber, p.ExchangeRate,
-                   CASE WHEN r.RefundCurrencyCode = p.CurrencyCode THEN r.RefundForeignMinor END
+                   CASE WHEN r.RefundCurrencyCode = p.CurrencyCode THEN r.RefundForeignMinor END, r.SupplierCreditMinor
             FROM PurchaseReturns r
             INNER JOIN Purchases p ON p.Id = r.PurchaseId
             WHERE p.SupplierId = @Id AND IFNULL(p.CurrencyCode, '') = @Currency;
@@ -409,13 +413,35 @@ public sealed class PartyStatementRepository
                     0, debt, 0, 4));
             }
 
-            if (refund > 0)
+            if (refund > 0 && reader.GetInt64(7) > 0)
+            {
+                // Nothing was handed over yet, so no amount goes into the refund column.
+                movements.Add(new RawMovement(
+                    at, PartyStatementKinds.CreditKept, "رصيد لي",
+                    number, $"بقي لي عند المورد {Money.FormatPlain(refund, currency ?? LedgerWriter.CurrencySymbol(conn, null))} عن الفاتورة {invoice}",
+                    0, 0, 0, 5));
+            }
+            else if (refund > 0)
             {
                 movements.Add(new RawMovement(
                     at, PartyStatementKinds.Refund, "رد مبلغ",
                     number, "رد من المورد عن الفاتورة " + invoice,
                     0, 0, refund, 5));
             }
+        }
+    }
+
+    /// <summary>Money received from the credit, in the currency of the credit.</summary>
+    private static void LoadCreditReceipts(SqliteConnection conn, string supplierId, string? currency, List<RawMovement> movements)
+    {
+        foreach (var receipt in SupplierCreditLedger.Movements(conn, null, supplierId))
+        {
+            if (receipt.Kind != SupplierCreditKinds.Receipt || !ExchangeRules.SameCurrency(receipt.CurrencyCode, currency))
+                continue;
+            movements.Add(new RawMovement(
+                receipt.OccurredAtUtc, PartyStatementKinds.CreditReceipt, "استلام رصيد",
+                receipt.ReceiptNumber ?? "—", receipt.Notes ?? "استلام من رصيدي عند المورد",
+                0, 0, -receipt.NativeMinor, 6));
         }
     }
 

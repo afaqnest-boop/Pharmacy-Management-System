@@ -33,7 +33,7 @@ public sealed class ReturnsLogRepository
             SELECT Kind, Id, ReturnNumber, ReturnDateUtc, PartyName, PartyCode,
                    FinancialAccountId, AccountName, AccountIsActive,
                    MerchandiseValueMinor, DebtCancelledMinor, RefundMinor,
-                   EmployeeName, EmployeeCode, SourceDocumentId, SourceDocumentNumber, ReturnReason
+                   EmployeeName, EmployeeCode, SourceDocumentId, SourceDocumentNumber, ReturnReason, SupplierCreditMinor
             FROM (
                 SELECT
                     'SaleReturn' AS Kind,
@@ -52,7 +52,8 @@ public sealed class ReturnsLogRepository
                     u.Code AS EmployeeCode,
                     r.SaleId AS SourceDocumentId,
                     s.InvoiceNumber AS SourceDocumentNumber,
-                    r.ReturnReason
+                    r.ReturnReason,
+                    0 AS SupplierCreditMinor
                 FROM SaleReturns r
                 INNER JOIN Sales s ON s.Id = r.SaleId
                 LEFT JOIN Customers c ON c.Id = s.CustomerId
@@ -78,7 +79,8 @@ public sealed class ReturnsLogRepository
                     u.Code,
                     NULL,
                     NULL,
-                    r.ReturnReason
+                    r.ReturnReason,
+                    0
                 FROM QuickSaleReturns r
                 LEFT JOIN Customers c ON c.Id = r.CustomerId
                 LEFT JOIN FinancialAccounts fa ON fa.Id = r.FinancialAccountId
@@ -103,7 +105,8 @@ public sealed class ReturnsLogRepository
                     u.Code,
                     r.PurchaseId,
                     p.InvoiceNumber,
-                    r.ReturnReason
+                    r.ReturnReason,
+                    r.SupplierCreditMinor
                 FROM PurchaseReturns r
                 INNER JOIN Purchases p ON p.Id = r.PurchaseId
                 LEFT JOIN Suppliers sup ON sup.Id = p.SupplierId
@@ -114,7 +117,7 @@ public sealed class ReturnsLogRepository
               AND (@Kind IS NULL OR Kind = @Kind)
               AND (
                     @Account IS NULL
-                    OR (@Account = @None AND FinancialAccountId IS NULL)
+                    OR (@Account = @None AND FinancialAccountId IS NULL AND SupplierCreditMinor = 0)
                     OR FinancialAccountId = @Account
                   )
               AND (
@@ -162,7 +165,8 @@ public sealed class ReturnsLogRepository
                     EmployeeCode = reader.IsDBNull(13) ? null : reader.GetString(13),
                     SourceDocumentId = reader.IsDBNull(14) ? null : reader.GetString(14),
                     SourceDocumentNumber = reader.IsDBNull(15) ? null : reader.GetString(15),
-                    ReturnReason = reader.IsDBNull(16) ? "" : reader.GetString(16)
+                    ReturnReason = reader.IsDBNull(16) ? "" : reader.GetString(16),
+                    SupplierCreditMinor = reader.GetInt64(17)
                 });
             }
         }
@@ -171,7 +175,7 @@ public sealed class ReturnsLogRepository
         {
             Rows = rows,
             AccountTotals = rows
-                .GroupBy(r => r.FinancialAccountId ?? "", StringComparer.Ordinal)
+                .GroupBy(r => r.FinancialAccountId ?? r.FinancialAccountNameAr ?? "", StringComparer.Ordinal)
                 .Select(group =>
                 {
                     var first = group.First();

@@ -1,3 +1,4 @@
+using Pharmacy.Core.Purchases;
 using Pharmacy.Core.Sales;
 
 namespace Pharmacy.Core.Accounting;
@@ -49,11 +50,16 @@ public static class FinancialAccountDisplay
         var method = string.IsNullOrWhiteSpace(paymentMethod)
             ? UnspecifiedAr
             : SalePaymentRules.DescribePaymentMethod(paymentMethod);
+        if (nameAr == SupplierCreditRules.AccountLabel)
+            return "طريقة الدفع: " + nameAr;
         return $"طريقة الدفع: {method} · الحساب المالي: {AccountColumn(financialAccountId, nameAr, isActive)}";
     }
 
     private static string? StoredName(string? financialAccountId, string? nameAr, bool isActive)
     {
+        // Supplier credit has no money account and carries its own label.
+        if (nameAr == SupplierCreditRules.AccountLabel)
+            return nameAr;
         if (string.IsNullOrWhiteSpace(financialAccountId) || string.IsNullOrWhiteSpace(nameAr))
             return null;
         var name = nameAr.Trim();

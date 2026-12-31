@@ -173,6 +173,12 @@ internal static class FinancialAccountLabelLookup
         while (reader.Read())
         {
             method ??= reader.IsDBNull(0) ? null : reader.GetString(0);
+            if (!reader.IsDBNull(0) && reader.GetString(0) == PaymentMethods.SupplierCredit)
+            {
+                if (!names.Contains(SupplierCreditRules.AccountLabel, StringComparer.Ordinal))
+                    names.Add(SupplierCreditRules.AccountLabel);
+                continue;
+            }
             var id = reader.IsDBNull(1) ? null : reader.GetString(1);
             var name = reader.IsDBNull(2) ? null : reader.GetString(2);
             var active = reader.IsDBNull(3) || reader.GetInt64(3) != 0;

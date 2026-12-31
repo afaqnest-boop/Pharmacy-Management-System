@@ -2,6 +2,7 @@ using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Purchases;
+using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Theme;
 
 namespace Pharmacy.Desktop.Forms;
@@ -19,7 +20,44 @@ public sealed class PurchasePaymentDecisionForm : KryptonForm
     private readonly KryptonButton _btnPartial = new() { Text = "دفع جزئي بالمبلغ المدخل" };
     private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
 
+    private readonly KryptonCheckBox _chkDue = new() { Text = "\u200F\u00A0\u00A0تحديد موعد سداد الباقي (اختياري)", AutoSize = false };
+    private readonly WesternDateField _dtDue = new() { Visible = false };
+
+    private readonly KryptonCheckBox _chkCredit = new() { AutoSize = false };
+    private readonly KryptonNumericUpDown _numCredit = Services.ExchangeUi.AmountBox();
+    private readonly Label _lblDebtNote = NoteLine("");
+    private readonly Label _lblPartialNote = NoteLine("");
+    private Control? _remainingRow;
+    private readonly long _netMinor;
+    private readonly long _manualPaidMinor;
+    private readonly long _availableCreditMinor;
+    private readonly bool _hasSupplier;
+    private readonly string _currency;
+    private Action _fit = () => { };
+
     public PurchasePaymentMode? SelectedMode { get; private set; }
+
+    /// <summary>Part of the invoice the user chose to take from the supplier credit.</summary>
+    public long CreditMinor => _chkCredit.Checked ? Money.FromDecimal(_numCredit.Value) : 0;
+
+    public bool OffersCredit => _availableCreditMinor > 0;
+
+    public string FullButtonText => PopupStyle.Plain(_btnFull.Text);
+
+    public void SetCreditForTests(decimal amount)
+    {
+        _chkCredit.Checked = true;
+        _numCredit.Value = amount;
+    }
+
+    /// <summary>Day chosen for paying the rest, or null.</summary>
+    public DateTime? DueDate => _chkDue is { Enabled: true, Checked: true } ? _dtDue.Value : null;
+
+    public void SetDueDateForTests(DateTime date)
+    {
+        _chkDue.Checked = true;
+        _dtDue.Value = date;
+    }
 
     public bool CanPayFull => _btnFull.Enabled;
     public bool CanRecordDebt => _btnDebt.Enabled;
@@ -32,7 +70,10 @@ public sealed class PurchasePaymentDecisionForm : KryptonForm
         long manualPaidMinor,
         string? supplierName,
         string paymentMethodText,
-        string currency)
+        string currency,
+        DateTime? dueDate = null,
+        long availableCreditMinor = 0,
+        long suggestedCreditMinor = 0)
     {
         Text = "تأكيد سداد فاتورة المشتريات";
         StartPosition = FormStartPosition.CenterParent;
@@ -45,6 +86,11 @@ public sealed class PurchasePaymentDecisionForm : KryptonForm
 
         var net = PurchaseReceivingRules.ComputeTotals(subtotalMinor, discountMinor, 0).NetTotalMinor;
         var hasSupplier = !string.IsNullOrWhiteSpace(supplierName);
+        _netMinor = net;
+        _manualPaidMinor = manualPaidMinor;
+        _hasSupplier = hasSupplier;
+        _currency = currency;
+        _availableCreditMinor = hasSupplier && net > 0 ? Math.Max(0, availableCreditMinor) : 0;
 
         var body = new TableLayoutPanel
         {
@@ -63,11 +109,17 @@ public sealed class PurchasePaymentDecisionForm : KryptonForm
             body.Controls.Add(c, 0, body.RowCount - 1);
         }
 
-        AddRow(SummaryLine("إجمالي الفاتورة", Money.Format(subtotalMinor, currency)));
-        AddRow(SummaryLine("الخصم", Money.Format(discountMinor, currency)));
-        AddRow(SummaryLine("الصافي", Money.Format(net, currency), emphasize: true));
+        AddRow(SummaryLine("إجمالي الفاتورة", Money.FormatPlain(subtotalMinor, currency)));
+        AddRow(SummaryLine("الخصم", Money.FormatPlain(discountMinor, currency)));
+        AddRow(SummaryLine("الصافي", Money.FormatPlain(net, currency), emphasize: true));
         AddRow(SummaryLine("المورد", hasSupplier ? supplierName! : "بدون مورد"));
         AddRow(SummaryLine("طريقة الدفع", paymentMethodText));
+        if (OffersCredit)
+        {
+            AddRow(CreditRow(suggestedCreditMinor));
+            _remainingRow = SummaryLine("الباقي للدفع", "", emphasize: true);
+            AddRow(_remainingRow);
+        }
         AddRow(new Panel { Height = 10, Margin = new Padding(0), BackColor = Color.White });
 
         AppTheme.StyleSuccessButton(_btnFull, 10.5f);
@@ -76,39 +128,15 @@ public sealed class PurchasePaymentDecisionForm : KryptonForm
         AppTheme.StyleSecondaryButton(_btnCancel, 10.5f);
 
         AddRow(ChoiceButton(_btnFull));
+        AddRow(DueDateRow(dueDate, enabled: net > 0 && hasSupplier));
 
-        string? debtNote = null;
-        if (net <= 0)
-        {
-            _btnDebt.Enabled = false;
-            debtNote = "صافي الفاتورة صفر — لا يوجد مبلغ لتسجيله كدين.";
-        }
-        else if (!hasSupplier)
-        {
-            _btnDebt.Enabled = false;
-            debtNote = DebtNeedsSupplierMessage;
-        }
         AddRow(ChoiceButton(_btnDebt));
-        if (debtNote is not null)
-            AddRow(NoteLine(debtNote));
-
-        _btnPartial.Text = $"دفع جزئي بالمبلغ المدخل ({Money.Format(manualPaidMinor, currency)})";
-        string? partialNote = null;
-        if (manualPaidMinor <= 0 || manualPaidMinor >= net)
-        {
-            _btnPartial.Enabled = false;
-            partialNote = net <= 0
-                ? "صافي الفاتورة صفر — لا حاجة لدفع جزئي."
-                : "أدخل في «المبلغ المدفوع» مبلغاً أكبر من صفر وأقل من الصافي للدفع الجزئي.";
-        }
-        else if (!hasSupplier)
-        {
-            _btnPartial.Enabled = false;
-            partialNote = "الدفع الجزئي يترك ديناً للمورد — اختر مورداً أولاً.";
-        }
+        AddRow(_lblDebtNote);
         AddRow(ChoiceButton(_btnPartial));
-        if (partialNote is not null)
-            AddRow(NoteLine(partialNote));
+        AddRow(_lblPartialNote);
+        RefreshChoices();
+        // Takes the spare height, which the last button would otherwise stretch into.
+        AddRow(new Panel { Height = 1, Margin = Padding.Empty, BackColor = Color.White });
 
         _btnFull.Click += (_, _) => Choose(PurchasePaymentMode.PayFullAmount);
         _btnDebt.Click += (_, _) => Choose(PurchasePaymentMode.SupplierDebt);
@@ -132,7 +160,14 @@ public sealed class PurchasePaymentDecisionForm : KryptonForm
         host.Controls.Add(footer);
         CancelButton = _btnCancel;
 
-        ClientSize = new Size(520, Math.Max(360, body.GetPreferredSize(new Size(520, 0)).Height + footer.Height + 40));
+        int Wanted() => Math.Max(360, body.GetPreferredSize(new Size(520, 0)).Height + footer.Height + 110);
+        ClientSize = new Size(520, Wanted());
+        // A note may appear when the credit changes what is left to pay.
+        _fit = () =>
+        {
+            if (Wanted() is var height && height > ClientSize.Height)
+                ClientSize = new Size(ClientSize.Width, height);
+        };
         Shown += (_, _) =>
         {
             AppTheme.ApplyFormHeader(this, lightChrome: true);
@@ -140,11 +175,114 @@ public sealed class PurchasePaymentDecisionForm : KryptonForm
         };
     }
 
+    /// <summary>The choices are about what is left after the supplier credit.</summary>
+    private void RefreshChoices()
+    {
+        var credit = CreditMinor;
+        var left = _netMinor - credit;
+        if (_remainingRow is not null)
+            _remainingRow.Controls[0].Text = PopupStyle.Rtl(Money.FormatPlain(left, _currency));
+
+        _btnFull.Text = PopupStyle.Rtl(credit == 0 ? "دفع كامل المبلغ"
+            : left == 0 ? "تأكيد السداد من رصيدي"
+            : $"دفع الباقي ({Money.FormatPlain(left, _currency)})");
+        _btnDebt.Text = credit == 0 ? "تسجيل المبلغ كدين للمورد" : "تسجيل الباقي كدين للمورد";
+        _btnPartial.Text = PopupStyle.Rtl($"دفع جزئي بالمبلغ المدخل ({Money.FormatPlain(_manualPaidMinor, _currency)})");
+
+        var paidByCredit = credit > 0 && left == 0;
+        _btnDebt.Enabled = left > 0 && _hasSupplier;
+        Note(_lblDebtNote, _netMinor <= 0 ? "صافي الفاتورة صفر — لا يوجد مبلغ لتسجيله كدين."
+            : !_hasSupplier ? DebtNeedsSupplierMessage : null);
+
+        var partial = _manualPaidMinor > 0 && _manualPaidMinor < left;
+        _btnPartial.Enabled = partial && _hasSupplier;
+        Note(_lblPartialNote, paidByCredit ? null
+            : _netMinor <= 0 ? "صافي الفاتورة صفر — لا حاجة لدفع جزئي."
+            : !partial ? $"أدخل في «المبلغ المدفوع» مبلغاً أكبر من صفر وأقل من {(credit > 0 ? "الباقي" : "الصافي")} للدفع الجزئي."
+            : !_hasSupplier ? "الدفع الجزئي يترك ديناً للمورد — اختر مورداً أولاً." : null);
+        _chkDue.Enabled = left > 0 && _hasSupplier;
+        _dtDue.Enabled = _chkDue.Enabled;
+        _fit();
+
+        static void Note(Label label, string? text)
+        {
+            label.Text = text is null ? "" : "\u200F" + text;
+            label.Visible = text is not null;
+        }
+    }
+
+    /// <summary>Never taken by itself: the box is empty unless the corrected invoice had used the credit.</summary>
+    private Panel CreditRow(long suggestedMinor)
+    {
+        var most = Math.Min(_netMinor, _availableCreditMinor);
+        _numCredit.Minimum = 0.01m;
+        _numCredit.Maximum = Money.ToDecimal(most);
+        _numCredit.Value = Money.ToDecimal(suggestedMinor > 0 ? Math.Min(suggestedMinor, most) : most);
+        _numCredit.Visible = false;
+        _numCredit.ValueChanged += (_, _) => RefreshChoices();
+        AppTheme.StyleCheck(_chkCredit, 10.5f);
+        _chkCredit.Text = $"\u200F\u00A0\u00A0خصم من رصيدي عند المورد (المتاح {Money.FormatPlain(_availableCreditMinor, _currency)})\u200F";
+        _chkCredit.RightToLeft = RightToLeft.No;
+        _chkCredit.CheckPosition = VisualOrientation.Right;
+        _chkCredit.CheckedChanged += (_, _) =>
+        {
+            _numCredit.Visible = _chkCredit.Checked;
+            RefreshChoices();
+        };
+        var height = AppTheme.InputHeight();
+        var row = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Height = height,
+            MinimumSize = new Size(0, height),
+            Margin = new Padding(0, 8, 0, 4),
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No
+        };
+        _chkCredit.Dock = DockStyle.Fill;
+        _numCredit.Dock = DockStyle.Left;
+        _numCredit.Width = 130;
+        row.Controls.Add(_chkCredit);
+        row.Controls.Add(_numCredit);
+        _chkCredit.Checked = suggestedMinor > 0;
+        return row;
+    }
+
     private void Choose(PurchasePaymentMode mode)
     {
         SelectedMode = mode;
         DialogResult = DialogResult.OK;
         Close();
+    }
+
+    private Panel DueDateRow(DateTime? dueDate, bool enabled)
+    {
+        // A corrected invoice may keep a day that has already passed.
+        _dtDue.MinDate = dueDate < DateTime.Today ? dueDate.Value : DateTime.Today;
+        _dtDue.Value = dueDate ?? DateTime.Today.AddDays(30);
+        AppTheme.StyleCheck(_chkDue, 10.5f);
+        _chkDue.RightToLeft = RightToLeft.No;
+        _chkDue.CheckPosition = VisualOrientation.Right;
+        _chkDue.CheckedChanged += (_, _) => _dtDue.Visible = _chkDue.Checked;
+        _chkDue.Enabled = enabled;
+        _chkDue.Checked = enabled && dueDate is not null;
+
+        var row = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Height = _dtDue.Height,
+            MinimumSize = new Size(0, _dtDue.Height),
+            Margin = new Padding(0, 8, 0, 4),
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No
+        };
+        _chkDue.Dock = DockStyle.Fill;
+        _dtDue.Dock = DockStyle.Left;
+        _dtDue.Width += 24;
+        row.Controls.Add(_chkDue);
+        row.Controls.Add(_dtDue);
+        new ToolTip().SetToolTip(_chkDue, "\u200Fيصل إشعار قبل الموعد بيوم وفي يوم السداد.");
+        return row;
     }
 
     private static Control ChoiceButton(KryptonButton btn)
@@ -183,7 +321,7 @@ public sealed class PurchasePaymentDecisionForm : KryptonForm
         };
         var lblCaption = new Label
         {
-            Text = "\u200F" + caption + ":",
+            Text = PopupStyle.Rtl(caption + ":"),
             Font = AppTheme.FontBold(10.5f),
             ForeColor = AppTheme.TextMuted,
             Dock = DockStyle.Right,
@@ -193,7 +331,7 @@ public sealed class PurchasePaymentDecisionForm : KryptonForm
         };
         var lblValue = new Label
         {
-            Text = "\u200F" + value,
+            Text = PopupStyle.Rtl(value),
             Font = font,
             ForeColor = emphasize ? AppTheme.PrimaryDark : AppTheme.TextPrimary,
             Dock = DockStyle.Fill,

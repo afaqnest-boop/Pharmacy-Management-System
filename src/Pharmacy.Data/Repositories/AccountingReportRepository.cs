@@ -279,6 +279,8 @@ public sealed class AccountingReportRepository
         CheckMissing(conn, report, "Purchases", "Purchase", "SELECT Id FROM Purchases WHERE PurchaseDateUtc >= @Cutover");
         CheckMissing(conn, report, "PurchasePayments", "PurchasePayment", "SELECT Id FROM PurchasePayments WHERE PaidAtUtc >= @Cutover");
         CheckMissing(conn, report, "PurchaseReturns", "PurchaseReturn", "SELECT Id FROM PurchaseReturns WHERE ReturnDateUtc >= @Cutover");
+        CheckMissing(conn, report, "SupplierCreditMovements", JournalSourceTypes.SupplierCreditReceipt,
+            "SELECT Id FROM SupplierCreditMovements WHERE Kind = 'Receipt' AND OccurredAtUtc >= @Cutover");
         CheckMissingAnyPurpose(conn, report, "Sales", "SaleVoid", "SELECT Id FROM Sales WHERE Status = 'Voided' AND VoidedAtUtc >= @Cutover");
         CheckMissingAnyPurpose(conn, report, "CashVouchers", "CashVoucher", "SELECT Id FROM CashVouchers");
         CheckMissingAnyPurpose(conn, report, "FinancialTransfers", JournalSourceTypes.FinancialTransfer, "SELECT Id FROM FinancialTransfers");
@@ -308,6 +310,11 @@ public sealed class AccountingReportRepository
             """);
         if (LedgerWriter.CashboxOpened(conn, null) && payablesCredit != derivedAp)
             report.Findings.Add(new IntegrityFinding { Code = "AP", Message = $"ذمم الموردين في الدفتر {payablesCredit} والمستندات {derivedAp}.", IsError = false });
+
+        var creditsLedger = LedgerWriter.AccountBalance(conn, null, AccountCodes.SupplierCredits);
+        var creditsDerived = Scalar(conn, "SELECT COALESCE(SUM(AmountMinor), 0) FROM SupplierCreditMovements;");
+        if (creditsLedger != creditsDerived)
+            report.Findings.Add(new IntegrityFinding { Code = "SC", Message = $"الأرصدة عند الموردين في الدفتر {creditsLedger} والمستندات {creditsDerived}.", IsError = false });
 
         var inventory = LedgerWriter.AccountBalance(conn, null, AccountCodes.Inventory);
         // Units sold beyond the book stock left the ledger at an estimated cost, but no batch yet.
@@ -707,6 +714,7 @@ public sealed class AccountingReportRepository
                        WHEN 'Purchase' THEN (SELECT InvoiceNumber FROM Purchases WHERE Id = e.SourceId)
                        WHEN 'PurchasePayment' THEN (SELECT PaymentNumber FROM PurchasePayments WHERE Id = e.SourceId)
                        WHEN 'PurchaseReturn' THEN (SELECT ReturnNumber FROM PurchaseReturns WHERE Id = e.SourceId)
+                       WHEN 'SupplierCreditReceipt' THEN (SELECT ReceiptNumber FROM SupplierCreditMovements WHERE Id = e.SourceId)
                        WHEN 'CashVoucher' THEN (SELECT VoucherNumber FROM CashVouchers WHERE Id = e.SourceId)
                        WHEN 'FinancialTransfer' THEN (SELECT TransferNumber FROM FinancialTransfers WHERE Id = e.SourceId)
                        WHEN 'ShiftHandover' THEN (SELECT VoucherNumber FROM ShiftHandovers WHERE Id = e.SourceId)

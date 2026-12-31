@@ -27,6 +27,9 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnSearch = new() { Text = "بحث" };
     private readonly FlowLayoutPanel _filters;
     private readonly KryptonDataGridView _grid;
+    private readonly GridSorter<Sale> _sorter;
+    private readonly Panel _top;
+    private readonly Panel _sortBox;
     private readonly Label _empty;
     private readonly KryptonButton _btnDetails = new() { Text = "تفاصيل" };
     private readonly KryptonButton _btnPrint = new() { Text = "إعادة طباعة" };
@@ -118,7 +121,6 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         // FlowDirection RightToLeft: the first control sits at the right edge.
         _filters = new FlowLayoutPanel
         {
-            Dock = DockStyle.Top,
             Height = inputH + 24,
             FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false,
@@ -140,12 +142,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         _grid.Columns.Add("Net", "الصافي");
         _grid.Columns.Add("Pay", "حالة الدفع");
         _grid.Columns.Add("Status", "حالة الفاتورة");
-        AppTheme.FitArabicGridColumns(_grid);
-        // Room for the copy icon that is painted beside every invoice number.
-        _grid.Columns["Inv"]!.MinimumWidth = Math.Max(_grid.Columns["Inv"]!.MinimumWidth, 250);
-        var dateW = TextRenderer.MeasureText("2026/12/31 23:59", AppTheme.FontRegular(FontSize)).Width + 56;
-        _grid.Columns["Date"]!.MinimumWidth = Math.Max(_grid.Columns["Date"]!.MinimumWidth, dateW);
-        _grid.Columns["Date"]!.FillWeight = Math.Max(_grid.Columns["Date"]!.FillWeight, dateW);
+        FitColumns();
         // Keep date then time in reading order inside the RTL grid; the stored value stays plain.
         _grid.CellFormatting += (_, e) =>
         {
@@ -155,6 +152,14 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
                 e.FormattingApplied = true;
             }
         };
+        _sorter = new GridSorter<Sale>(_grid, SortOptions.Sales.Select(s => s.Option).ToList(), Resort);
+        _sortBox = PurchaseLogPanel.SortBox(_sorter.Combo);
+        _sortBox.Dock = DockStyle.None;
+        _sortBox.Height = inputH;
+        _top = new Panel { Dock = DockStyle.Top, Height = _filters.Height, BackColor = Color.White, RightToLeft = RightToLeft.No };
+        _top.Controls.Add(_sortBox);
+        _top.Controls.Add(_filters);
+        _top.Layout += (_, _) => PlaceSortBox();
         _grid.DefaultCellStyle.SelectionBackColor = SoftSelection;
         _grid.DefaultCellStyle.SelectionForeColor = AppTheme.TextPrimary;
         _grid.RowPostPaint += (_, e) =>
@@ -310,7 +315,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         Controls.Add(gridHost);
         Controls.Add(_guide);
         Controls.Add(footer);
-        Controls.Add(_filters);
+        Controls.Add(_top);
         GridPageScrollHost.Wrap(this, [footer], _grid);
 
         UpdatePager();
@@ -349,10 +354,24 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         };
         var from = _from.Value.Date <= _to.Value.Date ? _from.Value.Date : _to.Value.Date;
         var to = _from.Value.Date <= _to.Value.Date ? _to.Value.Date : _from.Value.Date;
-        _query = new SaleHistoryQuery { LocalFrom = from, LocalTo = to, Text = _search.Text, Status = status, Limit = PageSize };
+        _query = new SaleHistoryQuery { LocalFrom = from, LocalTo = to, Text = _search.Text, Status = status, Sort = CurrentSort, Limit = PageSize };
         _total = _services.SalesCheckout.CountSearch(_query);
         GoToPage(0);
     }
+
+    private SaleHistorySort CurrentSort => SortOptions.Sales[Math.Max(0, _sorter.Combo.SelectedIndex)].Sort;
+
+    /// <summary>Another order of the same invoices, from its first page.</summary>
+    private void Resort()
+    {
+        _query.Sort = CurrentSort;
+        GoToPage(0);
+    }
+
+    public void ClickColumnForTests(string column) => _sorter.ClickColumn(column);
+
+    public IReadOnlyList<string> CellsForTests(string column) =>
+        _grid.Rows.Cast<DataGridViewRow>().Select(r => r.Cells[column].Value?.ToString() ?? "").ToList();
 
     public void GoToPage(int page)
     {
@@ -360,7 +379,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         _page = Math.Clamp(page, 0, last);
         _query.Offset = _page * PageSize;
         _query.Limit = PageSize;
-        _rows = _services.SalesCheckout.Search(_query).ToList();
+        _rows = _sorter.Apply(_services.SalesCheckout.Search(_query));
 
         var cur = _services.CurrentSettings.CurrencySymbol;
         _grid.SuspendLayout();
@@ -371,6 +390,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
             _grid.Rows[index].Tag = sale.Id;
         }
         _grid.ResumeLayout();
+        FitColumns();
         _grid.ClearSelection();
         _grid.CurrentCell = null;
         if (_grid.Rows.Count > 0)
@@ -381,6 +401,23 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         UpdatePager();
         UpdateButtons();
     }
+
+    /// <summary>Numbers and dates in full; the room left goes to the names.</summary>
+    private void FitColumns()
+    {
+        PopupStyle.FitColumns(_grid, "Customer", "Cashier");
+        // Room for the copy icon that is painted beside every invoice number.
+        _grid.Columns["Inv"]!.MinimumWidth = Math.Max(_grid.Columns["Inv"]!.MinimumWidth, 250);
+        var dateW = TextRenderer.MeasureText("2026/12/31 23:59", AppTheme.FontRegular(FontSize)).Width + 56;
+        _grid.Columns["Date"]!.MinimumWidth = Math.Max(_grid.Columns["Date"]!.MinimumWidth, dateW);
+        // A larger minimum widens its own column only; setting a weight shares the width out again.
+        foreach (DataGridViewColumn column in _grid.Columns)
+            column.FillWeight += 1;
+    }
+
+    /// <summary>False when the table needs a horizontal scroll bar.</summary>
+    public bool ColumnsFitForTests =>
+        _grid.Columns.GetColumnsWidth(DataGridViewElementStates.Visible) <= _grid.ClientSize.Width;
 
     private static string[] Cells(Sale sale, string cur) =>
     [
@@ -403,7 +440,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         {
             var part = _services.SalesCheckout.Search(new SaleHistoryQuery
             {
-                LocalFrom = _query.LocalFrom, LocalTo = _query.LocalTo, Text = _query.Text, Status = _query.Status,
+                LocalFrom = _query.LocalFrom, LocalTo = _query.LocalTo, Text = _query.Text, Status = _query.Status, Sort = _query.Sort,
                 Limit = SaleVoidRules.MaxHistoryResults, Offset = sales.Count
             });
             sales.AddRange(part);
@@ -416,7 +453,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         return new ReportTable
         {
             Title = "سجل المبيعات",
-            Subtitle = $"الفترة {ReportPeriod.Days(_query.LocalFrom, _query.LocalTo).Describe()}{status}{search} - {_services.CurrentSettings.PharmacyName}",
+            Subtitle = $"الفترة {ReportPeriod.Days(_query.LocalFrom, _query.LocalTo).Describe()}{status}{search} · فرز: {_sorter.Current.Label} - {_services.CurrentSettings.PharmacyName}",
             SummaryLine = $"عدد الفواتير: {sales.Count} · إجمالي صافي المكتملة: {Money.Format(completed.Sum(s => s.NetTotalMinor), cur)}",
             Landscape = true,
             Columns = _grid.Columns.Cast<DataGridViewColumn>().Select(c => new ReportTableColumn(c.HeaderText)).ToList(),
@@ -635,6 +672,19 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
 
         var printed = ReceiptPrinter.PrintOrPreview(fresh, _services.CurrentSettings, previewOnly: false, owner: FindForm());
         _services.LogReprint(fresh.InvoiceNumber, printed);
+    }
+
+    /// <summary>At the left end of the filters where there is room, else in a row of its own under them.</summary>
+    private void PlaceSortBox()
+    {
+        var used = _filters.Padding.Horizontal + _filters.Controls.Cast<Control>().Sum(c => c.Width + c.Margin.Horizontal);
+        var beside = _top.ClientSize.Width >= used + _sortBox.Width + 24;
+        _sortBox.Location = new Point(12, beside ? (_filters.Height - _sortBox.Height) / 2 : _filters.Height);
+        var left = beside ? _sortBox.Right : 0;
+        _filters.SetBounds(left, 0, _top.ClientSize.Width - left, _filters.Height);
+        var height = beside ? _filters.Height : _filters.Height + _sortBox.Height + 12;
+        if (_top.Height != height)
+            _top.Height = height;
     }
 
     private void CenterFilterRow()

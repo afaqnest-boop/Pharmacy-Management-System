@@ -10,6 +10,8 @@ public sealed class PurchaseReturnRequest
     public string Reason { get; set; } = string.Empty;
     public string? RefundMethod { get; set; }
     public string? FinancialAccountId { get; set; }
+    /// <summary>Handed over now out of a refund kept as credit (method <see cref="PaymentMethods.SupplierCredit"/>).</summary>
+    public SupplierCreditReceiptRequest? ReceivedNow { get; set; }
     /// <summary>What the supplier handed back in the account currency, when the account is a foreign one.</summary>
     public long? RefundForeignMinor { get; set; }
     public List<PurchaseReturnQuantityRequest> Lines { get; set; } = [];
@@ -37,7 +39,11 @@ public sealed class PurchaseReturnRecord
     public string? RefundMethod { get; set; }
     public string? FinancialAccountId { get; set; }
     public string? FinancialAccountCode { get; set; }
-    public string? FinancialAccountNameAr { get; set; }
+    public string? FinancialAccountNameAr
+    {
+        get => field ?? (RefundMethod == PaymentMethods.SupplierCredit ? SupplierCreditRules.AccountLabel : null);
+        set;
+    }
     public bool FinancialAccountIsActive { get; set; } = true;
     public string? LedgerAccountCode { get; set; }
     public List<PurchaseReturnRecordItem> Items { get; set; } = [];
@@ -79,4 +85,6 @@ public sealed class PurchaseReturnWorkspace
     public Purchase Purchase { get; set; } = new();
     public List<PurchaseReturnLineOption> Lines { get; set; } = [];
     public List<PurchaseReturnRecord> Returns { get; set; } = [];
+    /// <summary>Part of the invoice paid from supplier credit and not given back yet, in the invoice currency.</summary>
+    public long CreditPaidMinor { get; set; }
 }

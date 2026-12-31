@@ -8,6 +8,10 @@ public static class PartyStatementKinds
     public const string DebtCancel = "DebtCancel";
     public const string Refund = "Refund";
     public const string Void = "Void";
+    /// <summary>A refund the supplier kept for the pharmacy.</summary>
+    public const string CreditKept = "CreditKept";
+    /// <summary>Money handed over from that credit.</summary>
+    public const string CreditReceipt = "CreditReceipt";
 }
 
 public sealed class PartyStatementLine
@@ -36,6 +40,8 @@ public sealed class PartyStatement
     public long PeriodDebitMinor { get; set; }
     public long PeriodCreditMinor { get; set; }
     public long PeriodRefundMinor { get; set; }
+    /// <summary>What the supplier holds for the pharmacy at the end of the period. Not part of the running balance.</summary>
+    public long SupplierCreditMinor { get; set; }
     public List<PartyStatementLine> Lines { get; set; } = [];
 }
 

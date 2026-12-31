@@ -46,6 +46,9 @@ public static class EntityCodeAllocator
     public static string NextManualStockAdjustment(SqliteConnection conn, SqliteTransaction tx) =>
         Allocate(conn, tx, "StockMovements", "AdjustmentNumber", HumanIdRules.ManualStockAdjustmentPrefix, HumanIdRules.ManualStockAdjustmentSequence);
 
+    public static string NextSupplierCreditReceipt(SqliteConnection conn, SqliteTransaction tx) =>
+        Allocate(conn, tx, "SupplierCreditMovements", "ReceiptNumber", HumanIdRules.SupplierCreditReceiptPrefix, HumanIdRules.SupplierCreditReceiptSequence);
+
     public static string Allocate(
         SqliteConnection conn,
         SqliteTransaction tx,

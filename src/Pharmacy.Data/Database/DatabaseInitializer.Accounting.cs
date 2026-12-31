@@ -321,6 +321,7 @@ public sealed partial class DatabaseInitializer
             (AccountCodes.CardClearing, "مستحقات البطاقات", AccountTypes.Asset, AccountSides.Debit),
             (AccountCodes.OtherClearing, "طرق دفع أخرى", AccountTypes.Asset, AccountSides.Debit),
             (AccountCodes.Receivables, "ذمم العملاء", AccountTypes.Asset, AccountSides.Debit),
+            (AccountCodes.SupplierCredits, "أرصدة لنا عند الموردين", AccountTypes.Asset, AccountSides.Debit),
             (AccountCodes.Inventory, "المخزون", AccountTypes.Asset, AccountSides.Debit),
             (AccountCodes.Payables, "ذمم الموردين", AccountTypes.Liability, AccountSides.Credit),
             (AccountCodes.OpeningEquity, "أرصدة افتتاحية", AccountTypes.Equity, AccountSides.Credit),

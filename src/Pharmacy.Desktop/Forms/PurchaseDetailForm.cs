@@ -101,7 +101,10 @@ public sealed class PurchaseDetailForm : KryptonForm
         PopupStyle.PrepareGrid(_gridLines, openOnDoubleClick: true);
         PopupStyle.PrepareGrid(_gridReturns, openOnDoubleClick: true);
 
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 64, BackColor = Color.White, Padding = new Padding(12) };
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = 64, BackColor = Color.White, Padding = new Padding(12),
+            // Placed by hand below; right to left, Krypton cuts the last letter of button text.
+            RightToLeft = RightToLeft.No
+        };
         AppTheme.StylePrimaryButton(_btnReturn, 10f);
         AppTheme.StyleSecondaryButton(_btnCorrect, 10f);
         AppTheme.StyleDangerButton(_btnCancelInvoice, 10f);
@@ -140,6 +143,7 @@ public sealed class PurchaseDetailForm : KryptonForm
         {
             AppTheme.ApplyFormHeader(this, lightChrome: true);
             WidenForFooter(footer);
+            WidenForTables();
             LayoutFooter(footer);
             bodyScroll.GrowFormToFit(this);
         };
@@ -160,24 +164,37 @@ public sealed class PurchaseDetailForm : KryptonForm
         if (!CanReturn || _workspace is null) return;
         try
         {
-            var preview = _services.PurchaseReceiving.PreviewCancellation(_purchaseId);
+            var money = _services.PurchaseReceiving.PreviewCancellationMoney(_purchaseId);
+            var preview = money.Calculation;
             var number = _workspace.Purchase.InvoiceNumber;
-            using var reason = new SaleVoidReasonForm(number);
+            var cur = _services.CurrentSettings.CurrencySymbol;
+            var own = _workspace.Purchase.CurrencyCode ?? cur;
+            var account = _workspace.Purchase.PaymentMethod == PaymentMethods.SupplierCredit
+                ? "الحساب الذي دُفع منه"
+                : _workspace.Purchase.FinancialAccountNameAr ?? "الحساب الافتراضي";
+            var toAccount = money.NativeRefundMinor - money.NativeCreditMinor;
+            // What came from the credit goes back to it; only the rest is a choice.
+            var asks = toAccount > 0 && money.AccountProblem is null;
+            using var reason = asks
+                ? new SaleVoidReasonForm(number, $"أين يذهب المبلغ المدفوع ({Money.Format(toAccount, own)})؟",
+                    $"استلمته الآن ويعود إلى «{account}»", "يبقى رصيداً لي عند المورد")
+                : new SaleVoidReasonForm(number);
             AppTheme.PolishText(reason);
             if (reason.ShowDialog(this) != DialogResult.OK)
                 return;
 
-            var cur = _services.CurrentSettings.CurrencySymbol;
+            var keepAsCredit = toAccount > 0 && (!asks || reason.MoneyChoice == 1);
+            var kept = keepAsCredit ? money.NativeRefundMinor : money.NativeCreditMinor;
             var effects = "تخرج كل كمياتها من المخزون."
                 + (preview.DebtReliefMinor > 0 ? $"\nيُلغى من دين المورد: {Money.Format(preview.DebtReliefMinor, cur)}" : "")
-                + (preview.RefundMinor > 0
-                    ? $"\nيعود إلى «{_workspace.Purchase.FinancialAccountNameAr ?? "الحساب الافتراضي"}»: {Money.Format(preview.RefundMinor, cur)}"
-                    : "");
+                + (toAccount > 0 && !keepAsCredit ? $"\nيعود إلى «{account}»: {Money.Format(toAccount, own)}" : "")
+                + (kept > 0 ? $"\nيبقى رصيداً لك عند المورد: {Money.Format(kept, own)}" : "")
+                + (money.AccountProblem is { } problem && toAccount > 0 ? $"\nلا يمكن إعادته إلى الحساب: {problem}" : "");
             if (AppTheme.ShowRtlMessage(this, $"إلغاء الفاتورة {number}؟\n{effects}\nلا يمكن التراجع عن الإلغاء.", "تأكيد الإلغاء",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 return;
 
-            _services.PurchaseReceiving.Cancel(_purchaseId, reason.Reason, _services.RequireUserId());
+            _services.PurchaseReceiving.Cancel(_purchaseId, reason.Reason, _services.RequireUserId(), keepAsCredit);
             _services.SyncCoordinator.NotifyLocalChange();
             Reload();
         }
@@ -241,6 +258,7 @@ public sealed class PurchaseDetailForm : KryptonForm
             $"{PurchaseReceivingRules.DescribeStatus(purchase)}\n" +
             $"المتبقي القابل للتحصيل: {Money.Format(purchase.NativeRemainingMinor, own)}" +
             (purchase.IsForeign ? $"\nسعر الصرف: {ExchangeRules.RateText(purchase.ExchangeRate ?? 0)}  ·  قيمة الفاتورة: {Money.Format(purchase.TotalCostMinor, cur)}" : "") +
+            (purchase.DueDate is { } due && purchase.NativeRemainingMinor > 0 ? $"  ·  موعد السداد: \u200E{due.Replace('-', '/')}\u200E" : "") +
             PaymentDetailsSuffix(purchase) +
             (CanReturn && !HasReturnable
                 ? "\nلا يمكن إرجاعها أو تصحيحها أو إلغاؤها: كمياتها بيعت أو أُرجعت، أو تشغيلاتها مشتركة مع مخزون آخر."
@@ -286,7 +304,10 @@ public sealed class PurchaseDetailForm : KryptonForm
         _btnCorrect.Visible = CanCorrect && HasReturnable;
         _btnPrint.Visible = _workspace.Returns.Count > 0;
         if (IsHandleCreated && _btnReturn.Parent is Panel footer)
+        {
+            WidenForTables();
             LayoutFooter(footer);
+        }
     }
 
     private static string PaymentDetailsSuffix(Purchase purchase)
@@ -324,15 +345,22 @@ public sealed class PurchaseDetailForm : KryptonForm
     {
         LayoutFooter(footer);
         var needed = 32 + footer.Controls.Cast<Control>().Where(c => c.Visible).Sum(c => c.Width + 8);
-        var area = Screen.FromControl(this).WorkingArea;
-        var grow = Math.Min(needed - footer.ClientSize.Width, area.Width - 20 - Width);
-        if (grow <= 0)
-            return;
-        var onScreen = area.IntersectsWith(Bounds);
-        Width += grow;
-        if (onScreen)
-            Left = Math.Clamp(Left - grow / 2, area.Left + 10, Math.Max(area.Left + 10, area.Right - 10 - Width));
+        PopupStyle.Widen(this, needed - footer.ClientSize.Width);
     }
+
+    /// <summary>Both tabs share one width, so the wider table decides it. The hidden one may not be laid out yet.</summary>
+    private void WidenForTables()
+    {
+        PopupStyle.Widen(this, Math.Max(PopupStyle.FullWidth(_gridLines), PopupStyle.FullWidth(_gridReturns)) - Math.Max(_gridLines.Width, _gridReturns.Width));
+        var available = Math.Max(_gridLines.Width, _gridReturns.Width);
+        PopupStyle.KeepFullText(_gridLines, available);
+        PopupStyle.KeepFullText(_gridReturns, available);
+    }
+
+    /// <summary>True when neither table scrolls sideways or cuts its text at the current width.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool TablesFitForTests =>
+        Math.Max(PopupStyle.FullWidth(_gridLines), PopupStyle.FullWidth(_gridReturns)) <= Math.Max(_gridLines.Width, _gridReturns.Width);
 
     private static KryptonDataGridView CreateGrid()
     {

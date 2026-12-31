@@ -34,6 +34,10 @@ public sealed class SupplierPaymentDialog : KryptonForm
     private readonly Panel _footer = new();
     private readonly string _clientRequestId = Guid.NewGuid().ToString("D");
     private readonly string? _openingBalanceId;
+    private readonly long _creditMinor;
+    private const int CreditMethodIndex = 4;
+
+    private bool UsesCredit => _cmbMethod.SelectedIndex == CreditMethodIndex;
 
     /// <summary>Pays down the supplier opening balance instead of a purchase invoice.</summary>
     public SupplierPaymentDialog(AppServices services, Supplier supplier, SupplierOpeningBalance opening)
@@ -77,6 +81,7 @@ public sealed class SupplierPaymentDialog : KryptonForm
             PaymentMethods.Card => 1,
             PaymentMethods.BankTransfer => 2,
             PaymentMethods.Other => 3,
+            PaymentMethods.SupplierCredit when _creditMinor > 0 => CreditMethodIndex,
             _ => 0
         };
     }
@@ -153,14 +158,21 @@ public sealed class SupplierPaymentDialog : KryptonForm
 
         _cmbMethod.DropDownStyle = ComboBoxStyle.DropDownList;
         _cmbMethod.Items.AddRange(["نقدي", "بطاقة", "تحويل بنكي", "أخرى"]);
+        _creditMinor = services.Suppliers.GetById(supplier.Id)?.Credits
+            .FirstOrDefault(c => ExchangeRules.SameCurrency(c.CurrencyCode, purchase.CurrencyCode))?.NativeMinor ?? 0;
+        if (_creditMinor > 0)
+            _cmbMethod.Items.Add($"من رصيدي عند المورد (المتاح {Money.Format(_creditMinor, cur)})\u200F");
         _cmbMethod.SelectedIndex = 0;
         AppTheme.StyleCombo(_cmbMethod);
-        StyleArabicCombo(_cmbMethod);
-        _cmbMethod.SelectedIndexChanged += (_, _) => RefreshAccounts();
+        _cmbMethod.SelectedIndexChanged += (_, _) =>
+        {
+            if (due > 0)
+                _numAmount.Maximum = UsesCredit ? Math.Min(due, Money.ToDecimal(_creditMinor)) : due;
+            RefreshAccounts();
+        };
 
         _cmbAccount.DropDownStyle = ComboBoxStyle.DropDownList;
         AppTheme.StyleCombo(_cmbAccount);
-        StyleArabicCombo(_cmbAccount);
         _cmbAccount.SelectedIndexChanged += (_, _) => ApplyAccountCurrency();
         _numAmount.ValueChanged += (_, _) => ApplyAccountCurrency();
 
@@ -232,16 +244,6 @@ public sealed class SupplierPaymentDialog : KryptonForm
         lbl.Padding = new Padding(4, 0, 4, 0);
     }
 
-    private static void StyleArabicCombo(KryptonComboBox combo)
-    {
-        combo.RightToLeft = RightToLeft.No;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateCommon.ComboBox.Content.Padding = new Padding(12, 6, 36, 6);
-        combo.StateNormal.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateActive.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Far;
-    }
-
     private void LayoutBody()
     {
         var pad = _body.Padding;
@@ -270,7 +272,8 @@ public sealed class SupplierPaymentDialog : KryptonForm
 
         Place(_lblAmount, _numAmount);
         Place(_lblMethod, _cmbMethod);
-        Place(_lblAccount, _cmbAccount);
+        if (!UsesCredit)
+            Place(_lblAccount, _cmbAccount);
         if (_lblAccountIssue.Visible)
         {
             _lblAccountIssue.SetBounds(x, y, w, 28);
@@ -292,9 +295,10 @@ public sealed class SupplierPaymentDialog : KryptonForm
 
     private void RefreshAccounts()
     {
-        PaymentAccountUi.Reload(_services, _cmbAccount, _accounts, _lblAccountIssue, MethodCode(), enabled: true);
+        _lblAccount.Visible = _cmbAccount.Visible = !UsesCredit;
+        PaymentAccountUi.Reload(_services, _cmbAccount, _accounts, _lblAccountIssue, MethodCode(), enabled: !UsesCredit);
         // Money in the currency of the debt needs no exchange, so it is the first suggestion.
-        if (_purchase.IsForeign && !_accountSuggested)
+        if (_purchase.IsForeign && !_accountSuggested && !UsesCredit)
         {
             _accountSuggested = true;
             var same = _accounts.FindIndex(a => ExchangeRules.SameCurrency(a.CurrencyCode, _purchase.CurrencyCode));
@@ -302,7 +306,7 @@ public sealed class SupplierPaymentDialog : KryptonForm
                 _cmbAccount.SelectedIndex = same;
         }
         ApplyAccountCurrency();
-        _btnSave.Enabled = _accounts.Count > 0;
+        _btnSave.Enabled = UsesCredit || _accounts.Count > 0;
         LayoutBody();
     }
 
@@ -321,7 +325,7 @@ public sealed class SupplierPaymentDialog : KryptonForm
             _lblRate.Text = _exchange.RateCaption;
             _lblPaid.Text = PopupStyle.Rtl($"المبلغ الخارج من الحساب ({_exchange.ToSymbol})");
         }
-        _resultShown = _lblResult.Visible = needed || _purchase.IsForeign;
+        _resultShown = _lblResult.Visible = needed || (_purchase.IsForeign && !UsesCredit);
         var extra = (needed ? 2 * (28 + 8 + 14 + AppTheme.InputHeight()) : 0) + (_resultShown ? 72 : 0);
         if (extra != _extraHeight)
         {
@@ -382,6 +386,7 @@ public sealed class SupplierPaymentDialog : KryptonForm
         1 => PaymentMethods.Card,
         2 => PaymentMethods.BankTransfer,
         3 => PaymentMethods.Other,
+        CreditMethodIndex => PaymentMethods.SupplierCredit,
         _ => PaymentMethods.Cash
     };
 
@@ -422,8 +427,8 @@ public sealed class SupplierPaymentDialog : KryptonForm
         try
         {
             var method = MethodCode();
-            var accountId = FinancialAccountId;
-            if (string.IsNullOrWhiteSpace(accountId))
+            var accountId = UsesCredit ? null : FinancialAccountId;
+            if (!UsesCredit && string.IsNullOrWhiteSpace(accountId))
                 throw new InvalidOperationException(FinancialAccountPaymentRules.NoEligibleAccountMessage);
 
             if (_exchange.ConvertedMinor is <= 0)

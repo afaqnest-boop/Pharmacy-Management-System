@@ -37,6 +37,8 @@ public sealed class Purchase
     public long NativeReturnedMinor => IsForeign ? ExchangeRules.ForeignShare(TotalCostMinor, ForeignTotalMinor, ReturnedValueMinor) : ReturnedValueMinor;
     /// <summary>Reversed as a whole. The invoice stays in the log; see PurchaseCorrectionRules.CancellationRequestId.</summary>
     public bool IsCancelled { get; set; }
+    /// <summary>Everything on the invoice went back to the supplier, so nothing of it is left to pay.</summary>
+    public bool IsFullyReturned => TotalCostMinor > 0 && ReturnedValueMinor >= TotalCostMinor;
     public long NativeTotalMinor => IsForeign ? ForeignTotalMinor : TotalCostMinor;
     public long NativePaidMinor => IsForeign ? ForeignPaidMinor : PaidAmountMinor;
     public long NativeDebtCancelledMinor => IsForeign ? ForeignDebtCancelledMinor : ReturnDebtCancelledMinor;
@@ -51,6 +53,8 @@ public sealed class Purchase
     public bool FinancialAccountIsActive { get; set; } = true;
     public string? ClientRequestId { get; set; }
     public string? Notes { get; set; }
+    /// <summary>Agreed day (yyyy-MM-dd, local) for paying what is still owed. Null when none was set.</summary>
+    public string? DueDate { get; set; }
     public string RecordedByUserId { get; set; } = string.Empty;
     public string? RecordedByCode { get; set; }
     public string? RecordedByFullName { get; set; }
@@ -96,6 +100,8 @@ public sealed class PurchaseCreateRequest
     public string? SupplierId { get; set; }
     public string? SupplierInvoiceRef { get; set; }
     public string? Notes { get; set; }
+    /// <summary>Optional day for paying the rest; kept only when something stays owed.</summary>
+    public DateTime? DueDate { get; set; }
     public string RecordedByUserId { get; set; } = string.Empty;
     public DateTime? PurchaseDateUtcOverride { get; set; }
     public long DiscountMinor { get; set; }
@@ -111,6 +117,8 @@ public sealed class PurchaseCreateRequest
     public decimal ExchangeRate { get; set; }
     /// <summary>What leaves the paying account in its own currency, when that differs from the invoice currency.</summary>
     public long? PaidFromAccountMinor { get; set; }
+    /// <summary>Taken from what the supplier holds for the pharmacy, in the invoice currency. Comes on top of the paid amount.</summary>
+    public long SupplierCreditMinor { get; set; }
     /// <summary>Optional idempotency key to prevent duplicate stock increases on double-submit.</summary>
     public string? ClientRequestId { get; set; }
     public List<PurchaseCreateItemRequest> Items { get; set; } = [];
