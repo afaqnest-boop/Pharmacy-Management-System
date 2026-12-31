@@ -91,6 +91,50 @@ public sealed class LogPeriodUiTests
         Assert.Equal(log.TotalCount, table.Rows.Count);
         Assert.Equal(table.Rows.Count, table.Rows.Select(r => r[0]).Distinct().Count());
         Assert.All(table.Rows, r => Assert.Equal(table.Columns.Count, r.Count));
+
+        // Sorting covers every page and the printed log, by amount and not by its text.
+        static decimal Amount(string cell) => decimal.Parse(System.Text.RegularExpressions.Regex.Match(cell, @"\d[\d,]*(\.\d+)?").Value, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture);
+        var net = table.Columns.ToList().FindIndex(c => c.Header == "الصافي");
+        log.GoToPage(1);
+        log.ClickColumnForTests("Net");
+        Assert.Equal(0, log.PageIndex);
+        var printed = log.BuildLogTable();
+        var amounts = printed.Rows.Select(r => Amount(r[net])).ToList();
+        Assert.Equal(amounts.OrderDescending(), amounts);
+        Assert.True(amounts[0] > amounts[^1]);
+        Assert.Equal(printed.Rows.Take(log.RowCount).Select(r => r[0]), log.CellsForTests("Inv"));
+        Assert.Contains("فرز: الصافي", printed.Subtitle);
+        log.ClickColumnForTests("Net");
+        Assert.Equal(amounts.Order().Take(log.RowCount), log.CellsForTests("Net").Select(Amount));
+    });
+
+    [Fact]
+    public void PurchaseLog_SortsEveryPage_ByNameAndByAmount_NotByItsText() => Run(services =>
+    {
+        var id = services.RequireUserId();
+        var medicine = services.Medicines.Save(new Medicine { ArabicName = "دواء الفرز", SalePriceMinor = 100 }, id);
+        void Receive(string supplier, long cost, string? currency = null, decimal rate = 0) => services.Purchases.CreatePurchase(new PurchaseCreateRequest
+        {
+            SupplierId = services.Suppliers.Save(new Supplier { Name = supplier }, id).Id, SupplierInvoiceRef = "SORT", RecordedByUserId = id, CurrencyCode = currency, ExchangeRate = rate,
+            Items = [new PurchaseCreateItemRequest { MedicineId = medicine.Id, BatchNumber = supplier, ExpiryDate = DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"), Quantity = 1, UnitCostMinor = cost }]
+        });
+        Receive("باء", 90_000);
+        Receive("ألف", 1_000_000);
+        Receive("تاء", 10_000, "$", 500);
+
+        using var log = new PurchaseLogPanel(services);
+        log.SetPeriod(DateTime.Today, DateTime.Today);
+        log.SearchForTests("SORT");
+        log.ClickColumnForTests("Supplier");
+        Assert.Equal(["ألف", "باء", "تاء"], log.CellsForTests("Supplier"));
+        log.ClickColumnForTests("Supplier");
+        Assert.Equal(["تاء", "باء", "ألف"], log.CellsForTests("Supplier"));
+        // 100 $ is worth 50,000, more than both amounts in the base currency.
+        log.ClickColumnForTests("Total");
+        Assert.Equal(["تاء", "ألف", "باء"], log.CellsForTests("Supplier"));
+        log.ClickColumnForTests("Remaining");
+        log.ClickColumnForTests("Remaining");
+        Assert.Equal(["باء", "ألف", "تاء"], log.CellsForTests("Supplier"));
     });
 
     private static void AssertInside(Control control, string name)

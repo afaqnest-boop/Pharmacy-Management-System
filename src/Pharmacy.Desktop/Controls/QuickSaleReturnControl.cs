@@ -415,6 +415,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         reason.Items.AddRange("—", "منتهي", "تالف", "غير صالح");
         _gridLines.Columns.Add(reason);
         AddLineColumn("Price", "قيمة الرد", 14, true);
+        ArabicDropDown.AttachGrid(_gridLines);
         _gridLines.DataError += (_, e) => { e.ThrowException = false; };
         _gridLines.AllowUserToDeleteRows = false;
         _gridLines.ShowCellToolTips = false; // a cell tooltip would otherwise linger after its row is removed

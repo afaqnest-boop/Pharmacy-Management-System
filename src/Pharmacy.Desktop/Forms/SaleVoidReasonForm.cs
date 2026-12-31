@@ -16,10 +16,19 @@ public sealed class SaleVoidReasonForm : KryptonForm
     private readonly Panel _body = new();
     private readonly Panel _footer = new();
 
+    private readonly Label _lblMoney = new();
+    private readonly KryptonComboBox _cmbMoney = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly bool _asksMoney;
+
     public string Reason => _txt.Text.Trim();
 
-    public SaleVoidReasonForm(string? invoiceNumber = null)
+    /// <summary>Chosen line of the money question; the first one when it was not asked.</summary>
+    public int MoneyChoice => Math.Max(0, _cmbMoney.SelectedIndex);
+
+    /// <param name="moneyQuestion">Optional question about the paid amount, with its answers.</param>
+    public SaleVoidReasonForm(string? invoiceNumber = null, string? moneyQuestion = null, params string[] moneyChoices)
     {
+        _asksMoney = moneyQuestion is not null;
         Text = "سبب إلغاء الفاتورة";
         Size = new Size(540, 350);
         MinimumSize = new Size(520, 340);
@@ -62,6 +71,20 @@ public sealed class SaleVoidReasonForm : KryptonForm
         _body.Controls.Add(_lblInvoice);
         _body.Controls.Add(_lblReason);
         _body.Controls.Add(_txt);
+        if (_asksMoney)
+        {
+            Height += MoneyHeight;
+            _lblMoney.Text = "\u200F" + moneyQuestion;
+            _lblMoney.Font = AppTheme.FontBold(10f);
+            _lblMoney.ForeColor = AppTheme.TextPrimary;
+            StyleCaption(_lblMoney);
+            _cmbMoney.Items.AddRange(moneyChoices);
+            _cmbMoney.SelectedIndex = 0;
+            AppTheme.StyleCombo(_cmbMoney);
+            _cmbMoney.RightToLeft = RightToLeft.Yes;
+            _body.Controls.Add(_lblMoney);
+            _body.Controls.Add(_cmbMoney);
+        }
         _body.Resize += (_, _) => LayoutBody();
 
         _footer.Dock = DockStyle.Bottom;
@@ -88,6 +111,7 @@ public sealed class SaleVoidReasonForm : KryptonForm
             AppTheme.ApplyFormHeader(this);
             StyleCaption(_lblInvoice);
             StyleCaption(_lblReason);
+            StyleCaption(_lblMoney);
             PolishDialogButton(_btnOk, ButtonHeight, 128);
             PolishDialogButton(_btnCancel, ButtonHeight, 128);
             LayoutBody();
@@ -95,6 +119,8 @@ public sealed class SaleVoidReasonForm : KryptonForm
             _txt.Focus();
         };
     }
+
+    private static int MoneyHeight => 28 + 8 + AppTheme.InputHeight() + 12;
 
     private void AcceptReason()
     {
@@ -127,6 +153,12 @@ public sealed class SaleVoidReasonForm : KryptonForm
         var y = pad.Top;
         _lblInvoice.SetBounds(x, y, w, 28);
         y += 28 + 12;
+        if (_asksMoney)
+        {
+            _lblMoney.SetBounds(x, y, w, 28);
+            _cmbMoney.SetBounds(x, y + 28 + 8, w, AppTheme.InputHeight());
+            y += MoneyHeight;
+        }
         _lblReason.SetBounds(x, y, w, 28);
         y += 28 + 8;
         _txt.SetBounds(x, y, w, ReasonHeight);

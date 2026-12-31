@@ -42,7 +42,8 @@ public sealed partial class PurchaseRepository
     }
 
     /// <summary>Reverses the whole invoice with one supplier return. The invoice itself stays in the log, marked as cancelled.</summary>
-    public PurchaseReturnRecord CancelPurchase(string purchaseId, string reason, string actingUserId)
+    /// <param name="keepAsCredit">What was paid stays with the supplier as credit instead of returning to its account.</param>
+    public PurchaseReturnRecord CancelPurchase(string purchaseId, string reason, string actingUserId, bool keepAsCredit = false)
     {
         if (string.IsNullOrWhiteSpace(reason))
             throw new ArgumentException(ReturnReasonRequiredMessage);
@@ -52,7 +53,7 @@ public sealed partial class PurchaseRepository
             var workspace = LoadReturnWorkspace(conn, tx, purchaseId)
                 ?? throw new InvalidOperationException(ReturnPurchaseNotFoundMessage);
             return ReverseLines(conn, tx, workspace, PurchaseCorrectionRules.CancellationLines(workspace), actingUserId,
-                "إلغاء الفاتورة: " + reason.Trim(), PurchaseCorrectionRules.CancellationRequestId(workspace.Purchase.Id));
+                "إلغاء الفاتورة: " + reason.Trim(), PurchaseCorrectionRules.CancellationRequestId(workspace.Purchase.Id), keepAsCredit);
         });
     }
 
@@ -72,9 +73,12 @@ public sealed partial class PurchaseRepository
         IReadOnlyList<PurchaseReturnQuantityRequest> lines,
         string actingUserId,
         string reason,
-        string clientRequestId)
+        string clientRequestId,
+        bool keepAsCredit = false)
     {
-        var refund = RefundTarget(conn, tx, workspace, lines);
+        var refund = keepAsCredit
+            ? new RefundPlan(PaymentMethods.SupplierCredit)
+            : RefundTarget(conn, tx, workspace, lines);
         return PrepareReturn(new PurchaseReturnRequest
         {
             PurchaseId = workspace.Purchase.Id,
@@ -84,12 +88,16 @@ public sealed partial class PurchaseRepository
             RefundMethod = refund.Method,
             FinancialAccountId = refund.AccountId,
             RefundForeignMinor = refund.ForeignMinor,
+            ReceivedNow = refund.ReceivedNow,
             Lines = [.. lines]
         })(conn, tx);
     }
 
-    /// <summary>The money goes back to the account that paid the invoice.</summary>
-    private static (string? Method, string? AccountId, long? ForeignMinor) RefundTarget(
+    private sealed record RefundPlan(
+        string? Method, string? AccountId = null, long? ForeignMinor = null, SupplierCreditReceiptRequest? ReceivedNow = null);
+
+    /// <summary>The money goes back to the account that paid the invoice, and what was paid from supplier credit back to the credit.</summary>
+    private static RefundPlan RefundTarget(
         SqliteConnection conn, SqliteTransaction tx, PurchaseReturnWorkspace workspace, IReadOnlyList<PurchaseReturnQuantityRequest> lines)
     {
         var purchase = workspace.Purchase;
@@ -97,7 +105,12 @@ public sealed partial class PurchaseRepository
             throw new InvalidOperationException(ReturnNoSupplierMessage);
         var refund = PurchaseCorrectionRules.Calculate(workspace, lines).RefundMinor;
         if (refund <= 0)
-            return (null, null, null);
+            return new RefundPlan(null);
+
+        var native = PurchaseCorrectionRules.NativeRefund(purchase, refund);
+        var credit = PurchaseCorrectionRules.CreditPart(workspace, native);
+        if (credit == native)
+            return new RefundPlan(PaymentMethods.SupplierCredit);
 
         var sources = new List<(string Method, string? AccountId, bool IsActive, string? Currency)>();
         using (var cmd = conn.CreateCommand())
@@ -108,8 +121,9 @@ public sealed partial class PurchaseRepository
                 FROM PurchasePaymentAllocations a
                 INNER JOIN PurchasePayments p ON p.Id = a.PaymentId
                 LEFT JOIN FinancialAccounts fa ON fa.Id = p.FinancialAccountId
-                WHERE a.PurchaseId = @PurchaseId;
+                WHERE a.PurchaseId = @PurchaseId AND p.PaymentMethod <> @Credit;
                 """;
+            cmd.Parameters.AddWithValue("@Credit", PaymentMethods.SupplierCredit);
             cmd.Parameters.AddWithValue("@PurchaseId", purchase.Id);
             using var r = cmd.ExecuteReader();
             while (r.Read())
@@ -119,14 +133,20 @@ public sealed partial class PurchaseRepository
         if (sources.Select(s => s.AccountId).Distinct().Count() > 1)
             throw new InvalidOperationException(PurchaseCorrectionRules.SeveralAccountsMessage);
         if (sources.Count == 0)
-            return (PaymentMethods.Cash, null, null);
+            sources.Add((PaymentMethods.Cash, null, true, null));
         var source = sources[0];
         if (!source.IsActive)
             throw new InvalidOperationException(PurchaseCorrectionRules.InactiveAccountMessage);
         if (!ExchangeRules.SameCurrency(source.Currency, purchase.CurrencyCode))
             throw new InvalidOperationException(PurchaseCorrectionRules.OtherCurrencyMessage);
-        return (source.Method, source.AccountId,
-            purchase.IsForeign ? ExchangeRules.ForeignShare(purchase.PaidAmountMinor, purchase.ForeignPaidMinor, refund) : null);
+        return credit == 0
+            ? new RefundPlan(source.Method, source.AccountId, purchase.IsForeign ? native : null)
+            : new RefundPlan(PaymentMethods.SupplierCredit, ReceivedNow: new SupplierCreditReceiptRequest
+            {
+                AmountMinor = native - credit,
+                PaymentMethod = source.Method,
+                FinancialAccountId = source.AccountId
+            });
     }
 
     /// <summary>Every invoice dated within the local days given, newest first.</summary>

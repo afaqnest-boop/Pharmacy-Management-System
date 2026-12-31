@@ -16,6 +16,8 @@ public sealed class Supplier
     public List<SupplierForeignOpening> ForeignOpenings { get; set; } = [];
     /// <summary>Read model: what is owed in each foreign currency. <see cref="BalanceMinor"/> includes its book value.</summary>
     public IReadOnlyList<CurrencyDebt> ForeignDebts { get; set; } = [];
+    /// <summary>Read model: what the supplier holds for the pharmacy, per currency. Not part of the balance.</summary>
+    public IReadOnlyList<Purchases.SupplierCreditBalance> Credits { get; set; } = [];
     /// <summary>Read model: the part of the balance owed in the base currency itself.</summary>
     public long BaseCurrencyDebtMinor => BalanceMinor - ForeignDebts.Sum(d => d.BaseMinor);
     public long RowVersion { get; set; } = 1;

@@ -256,6 +256,16 @@ public sealed partial class DatabaseInitializer
             ApplyMigration42(conn);
         }
 
+        if (GetCurrentVersion(conn) < PurchaseDueDateMigrationVersion)
+        {
+            ApplyMigration43(conn);
+        }
+
+        if (GetCurrentVersion(conn) < SupplierCreditMigrationVersion)
+        {
+            ApplyMigration44(conn);
+        }
+
         SeedDefaultsIfNeeded(conn);
 
         if (!string.IsNullOrWhiteSpace(bundledCloudConfigPath) && File.Exists(bundledCloudConfigPath))

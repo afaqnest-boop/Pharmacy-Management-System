@@ -99,6 +99,8 @@ public sealed class PurchasesCompositeEntryTests
             Assert.Null(plain.PackagingBreakdown);
             Assert.Equal(100, plain.PackagingFactor);
             Assert.Equal(2350 + plain.Quantity * 1000, control.DraftSubtotalForTests);
+            Assert.Equal("1", control.DraftCellForTests(0, "RowNo"));
+            Assert.Equal("2", control.DraftCellForTests(1, "RowNo"));
 
             // Saving uses the same requests; the stored total matches the draft.
             var purchase = services.PurchaseReceiving.Receive(new PurchaseCreateRequest

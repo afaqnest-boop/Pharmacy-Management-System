@@ -246,13 +246,7 @@ public sealed class UserEditorForm : KryptonForm
 
         AppTheme.StyleCombo(_cmbRole);
         // Keep LTR so StyleCombo padding is not mirrored; Far = Arabic on the physical right.
-        _cmbRole.RightToLeft = RightToLeft.No;
         _cmbRole.DropDownStyle = ComboBoxStyle.DropDownList;
-        _cmbRole.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        _cmbRole.StateCommon.ComboBox.Content.Padding = new Padding(12, 6, 36, 6);
-        _cmbRole.StateNormal.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        _cmbRole.StateActive.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        _cmbRole.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Far;
         _cmbRole.Items.AddRange(UserRoles.All.Select(r => (object)r.Title).ToArray());
         _cmbRole.SelectedIndex = 0;
         _cmbRole.SelectedIndexChanged += (_, _) => ApplyRoleTabDefaults();

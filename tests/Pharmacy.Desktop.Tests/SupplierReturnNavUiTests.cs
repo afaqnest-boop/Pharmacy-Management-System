@@ -73,6 +73,52 @@ public sealed class SupplierReturnNavUiTests
     }
 
     [Fact]
+    public void SupplierReturns_ShowEveryPeriod_SortAll_AndShowOnlyTheReturnedInvoices()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            var medicine = services.Medicines.Save(new Medicine { ArabicName = "صنف الفرز", SalePriceMinor = 100 }, admin.Id);
+            Purchase Buy(string supplier, long cost, int daysAgo) => services.Purchases.CreatePurchase(new PurchaseCreateRequest
+            {
+                SupplierId = services.Suppliers.Save(new Supplier { Name = supplier }, admin.Id).Id,
+                RecordedByUserId = admin.Id,
+                PurchaseDateUtcOverride = DateTime.UtcNow.AddDays(-daysAgo),
+                Items = [new PurchaseCreateItemRequest { MedicineId = medicine.Id, BatchNumber = supplier, ExpiryDate = DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"), Quantity = 2, UnitCostMinor = cost }]
+            });
+            void Return(Purchase purchase, int quantity) => services.SupplierAccounts.PostReturn(new PurchaseReturnRequest
+            {
+                PurchaseId = purchase.Id, ActingUserId = admin.Id, ClientRequestId = Guid.NewGuid().ToString("D"), Reason = "مرتجع",
+                Lines = [new PurchaseReturnQuantityRequest { PurchaseItemId = purchase.Items[0].Id, Quantity = quantity }]
+            });
+            var old = Buy("ألف", 90_000, 200);
+            var partly = Buy("باء", 1_000, 100);
+            var whole = Buy("تاء", 20_000, 0);
+            Return(partly, 1);
+            Return(whole, 2);
+
+            using var screen = new SupplierReturnControl(services);
+            screen.RefreshData();
+            var log = screen.LogForTests;
+            Assert.Equal([whole.InvoiceNumber, partly.InvoiceNumber, old.InvoiceNumber], log.CellsForTests("Inv"));
+            log.ClickColumnForTests("Total");
+            Assert.Equal([old.InvoiceNumber, whole.InvoiceNumber, partly.InvoiceNumber], log.CellsForTests("Inv"));
+
+            log.ShowReturnedOnlyForTests(true);
+            Assert.Equal([whole.InvoiceNumber, partly.InvoiceNumber], log.CellsForTests("Inv"));
+            Assert.Equal(2, screen.PurchaseCount);
+            Assert.Contains("المرتجع:", log.SummaryForTests);
+            Assert.Equal("مرتجعة بالكامل", log.CellsForTests("Status")[0]);
+
+            log.SetPeriod(DateTime.Today.AddDays(-150), DateTime.Today.AddDays(-50));
+            Assert.Equal([partly.InvoiceNumber], log.CellsForTests("Inv"));
+            // Coming back to the screen keeps the chosen period.
+            screen.RefreshData();
+            Assert.Equal(1, screen.PurchaseCount);
+        });
+    }
+
+    [Fact]
     public void PurchasesPermission_ShowsSupplierReturnNav_AndCashierWithoutPurchasesCannotOpenIt()
     {
         Run(services =>

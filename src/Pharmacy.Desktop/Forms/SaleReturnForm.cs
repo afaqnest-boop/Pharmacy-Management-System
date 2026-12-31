@@ -191,6 +191,7 @@ public sealed class SaleReturnForm : KryptonForm
         };
         reason.Items.AddRange("—", "منتهي", "تالف", "غير صالح");
         _grid.Columns.Add(reason);
+        ArabicDropDown.AttachGrid(_grid);
         _grid.DataError += (_, e) => { e.ThrowException = false; };
         PopupStyle.PrepareGrid(_grid, openOnDoubleClick: false);
         _grid.CellEndEdit += (_, e) =>

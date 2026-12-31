@@ -85,6 +85,7 @@ public sealed class CashboxRepository
                        WHEN 'Purchase' THEN (SELECT InvoiceNumber FROM Purchases WHERE Id = e.SourceId)
                        WHEN 'PurchasePayment' THEN (SELECT PaymentNumber FROM PurchasePayments WHERE Id = e.SourceId)
                        WHEN 'PurchaseReturn' THEN (SELECT ReturnNumber FROM PurchaseReturns WHERE Id = e.SourceId)
+                       WHEN 'SupplierCreditReceipt' THEN (SELECT ReceiptNumber FROM SupplierCreditMovements WHERE Id = e.SourceId)
                        WHEN 'CashVoucher' THEN (SELECT VoucherNumber FROM CashVouchers WHERE Id = e.SourceId)
                        WHEN 'FinancialTransfer' THEN (SELECT TransferNumber FROM FinancialTransfers WHERE Id = e.SourceId)
                        WHEN 'ShiftHandover' THEN (SELECT VoucherNumber FROM ShiftHandovers WHERE Id = e.SourceId)

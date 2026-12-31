@@ -134,7 +134,6 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
             Height = inputH
         };
         AppTheme.StyleCombo(_cmbEmployee);
-        StyleArabicCombo(_cmbEmployee);
         LoadEmployeeFilterItems();
         _cmbEmployee.SelectedIndexChanged += (_, _) => RunReport();
 
@@ -509,16 +508,6 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
         _scrollBody.Height = chromeH + tableH;
         _scrollBody.Location = Point.Empty;
         AutoScrollMinSize = new Size(0, _scrollBody.Height);
-    }
-
-    private static void StyleArabicCombo(KryptonComboBox combo)
-    {
-        combo.RightToLeft = RightToLeft.No;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateCommon.ComboBox.Content.Padding = new Padding(12, 6, 36, 6);
-        combo.StateNormal.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateActive.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Far;
     }
 
     private void ApplyGridRtlAlignment()

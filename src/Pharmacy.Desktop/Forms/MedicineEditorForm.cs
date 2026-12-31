@@ -552,6 +552,7 @@ public sealed class MedicineEditorForm : KryptonForm
             _gridUnits.Columns[numeric]!.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
         FitUnitColumns();
 
+        ArabicDropDown.AttachGrid(_gridUnits);
         // The unit name list also accepts a typed name: the editor turns editable and the typed text joins the cell's list.
         _gridUnits.EditingControlShowing += (_, e) =>
         {

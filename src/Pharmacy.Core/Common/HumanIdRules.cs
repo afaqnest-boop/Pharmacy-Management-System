@@ -23,6 +23,7 @@ public static partial class HumanIdRules
     public const string InventoryCountPrefix = "IC";
     public const string CashReconciliationPrefix = "RC";
     public const string ManualStockAdjustmentPrefix = "ADJ";
+    public const string SupplierCreditReceiptPrefix = "SR";
 
     public const string MedicineSequence = "EntityCode_M";
     public const string CustomerSequence = "EntityCode_C";
@@ -34,6 +35,7 @@ public static partial class HumanIdRules
     public const string InventoryCountSequence = "EntityCode_IC";
     public const string CashReconciliationSequence = "EntityCode_RC";
     public const string ManualStockAdjustmentSequence = "EntityCode_ADJ";
+    public const string SupplierCreditReceiptSequence = "EntityCode_SR";
 
     private static readonly HashSet<string> KnownPrefixes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -46,7 +48,8 @@ public static partial class HumanIdRules
         SupplierPaymentPrefix,
         InventoryCountPrefix,
         CashReconciliationPrefix,
-        ManualStockAdjustmentPrefix
+        ManualStockAdjustmentPrefix,
+        SupplierCreditReceiptPrefix
     };
 
     /// <summary>

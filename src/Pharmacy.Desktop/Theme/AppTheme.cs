@@ -54,7 +54,7 @@ public static class AppTheme
         return GlyphHeight(font) + 22;
     }
 
-    private static int GlyphHeight(Font font)
+    internal static int GlyphHeight(Font font)
     {
         var measured = TextRenderer.MeasureText(
             "أبجد 2026",
@@ -745,9 +745,10 @@ public static class AppTheme
         combo.StateCommon.ComboBox.Back.Color1 = Color.White;
         combo.StateCommon.ComboBox.Content.Font = font;
         combo.StateCommon.ComboBox.Content.Color1 = TextPrimary;
-        // Extra left padding keeps the dropdown arrow clear of the text in RTL.
-        combo.StateCommon.ComboBox.Content.Padding = new Padding(34, 6, 12, 6);
+        // The arrow has its own space on the left.
+        combo.StateCommon.ComboBox.Content.Padding = new Padding(6, 6, 12, 6);
         combo.StateCommon.Item.Content.ShortText.Font = font;
+        ArabicDropDown.Attach(combo);
         combo.AlwaysActive = false;
         combo.MinimumSize = new Size(Math.Max(combo.MinimumSize.Width, 120), height);
         if (combo.Height < height)
@@ -973,7 +974,7 @@ public static class AppTheme
         const TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
         foreach (DataGridViewColumn col in grid.Columns)
         {
-            if (!col.Visible)
+            if (!col.Visible || col.Name == RowNumberColumn)
                 continue;
 
             var headerW = TextRenderer.MeasureText(col.HeaderText ?? "", headerFont, Size.Empty, flags).Width + 40;
@@ -999,6 +1000,30 @@ public static class AppTheme
             col.FillWeight = needed;
             col.Resizable = DataGridViewTriState.True;
         }
+    }
+
+    public const string RowNumberColumn = "RowNo";
+
+    /// <summary>Narrow fixed-width column that numbers the entered items, so the last number is their count.</summary>
+    public static void AddRowNumberColumn(DataGridView grid)
+    {
+        var column = grid.Columns[grid.Columns.Add(RowNumberColumn, "#")];
+        column.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+        column.MinimumWidth = 64;
+        column.Width = 64;
+        column.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
+        column.ReadOnly = true;
+        column.Resizable = DataGridViewTriState.False;
+        column.SortMode = DataGridViewColumnSortMode.NotSortable;
+        // Cells draw their line on the left only, which leaves the right edge of the table open.
+        grid.Paint += (_, e) =>
+        {
+            if (grid.HorizontalScrollingOffset != 0)
+                return;
+            var bottom = grid.ColumnHeadersHeight + grid.Rows.GetRowsHeight(DataGridViewElementStates.Displayed);
+            using var pen = new Pen(BorderColor);
+            e.Graphics.DrawLine(pen, grid.ClientSize.Width - 1, 0, grid.ClientSize.Width - 1, bottom - 1);
+        };
     }
 
     /// <summary>Rows every table must show at once when it has that many records.</summary>

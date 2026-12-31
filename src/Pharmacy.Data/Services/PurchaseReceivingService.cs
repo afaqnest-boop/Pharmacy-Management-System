@@ -36,7 +36,7 @@ public sealed class PurchaseReceivingService
 
         var subtotal = PurchaseReceivingRules.ComputeSubtotal(request.Items);
         var paidMinor = PurchaseReceivingRules.ResolvePaidAmount(
-            request.PaymentMode, subtotal, request.DiscountMinor, request.PaidAmountMinor);
+            request.PaymentMode, subtotal, request.DiscountMinor, request.PaidAmountMinor, request.SupplierCreditMinor);
         var totals = PurchaseReceivingRules.ComputeTotals(subtotal, request.DiscountMinor, paidMinor);
         PurchaseReceivingRules.ValidateSupplierForBalance(request.SupplierId, totals.RemainingMinor);
     }
@@ -71,8 +71,12 @@ public sealed class PurchaseReceivingService
         return PurchaseCorrectionRules.Calculate(workspace, lines);
     }
 
-    public PurchaseReturnRecord Cancel(string purchaseId, string reason, string actingUserId) =>
-        _purchases.CancelPurchase(purchaseId, reason, actingUserId);
+    /// <summary>Same preview for the cancel window: it also says when the paid part can only stay as supplier credit.</summary>
+    public PurchaseCancellationPreview PreviewCancellationMoney(string purchaseId) =>
+        _purchases.PreviewCancellation(Workspace(purchaseId));
+
+    public PurchaseReturnRecord Cancel(string purchaseId, string reason, string actingUserId, bool keepAsCredit = false) =>
+        _purchases.CancelPurchase(purchaseId, reason, actingUserId, keepAsCredit);
 
     private PurchaseReturnWorkspace Workspace(string purchaseId) =>
         _purchases.GetPurchaseReturnWorkspace(purchaseId)

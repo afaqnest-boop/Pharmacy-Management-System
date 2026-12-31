@@ -27,7 +27,11 @@ public sealed class PurchasePayment
     public string? FinancialAccountId { get; set; }
     public string? FinancialAccountCode { get; set; }
     /// <summary>Arabic name of the stored account. Null for historical rows.</summary>
-    public string? FinancialAccountNameAr { get; set; }
+    public string? FinancialAccountNameAr
+    {
+        get => field ?? (PaymentMethod == PaymentMethods.SupplierCredit ? Purchases.SupplierCreditRules.AccountLabel : null);
+        set;
+    }
     public bool FinancialAccountIsActive { get; set; } = true;
     /// <summary>Resolved ledger code for posting. Not stored on the payment row.</summary>
     public string? LedgerAccountCode { get; set; }
@@ -102,4 +106,6 @@ public sealed class SupplierAccount
     public SupplierOpeningBalance? OpeningBalance { get; set; }
     /// <summary>All opening balances, at most one per currency.</summary>
     public IReadOnlyList<SupplierOpeningBalance> OpeningBalances { get; set; } = [];
+    /// <summary>What the supplier holds for the pharmacy, per currency. Separate from what the pharmacy owes.</summary>
+    public IReadOnlyList<Purchases.SupplierCreditBalance> Credits { get; set; } = [];
 }

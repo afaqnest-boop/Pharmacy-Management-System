@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
 using Pharmacy.Core.Purchases;
 using Pharmacy.Core.Sales;
 
@@ -220,8 +221,27 @@ public static class AccountingPoster
         });
     }
 
+    /// <summary>Money a supplier hands over from the credit held for the pharmacy.</summary>
+    public static void PostSupplierCreditReceipt(
+        SqliteConnection conn, SqliteTransaction tx, SupplierCreditMovement receipt, long receivedBaseMinor, string moneyCode)
+    {
+        var lines = PostingRules.SupplierCreditReceipt(
+            -receipt.AmountMinor, receivedBaseMinor, receipt.PaymentMethod ?? PaymentMethods.Cash, receipt.SupplierId, moneyCode);
+        LedgerWriter.Post(conn, tx, new JournalEntryDraft
+        {
+            SourceType = JournalSourceTypes.SupplierCreditReceipt,
+            SourceId = receipt.Id,
+            Description = "استلام رصيد من مورد " + receipt.ReceiptNumber,
+            ResponsibleUserId = receipt.RecordedByUserId,
+            EntryDateUtc = receipt.OccurredAtUtc,
+            Lines = receipt.ReceivedCurrencyCode is null ? lines : PostingRules.WithForeign(lines, moneyCode, receipt.ReceivedMinor!.Value)
+        });
+    }
+
     private static List<JournalLineDraft> PurchasePaymentLines(PurchasePayment payment, string moneyCode)
     {
+        if (payment.PaymentMethod == PaymentMethods.SupplierCredit)
+            return PostingRules.SupplierCreditPayment(payment.AmountMinor, payment.PaidBaseMinor ?? payment.AmountMinor, payment.SupplierId!);
         // A foreign account leaves at its own cost, which the ledger works out when it posts the line.
         if (payment.PaidCurrencyCode is not null)
             return PostingRules.WithForeign(
@@ -242,7 +262,7 @@ public static class AccountingPoster
         foreach (var item in record.Items)
             stockCost = JournalValidator.Add(stockCost, JournalValidator.Multiply(item.UnitCostMinor, item.Quantity));
 
-        var moneyCode = record.RefundMinor > 0
+        var moneyCode = record.RefundMinor > 0 && record.RefundMethod != PaymentMethods.SupplierCredit
             ? FinancialAccountPaymentResolver.MoneyAccountCode(conn, tx, record.RefundMethod ?? PaymentMethods.Other, record.FinancialAccountId, record.LedgerAccountCode)
             : null;
         LedgerWriter.Post(conn, tx, new JournalEntryDraft
@@ -268,15 +288,18 @@ public static class AccountingPoster
         if (movement.ReferenceType is "Sale" or "SaleVoid" or "SaleReturn" or "QuickSaleReturn" or "Purchase" or "PurchaseReturn")
             return;
 
+        var writeOff = StockWriteOffRules.IsWriteOff(movement.MovementType);
+        var kind = writeOff ? $"إتلاف مخزون: {StockWriteOffRules.ReasonLabel(movement.MovementType)}" : movement.MovementType;
         var fallbackDesc = string.IsNullOrWhiteSpace(movement.AdjustmentNumber)
-            ? movement.MovementType
-            : $"{movement.MovementType} ({movement.AdjustmentNumber})";
+            ? kind
+            : $"{kind} ({movement.AdjustmentNumber})";
+        var description = movement.Notes is null ? fallbackDesc : writeOff ? $"{fallbackDesc} - {movement.Notes}" : movement.Notes;
 
         LedgerWriter.Post(conn, tx, new JournalEntryDraft
         {
             SourceType = JournalSourceTypes.StockMovement,
             SourceId = movement.Id,
-            Description = movement.Notes ?? fallbackDesc,
+            Description = description,
             ResponsibleUserId = userId,
             EntryDateUtc = movement.OccurredAtUtc,
             Lines = PostingRules.StockChange(movement.QuantityDelta, movement.UnitCostMinor, movement.MovementType)

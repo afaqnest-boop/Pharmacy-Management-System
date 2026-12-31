@@ -216,8 +216,6 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         _cmbMethod.SelectedIndex = 0;
         // Base size: a larger font gives the combo an intrinsic height taller than the amount field beside it.
         AppTheme.StyleCombo(_cmbMethod, 10.5f);
-        _cmbMethod.RightToLeft = RightToLeft.No;
-        _cmbMethod.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
         _cmbMethod.MinimumSize = new Size(0, _cmbMethod.MinimumSize.Height);
 
         var fieldH = Math.Max(AppTheme.InputHeight(12f), 44);
@@ -251,8 +249,6 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         var accountCaption = MakeCaption("الحساب المالي");
         AppTheme.StyleCombo(_cmbAccount, 10.5f);
         _cmbAccount.DropDownStyle = ComboBoxStyle.DropDownList;
-        _cmbAccount.RightToLeft = RightToLeft.No;
-        _cmbAccount.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
         _cmbAccount.MinimumSize = new Size(0, fieldH);
         _cmbAccount.MaximumSize = new Size(4096, fieldH);
         _lblAccountIssue.Dock = DockStyle.Top;

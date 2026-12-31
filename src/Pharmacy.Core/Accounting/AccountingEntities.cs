@@ -592,6 +592,7 @@ public static class JournalSourceLabels
         JournalSourceTypes.FinancialAccountOpening => "افتتاح حساب مالي",
         JournalSourceTypes.FinancialTransfer => "تحويل مالي",
         JournalSourceTypes.SaleShortage => "تسوية نقص بيع",
+        JournalSourceTypes.SupplierCreditReceipt => "استلام رصيد من مورد",
         JournalSourceTypes.ShiftHandover => "تسليم وردية كاشير",
         _ => sourceType ?? ""
     };

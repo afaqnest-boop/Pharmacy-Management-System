@@ -9,6 +9,8 @@ public static class AccountCodes
     public const string CardClearing = "1130";
     public const string OtherClearing = "1140";
     public const string Receivables = "1200";
+    /// <summary>Supplier credit: value of returned goods the supplier has not handed back yet.</summary>
+    public const string SupplierCredits = "1250";
     public const string Inventory = "1300";
     public const string Payables = "2100";
     public const string OpeningEquity = "3100";
@@ -83,6 +85,7 @@ public static class JournalSourceTypes
     public const string FinancialTransfer = "FinancialTransfer";
     public const string ShiftHandover = "ShiftHandover";
     public const string SaleShortage = "SaleShortage";
+    public const string SupplierCreditReceipt = "SupplierCreditReceipt";
 }
 
 public static class JournalPurposes

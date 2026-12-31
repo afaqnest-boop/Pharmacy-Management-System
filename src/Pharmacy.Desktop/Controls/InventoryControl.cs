@@ -30,6 +30,8 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnQty;
     private readonly KryptonButton _btnBatch;
     private readonly KryptonButton _btnDelete;
+    private readonly KryptonButton _btnWriteOff;
+    private readonly KryptonButton _btnWriteOffLog;
     private List<Medicine> _allMedicines = [];
     private List<Medicine> _filteredMedicines = [];
     private CapturedGridPager _medicinePager = null!;
@@ -61,9 +63,6 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         _cmbFilter.Items.AddRange(["جميع الأدوية", "نواقص المخزون", $"قريبة الانتهاء ({services.CurrentSettings.ExpiryAlertDays} يوم)", "منتهية الصلاحية"]);
         AppTheme.StyleCombo(_cmbFilter);
         _cmbFilter.RightToLeft = RightToLeft.Yes;
-        // Krypton does not mirror the closed box, so Far is what puts the text on the right edge.
-        _cmbFilter.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        _cmbFilter.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
         _cmbFilter.SelectedIndex = 0;
         _cmbFilter.SelectedIndexChanged += (_, _) => ApplyFilter();
 
@@ -77,6 +76,8 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         _btnEdit = OutlineButton("تعديل البيانات", EditSelectedMedicine);
         _btnQty = OutlineButton("تعديل الكمية", () => OpenQuantityDialog());
         _btnBatch = OutlineButton("\u200F+ تشغيلة", OpenBatchAdjustmentDialog);
+        _btnWriteOff = OutlineButton("إتلاف", OpenWriteOffDialog);
+        _btnWriteOffLog = OutlineButton("سجل الإتلاف", OpenWriteOffLog);
         // Navy frame sets the destructive action apart from the plain edits.
         _btnDelete = OutlineButton("حذف الدواء", DeleteSelectedMedicine, emphasize: true);
 
@@ -175,7 +176,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         details.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         details.RowStyles.Add(new RowStyle(SizeType.Absolute, _lblSelected.Font.Height * 2 + 6));
         details.RowStyles.Add(new RowStyle(SizeType.Absolute, _lblFacts.Font.Height * 4 + 10));
-        details.RowStyles.Add(new RowStyle(SizeType.Absolute, canAdjust ? (canEdit ? 2 : 1) * ActionRowHeight : 0));
+        details.RowStyles.Add(new RowStyle(SizeType.Absolute, canAdjust ? (canEdit ? 3 : 2) * ActionRowHeight : 0));
         details.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         details.Controls.Add(_lblSelected, 0, 0);
         details.Controls.Add(_lblFacts, 0, 1);
@@ -211,8 +212,10 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
 
     private TableLayoutPanel BuildSelectedActions(bool canEdit)
     {
-        var actions = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = canEdit ? 2 : 1, BackColor = Color.White, RightToLeft = RightToLeft.No };
-        KryptonButton[] buttons = canEdit ? [_btnQty, _btnEdit, _btnDelete, _btnBatch] : [_btnBatch, _btnQty];
+        var actions = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = canEdit ? 3 : 2, BackColor = Color.White, RightToLeft = RightToLeft.No };
+        KryptonButton[] buttons = canEdit
+            ? [_btnQty, _btnEdit, _btnWriteOff, _btnBatch, _btnDelete, _btnWriteOffLog]
+            : [_btnBatch, _btnQty, _btnWriteOffLog, _btnWriteOff];
         for (var i = 0; i < 2; i++)
             actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         for (var i = 0; i < actions.RowCount; i++)
@@ -221,7 +224,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         }
         for (var i = 0; i < buttons.Length; i++)
         {
-            buttons[i].Enabled = false;
+            buttons[i].Enabled = buttons[i] == _btnWriteOffLog;
             buttons[i].Dock = DockStyle.Fill;
             buttons[i].Margin = new Padding(3);
             actions.Controls.Add(buttons[i], i % 2, i / 2);
@@ -446,6 +449,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         _btnQty.Enabled = has;
         _btnBatch.Enabled = has;
         _btnDelete.Enabled = has;
+        _btnWriteOff.Enabled = has;
     }
 
     private Medicine? GetSelectedMedicine()
@@ -575,6 +579,33 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             _services.SyncCoordinator.NotifyLocalChange();
             RefreshData();
         }
+    }
+
+    /// <summary>Opens on the selected batch; the window can switch to another batch of the same medicine.</summary>
+    private void OpenWriteOffDialog()
+    {
+        var med = GetSelectedMedicine();
+        if (med is null) return;
+
+        var batchId = _gridBatches.SelectedRows.Count == 0 ? null : _gridBatches.SelectedRows[0].Cells["Id"].Value?.ToString();
+        using var dlg = new StockWriteOffForm(_services, med, batchId);
+        if (!dlg.HasBatches)
+        {
+            AppTheme.ShowRtlMessage(this, "لا توجد كمية متبقية من هذا الدواء لإتلافها.", "تنبيه",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
+        {
+            _services.SyncCoordinator.NotifyLocalChange();
+            RefreshData();
+        }
+    }
+
+    private void OpenWriteOffLog()
+    {
+        using var dlg = new StockWriteOffLogForm(_services);
+        dlg.ShowDialog(FindForm());
     }
 
     private void DeleteSelectedMedicine()
@@ -767,13 +798,11 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         private readonly Label _lblExpiry = new();
         private readonly Label _lblDelta = new();
         private readonly Label _lblCost = new();
-        private readonly Label _lblType = new();
         private readonly Label _lblNotes = new();
         private readonly KryptonTextBox _txtBatch = new();
         private readonly WesternDateField _dtExpiry = new();
         private readonly KryptonNumericUpDown _numDelta = new();
         private readonly KryptonNumericUpDown _numCost = new();
-        private readonly KryptonComboBox _cmbType = new();
         private readonly KryptonTextBox _txtNotes = new();
         private readonly KryptonButton _btnSave = new() { Text = "حفظ التعديل" };
         private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
@@ -805,7 +834,6 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             StyleFieldLabel(_lblExpiry, "\u200Fتاريخ الانتهاء");
             StyleFieldLabel(_lblDelta, "\u200Fالكمية — موجب للإضافة أو سالب للخصم");
             StyleFieldLabel(_lblCost, "\u200Fتكلفة الوحدة");
-            StyleFieldLabel(_lblType, "\u200Fنوع الحركة");
             StyleFieldLabel(_lblNotes, "\u200Fملاحظات — اختياري");
 
             AppTheme.StyleTextBox(_txtBatch);
@@ -829,16 +857,10 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             _numCost.Value = Money.ToDecimal(medicine.DefaultPurchasePriceMinor);
             AppTheme.StyleNumeric(_numCost);
 
-            _cmbType.DropDownStyle = ComboBoxStyle.DropDownList;
-            _cmbType.Items.AddRange(["تعديل / إضافة رصيد مخزني", "إتلاف منتهي الصلاحية"]);
-            AppTheme.StyleCombo(_cmbType);
-            StyleArabicCombo(_cmbType);
-            _cmbType.SelectedIndex = 0;
-
             foreach (Control c in new Control[]
                      {
                          _lblSubtitle, _lblBatch, _txtBatch, _lblExpiry, _dtExpiry,
-                         _lblDelta, _numDelta, _lblCost, _numCost, _lblType, _cmbType,
+                         _lblDelta, _numDelta, _lblCost, _numCost,
                          _lblNotes, _txtNotes
                      })
             {
@@ -892,13 +914,6 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             lbl.BackColor = Color.White;
         }
 
-        private static void StyleArabicCombo(KryptonComboBox combo)
-        {
-            combo.RightToLeft = RightToLeft.Yes;
-            combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Near;
-            combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
-        }
-
         private void LayoutBody()
         {
             var pad = _body.Padding;
@@ -934,7 +949,6 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             Place(_lblExpiry, _dtExpiry);
             Place(_lblDelta, _numDelta);
             Place(_lblCost, _numCost);
-            Place(_lblType, _cmbType);
             Place(_lblNotes, _txtNotes);
 
             _body.AutoScrollMinSize = new Size(0, y + pad.Bottom);
@@ -980,17 +994,13 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
             try
             {
                 var qty = (int)_numDelta.Value;
-                var type = _cmbType.SelectedIndex == 1 ? StockMovementTypes.ExpiredWriteOff : StockMovementTypes.Adjustment;
-                if (type == StockMovementTypes.ExpiredWriteOff && qty > 0)
-                    qty = -qty;
-
                 _services.Medicines.AddOrAdjustBatch(
                     _medicine.Id,
                     _txtBatch.Text.Trim(),
                     _dtExpiry.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                     qty,
                     Money.FromDecimal(_numCost.Value),
-                    type,
+                    StockMovementTypes.Adjustment,
                     _txtNotes.Text.Trim(),
                     _services.RequireUserId());
 

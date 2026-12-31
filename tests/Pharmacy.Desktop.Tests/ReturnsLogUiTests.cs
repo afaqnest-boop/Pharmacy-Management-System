@@ -82,6 +82,14 @@ public sealed class ReturnsLogUiTests
             Assert.Contains(ReturnsLogKinds.SaleReturn, screen.AllFilteredKindsForTests());
             Assert.Contains(ReturnsLogKinds.PurchaseReturn, screen.AllFilteredKindsForTests());
 
+            // Lowest value first puts the supplier return (100) before the sale returns (500), then last on another click.
+            screen.ClickColumnForTests("Merchandise");
+            Assert.Equal(purchaseReturn.ReturnNumber, screen.AllFilteredReturnNumbersForTests()[^1]);
+            screen.ClickColumnForTests("Merchandise");
+            Assert.Equal(purchaseReturn.ReturnNumber, screen.VisibleReturnNumbersForTests()[0]);
+            Assert.Equal(13, screen.AllFilteredReturnNumbersForTests().Count);
+            screen.ClickColumnForTests("Date");
+
             screen.SelectKindForTests(1);
             Assert.Equal(12, screen.AllFilteredReturnNumbersForTests().Count);
             Assert.All(screen.AllFilteredKindsForTests(), kind => Assert.Equal(ReturnsLogKinds.SaleReturn, kind));

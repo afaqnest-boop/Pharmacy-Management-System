@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Purchases;
 using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Accounting;
@@ -88,8 +89,12 @@ public sealed class SupplierRepository
         while (r.Read()) list.Add(Map(r));
         r.Close();
         var debts = LoadForeignDebts(conn);
+        var credits = SupplierCreditLedger.Load(conn);
         foreach (var supplier in list)
+        {
             supplier.ForeignDebts = debts.GetValueOrDefault(supplier.Id) ?? [];
+            supplier.Credits = credits.GetValueOrDefault(supplier.Id) ?? [];
+        }
         return list;
     }
 
@@ -111,6 +116,7 @@ public sealed class SupplierRepository
         var supplier = Map(r);
         r.Close();
         supplier.ForeignDebts = LoadForeignDebts(conn, supplierId).GetValueOrDefault(supplierId) ?? [];
+        supplier.Credits = SupplierCreditLedger.Load(conn, null, supplierId).GetValueOrDefault(supplierId) ?? [];
         return supplier;
     }
 
@@ -423,6 +429,8 @@ public sealed class SupplierRepository
                 throw new InvalidOperationException("المورد غير موجود.");
             if (bal.Value > 0)
                 throw new InvalidOperationException("لا يمكن حذف مورد عليه رصيد مستحق.");
+            if (SupplierCreditLedger.Load(conn, tx, supplierId).Count > 0)
+                throw new InvalidOperationException(SupplierCreditRules.DeleteBlockedMessage);
 
             var now = UtcClock.NowIso();
             using var cmd = conn.CreateCommand();

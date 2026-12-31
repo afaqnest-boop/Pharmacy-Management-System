@@ -65,7 +65,6 @@ public sealed class MedicineQuantityForm : KryptonForm
         StyleFieldLabel(_lblNotes, "\u200Fسبب التعديل — اختياري");
 
         AppTheme.StyleCombo(_cmbBatch);
-        StyleArabicCombo(_cmbBatch);
         _cmbBatch.DropDownStyle = ComboBoxStyle.DropDownList;
         foreach (var batch in _batches)
             _cmbBatch.Items.Add($"{batch.BatchNumber} · {batch.ExpiryDate} · {batch.QuantityRemaining} حبة");
@@ -298,13 +297,6 @@ public sealed class MedicineQuantityForm : KryptonForm
         lbl.TextAlign = ContentAlignment.MiddleRight;
         lbl.Padding = new Padding(4, 4, 4, 4);
         lbl.BackColor = Color.White;
-    }
-
-    private static void StyleArabicCombo(KryptonComboBox combo)
-    {
-        combo.RightToLeft = RightToLeft.Yes;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Near;
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
     }
 
     private static void PolishDialogButton(KryptonButton btn, int height, int minWidth)

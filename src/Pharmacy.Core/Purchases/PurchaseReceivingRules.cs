@@ -200,11 +200,21 @@ public static class PurchaseReceivingRules
         }
     }
 
+    /// <summary>Money leaving an account when part of the invoice is taken from supplier credit.</summary>
+    public static long ResolvePaidAmount(
+        PurchasePaymentMode mode, long subtotalMinor, long discountMinor, long manualPaidMinor, long supplierCreditMinor) =>
+        supplierCreditMinor == 0
+            ? ResolvePaidAmount(mode, subtotalMinor, discountMinor, manualPaidMinor)
+            : SupplierCreditRules.CashPart(
+                mode, ComputeTotals(subtotalMinor, discountMinor, 0).NetTotalMinor, manualPaidMinor, supplierCreditMinor);
+
     public const string CancelledStatus = "ملغاة";
 
     /// <summary>Payment status of a saved invoice, or that it was cancelled.</summary>
     public static string DescribeStatus(Purchase purchase) =>
-        purchase.IsCancelled ? CancelledStatus : DescribePaymentStatus(purchase.PaymentStatus);
+        purchase.IsCancelled ? CancelledStatus
+        : purchase.IsFullyReturned ? "مرتجعة بالكامل"
+        : DescribePaymentStatus(purchase.PaymentStatus);
 
     public static string DescribePaymentStatus(string status) => status switch
     {

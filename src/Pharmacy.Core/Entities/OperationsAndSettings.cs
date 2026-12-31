@@ -12,6 +12,8 @@ public static class StockMovementTypes
     public const string PurchaseReturnOut = "PurchaseReturnOut";
     public const string Adjustment = "Adjustment";
     public const string ExpiredWriteOff = "ExpiredWriteOff";
+    public const string DamagedWriteOff = "DamagedWriteOff";
+    public const string UnfitWriteOff = "UnfitWriteOff";
 }
 
 public sealed class StockMovement

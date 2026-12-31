@@ -19,11 +19,16 @@ public sealed partial class SalesRepository
     private readonly SqliteUnitOfWork _uow;
 
     // Invoices settled by debt deductions before the status was refreshed on write still read as «مدفوعة بالكامل».
+    /// <summary>The payment status that the log shows: a debt cancelled by a return counts as settled.</summary>
+    private static readonly string ShownPaymentStatus = $"""
+        CASE WHEN s.Status = 'Completed' AND s.NetTotalMinor - s.PaidAmountMinor - {SaleDebtCancelledSql("s.Id")} <= 0
+             THEN 'Paid' ELSE s.PaymentStatus END
+        """;
+
     private static readonly string SaleHeaderColumns = $"""
         s.Id, s.PharmacyId, s.DeviceId, s.InvoiceNumber, s.SaleDateUtc, s.CustomerId, s.CustomerName,
         s.SubtotalMinor, s.DiscountMinor, s.DiscountReason, s.NetTotalMinor, s.PaidAmountMinor, s.ChangeAmountMinor,
-        CASE WHEN s.Status = 'Completed' AND s.NetTotalMinor - s.PaidAmountMinor - {SaleDebtCancelledSql("s.Id")} <= 0
-             THEN 'Paid' ELSE s.PaymentStatus END, s.PaymentMethod, s.ClientRequestId, s.Status, s.CashierUserId, u.FullName, s.CreatedAtUtc,
+        {ShownPaymentStatus}, s.PaymentMethod, s.ClientRequestId, s.Status, s.CashierUserId, u.FullName, s.CreatedAtUtc,
         s.VoidedAtUtc, s.VoidedByUserId, vu.FullName, s.VoidReason, cust.Code, u.Code
         """;
 
@@ -605,9 +610,11 @@ public sealed partial class SalesRepository
             SELECT {SaleHeaderColumns}
             {SaleHeaderFrom}
             {where}
-            ORDER BY s.SaleDateUtc DESC, s.InvoiceNumber DESC
+            ORDER BY {HistoryOrder(query.Sort)}s.SaleDateUtc DESC, s.InvoiceNumber DESC
             LIMIT @Limit OFFSET @Offset;
             """;
+        // Names in alphabetical order: SQLite itself compares character codes, which puts أ and إ before ا.
+        conn.CreateCollation("NAMES", (a, b) => string.Compare(a, b, StringComparison.CurrentCultureIgnoreCase));
         cmd.Parameters.AddWithValue("@Limit", limit);
         cmd.Parameters.AddWithValue("@Offset", Math.Max(0, query.Offset));
 
@@ -616,6 +623,23 @@ public sealed partial class SalesRepository
         while (r.Read()) list.Add(MapSaleHeader(r));
         return list;
     }
+
+    private static string HistoryOrder(SaleHistorySort sort) => sort switch
+    {
+        SaleHistorySort.Newest => "",
+        SaleHistorySort.Oldest => "s.SaleDateUtc, s.InvoiceNumber, ",
+        // Cash customers have no name: they come after the named ones in both directions.
+        SaleHistorySort.CustomerAscending => "TRIM(IFNULL(s.CustomerName, '')) = '', s.CustomerName COLLATE NAMES, ",
+        SaleHistorySort.CustomerDescending => "TRIM(IFNULL(s.CustomerName, '')) = '', s.CustomerName COLLATE NAMES DESC, ",
+        SaleHistorySort.NetHighest => "s.NetTotalMinor DESC, ",
+        SaleHistorySort.NetLowest => "s.NetTotalMinor, ",
+        SaleHistorySort.CashierAscending => "u.FullName COLLATE NAMES, ",
+        SaleHistorySort.UnpaidFirst => $"CASE {ShownPaymentStatus} WHEN 'Unpaid' THEN 0 WHEN 'Partial' THEN 1 ELSE 2 END, ",
+        SaleHistorySort.PaidFirst => $"CASE {ShownPaymentStatus} WHEN 'Paid' THEN 0 WHEN 'Partial' THEN 1 ELSE 2 END, ",
+        SaleHistorySort.InvoiceNumber => "s.InvoiceNumber, ",
+        SaleHistorySort.VoidedFirst => "s.Status <> 'Voided', ",
+        _ => throw new ArgumentOutOfRangeException(nameof(sort))
+    };
 
     /// <summary>Total rows matching the history filters (ignores Limit/Offset).</summary>
     public int CountSearch(SaleHistoryQuery query)

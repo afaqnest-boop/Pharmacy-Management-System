@@ -30,6 +30,7 @@ public static class SyncAggregateTypes
     public const string Purchase = "Purchase";
     public const string PurchaseReturn = "PurchaseReturn";
     public const string PurchasePayment = "PurchasePayment";
+    public const string SupplierCreditReceipt = "SupplierCreditReceipt";
     public const string JournalEntry = "JournalEntry";
     public const string FinancialAccount = "FinancialAccount";
     public const string FinancialTransfer = "FinancialTransfer";

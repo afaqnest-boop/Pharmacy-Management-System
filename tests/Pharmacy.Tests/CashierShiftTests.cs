@@ -766,7 +766,7 @@ public sealed class CashierShiftTests
         using (var conn = w.Fx.Factory.OpenConnection())
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "DROP TABLE CashierFloats; DELETE FROM SchemaMigrations WHERE Version = 42;";
+            cmd.CommandText = "DROP TABLE CashierFloats; DELETE FROM SchemaMigrations WHERE Version >= 42;";
             cmd.ExecuteNonQuery();
         }
         w.Fx.Initializer.Initialize();

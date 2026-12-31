@@ -36,6 +36,9 @@ public sealed class SupplierAccountService
 
     public PurchaseReturnRecord? GetPurchaseReturn(string returnId) => _purchases.GetPurchaseReturn(returnId);
 
+    /// <summary>The supplier hands over money from the credit held for the pharmacy.</summary>
+    public SupplierCreditMovement ReceiveCredit(SupplierCreditReceiptRequest request) => _purchases.ReceiveSupplierCredit(request);
+
     public PurchasePayment CollectPayment(SupplierPaymentRequest request)
     {
         PurchasePaymentRules.ValidateAllocations(

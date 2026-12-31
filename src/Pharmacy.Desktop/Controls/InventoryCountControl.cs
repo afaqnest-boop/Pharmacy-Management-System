@@ -195,8 +195,6 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         var inputH = _txtSearch.PreferredSize.Height;
         AppTheme.StyleCombo(_cmbCountUnit);
         _cmbCountUnit.RightToLeft = RightToLeft.Yes;
-        // Krypton does not mirror the closed box, so Far is what puts the text on the right edge.
-        _cmbCountUnit.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
         _cmbCountUnit.Items.AddRange([PackagingUnitNames.Base, PackagingUnitNames.Pack, PackagingUnitNames.Carton]);
         _cmbCountUnit.SelectedIndex = 0;
         _cmbCountUnit.SelectedIndexChanged += (_, _) =>

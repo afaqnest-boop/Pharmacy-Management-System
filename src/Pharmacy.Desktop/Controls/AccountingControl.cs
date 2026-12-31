@@ -300,7 +300,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         {
             JournalSourceTypes.Sale, JournalSourceTypes.SalePayment, JournalSourceTypes.SaleVoid,
             JournalSourceTypes.SaleReturn, JournalSourceTypes.QuickSaleReturn, JournalSourceTypes.Purchase,
-            JournalSourceTypes.PurchasePayment, JournalSourceTypes.PurchaseReturn, JournalSourceTypes.CashVoucher,
+            JournalSourceTypes.PurchasePayment, JournalSourceTypes.PurchaseReturn, JournalSourceTypes.SupplierCreditReceipt, JournalSourceTypes.CashVoucher,
             JournalSourceTypes.FinancialTransfer, JournalSourceTypes.CashReconciliation, JournalSourceTypes.Opening,
             JournalSourceTypes.FinancialAccountOpening, JournalSourceTypes.StockMovement
         })

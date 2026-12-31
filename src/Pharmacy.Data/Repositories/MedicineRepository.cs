@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
 using Pharmacy.Core.Medicines;
 using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
@@ -11,7 +12,7 @@ using Pharmacy.Data.Security;
 
 namespace Pharmacy.Data.Repositories;
 
-public sealed class MedicineRepository
+public sealed partial class MedicineRepository
 {
     private readonly SqliteConnectionFactory _factory;
     private readonly SqliteUnitOfWork _uow;
@@ -504,30 +505,36 @@ public sealed class MedicineRepository
                 OccurredAtUtc = now
             };
 
-            StockLedger.Insert(conn, tx, movement);
-            using (var medCodeCmd = conn.CreateCommand())
-            {
-                medCodeCmd.Transaction = tx;
-                medCodeCmd.CommandText = "SELECT Code FROM Medicines WHERE Id = @Id LIMIT 1;";
-                medCodeCmd.Parameters.AddWithValue("@Id", medicineId);
-                batch.MedicineCode = medCodeCmd.ExecuteScalar()?.ToString();
-            }
-
-            if (movement.QuantityDelta != 0)
-            {
-                SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.StockMovement, movement.Id, SyncOperations.Append, new
-                {
-                    Batch = batch,
-                    Movement = movement
-                });
-            }
-
-            AccountingPoster.PostStockMovement(conn, tx, movement, actor.Id);
-            var adjPrefix = string.IsNullOrWhiteSpace(movement.AdjustmentNumber) ? "" : $"{movement.AdjustmentNumber} · ";
-            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.StockAdjusted,
-                $"{adjPrefix}{batch.BatchNumber} {movement.QuantityDelta}");
+            RecordManualMovement(conn, tx, batch, movement, actor.Id);
             return batch;
         });
+    }
+
+    /// <summary>Stock ledger, sync, accounting and activity log of a quantity changed by hand.</summary>
+    private static void RecordManualMovement(SqliteConnection conn, SqliteTransaction tx, MedicineBatch batch, StockMovement movement, string userId)
+    {
+        StockLedger.Insert(conn, tx, movement);
+        using (var medCodeCmd = conn.CreateCommand())
+        {
+            medCodeCmd.Transaction = tx;
+            medCodeCmd.CommandText = "SELECT Code FROM Medicines WHERE Id = @Id LIMIT 1;";
+            medCodeCmd.Parameters.AddWithValue("@Id", movement.MedicineId);
+            batch.MedicineCode = medCodeCmd.ExecuteScalar()?.ToString();
+        }
+
+        SqliteUnitOfWork.EnqueueOutbox(conn, tx, SyncAggregateTypes.StockMovement, movement.Id, SyncOperations.Append, new
+        {
+            Batch = batch,
+            Movement = movement
+        });
+
+        AccountingPoster.PostStockMovement(conn, tx, movement, userId);
+        var adjPrefix = string.IsNullOrWhiteSpace(movement.AdjustmentNumber) ? "" : $"{movement.AdjustmentNumber} · ";
+        var reason = StockWriteOffRules.IsWriteOff(movement.MovementType)
+            ? $" · إتلاف: {StockWriteOffRules.ReasonLabel(movement.MovementType)}"
+            : "";
+        UserActivityRepository.Insert(conn, tx, userId, UserActivityActions.StockAdjusted,
+            $"{adjPrefix}{batch.BatchNumber} {movement.QuantityDelta}{reason}");
     }
 
     private static void BindMedicineParams(SqliteCommand cmd, Medicine m, string? barcode, string now)

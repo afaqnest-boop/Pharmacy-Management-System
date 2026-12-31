@@ -1,4 +1,5 @@
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Inventory;
 
 namespace Pharmacy.Core.Accounting;
 
@@ -154,7 +155,11 @@ public static class PostingRules
     {
         var lines = new List<JournalLineDraft>();
         Add(lines, AccountCodes.Payables, debtCancelledMinor, 0, partyType: supplierId is null ? null : "Supplier", partyId: supplierId, memo: "إلغاء دين مورد");
-        if (refundMinor > 0)
+        if (refundMinor > 0 && refundMethod == PaymentMethods.SupplierCredit)
+        {
+            Add(lines, AccountCodes.SupplierCredits, refundMinor, 0, partyType: supplierId is null ? null : "Supplier", partyId: supplierId, memo: "رصيد لي عند المورد");
+        }
+        else if (refundMinor > 0)
         {
             var method = refundMethod ?? PaymentMethods.Other;
             Add(lines, MoneyAccount(method, moneyAccountCode), refundMinor, 0, method, memo: "استرداد من المورد");
@@ -186,7 +191,7 @@ public static class PostingRules
         }
         else
         {
-            var expense = movementType == StockMovementTypes.ExpiredWriteOff
+            var expense = StockWriteOffRules.IsWriteOff(movementType)
                 ? AccountCodes.UnsellableLoss
                 : AccountCodes.InventoryShortage;
             Add(lines, expense, value, 0, memo: "نقص مخزون");
@@ -320,6 +325,32 @@ public static class PostingRules
         Add(lines, moneyAccountCode, 0, paidBaseMinor, method, memo: "سداد مورد");
         if (releasedMinor != paidBaseMinor)
             lines.Add(ExchangeDifference(releasedMinor - paidBaseMinor));
+        return Compact(lines);
+    }
+
+    /// <summary>
+    /// Pays a supplier debt out of what the supplier holds for the pharmacy. The two may have been recorded at different rates;
+    /// no money account moves.
+    /// </summary>
+    public static List<JournalLineDraft> SupplierCreditPayment(long releasedDebtMinor, long releasedCreditMinor, string supplierId)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, AccountCodes.Payables, releasedDebtMinor, 0, partyType: "Supplier", partyId: supplierId, memo: "سداد مورد");
+        Add(lines, AccountCodes.SupplierCredits, 0, releasedCreditMinor, partyType: "Supplier", partyId: supplierId, memo: "خصم من رصيد عند المورد");
+        if (releasedDebtMinor != releasedCreditMinor)
+            lines.Add(ExchangeDifference(releasedDebtMinor - releasedCreditMinor));
+        return Compact(lines);
+    }
+
+    /// <summary>The supplier hands over credit carried at <paramref name="releasedMinor"/>; receiving more is a gain.</summary>
+    public static List<JournalLineDraft> SupplierCreditReceipt(
+        long releasedMinor, long receivedBaseMinor, string method, string supplierId, string moneyAccountCode)
+    {
+        var lines = new List<JournalLineDraft>();
+        Add(lines, moneyAccountCode, receivedBaseMinor, 0, method, memo: "استلام رصيد من مورد");
+        Add(lines, AccountCodes.SupplierCredits, 0, releasedMinor, partyType: "Supplier", partyId: supplierId, memo: "استلام رصيد من مورد");
+        if (releasedMinor != receivedBaseMinor)
+            lines.Add(ExchangeDifference(receivedBaseMinor - releasedMinor));
         return Compact(lines);
     }
 

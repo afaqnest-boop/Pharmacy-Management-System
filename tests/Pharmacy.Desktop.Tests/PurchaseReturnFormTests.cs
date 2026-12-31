@@ -80,6 +80,12 @@ public sealed class PurchaseReturnFormTests
             form.ConfirmForTests = _ => true;
             form.RequestPost();
             Assert.StartsWith("PRT-", form.PostedReceipt!.ReturnNumber);
+            using (var full = new PurchaseDetailForm(services, purchase.Id) { StartPosition = FormStartPosition.Manual, Location = new Point(-6000, 0) })
+            {
+                full.Show();
+                Application.DoEvents();
+                Assert.True(full.TablesFitForTests);
+            }
             Assert.Contains("سند مرتجع مشتريات", PrintedLines.Of(form.PostedReceipt, true, "ر.ي"));
             Assert.Equal(form.ClientRequestId, services.SupplierAccounts.GetReturnWorkspace(purchase.Id)!.Returns.Single().ClientRequestId);
 
@@ -98,6 +104,14 @@ public sealed class PurchaseReturnFormTests
             using var detail = new PurchaseDetailForm(services, purchase.Id);
             Assert.False(detail.CanReturn);
             Assert.Contains(purchase.InvoiceNumber, detail.HeaderText);
+            Assert.Contains("غير مدفوعة", detail.HeaderText);
+
+            services.CurrentUser = admin;
+            using var rest = new PurchaseReturnForm(services, purchase.Id) { ReturnReason = "الباقي", ConfirmForTests = _ => true };
+            rest.SetReturnQuantity(0, 2);
+            rest.RequestPost();
+            using var returned = new PurchaseDetailForm(services, purchase.Id);
+            Assert.Contains("مرتجعة بالكامل", returned.HeaderText);
         });
     }
 

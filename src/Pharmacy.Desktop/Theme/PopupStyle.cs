@@ -73,11 +73,47 @@ public static partial class PopupStyle
                 continue;
             var needed = column.MinimumWidth - spare;
             var isText = text.Contains(column.Name);
-            column.MinimumWidth = isText ? Math.Min(needed, 110) : needed;
+            // A text column may shorten its values, never its own title.
+            column.MinimumWidth = isText ? Math.Min(needed, Math.Max(110, HeaderWidth(grid, column))) : needed;
             // Room left over goes to the text columns, which are the ones that can be cut.
             if (text.Length > 0)
                 column.FillWeight = isText ? needed : Math.Max(1, needed / 20f);
         }
+    }
+
+    private static int HeaderWidth(KryptonDataGridView grid, DataGridViewColumn column)
+    {
+        var font = grid.ColumnHeadersDefaultCellStyle.Font ?? grid.StateCommon.HeaderColumn.Content.Font ?? AppTheme.FontBold(10.5f);
+        return TextRenderer.MeasureText(column.HeaderText, font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width + 36;
+    }
+
+    /// <summary>Width at which nothing in the table is cut, text columns included. Call after <see cref="FitColumns"/>.</summary>
+    public static int FullWidth(KryptonDataGridView grid) =>
+        grid.Columns.Cast<DataGridViewColumn>().Where(c => c.Visible).Sum(c => Math.Max(c.MinimumWidth, (int)Math.Ceiling(c.FillWeight))) + 4;
+
+    /// <summary>With room for everything, each text column keeps its whole width; sharing by weight alone still cuts the longer one.</summary>
+    public static void KeepFullText(KryptonDataGridView grid, int available)
+    {
+        if (FullWidth(grid) > available)
+            return;
+        foreach (DataGridViewColumn column in grid.Columns)
+        {
+            if (column.Visible)
+                column.MinimumWidth = Math.Max(column.MinimumWidth, (int)Math.Ceiling(column.FillWeight));
+        }
+    }
+
+    /// <summary>Makes a window wider, around its own centre, as far as the screen allows.</summary>
+    public static void Widen(Form form, int by)
+    {
+        var area = Screen.FromControl(form).WorkingArea;
+        var grow = Math.Min(by, area.Width - 20 - form.Width);
+        if (grow <= 0 || form.WindowState != FormWindowState.Normal)
+            return;
+        var onScreen = area.IntersectsWith(form.Bounds);
+        form.Width += grow;
+        if (onScreen)
+            form.Left = Math.Clamp(form.Left - grow / 2, area.Left + 10, Math.Max(area.Left + 10, area.Right - 10 - form.Width));
     }
 
     /// <summary>Opening size, reduced to fit a small screen.</summary>

@@ -310,6 +310,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _gridCart.EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2;
         _gridCart.Columns.Add("LineId", "LineId");
         _gridCart.Columns["LineId"]!.Visible = false;
+        AppTheme.AddRowNumberColumn(_gridCart);
         _gridCart.Columns.Add("Code", "الرمز");
         _gridCart.Columns.Add("Name", "الصنف");
         var unitCol = new DataGridViewComboBoxColumn
@@ -378,6 +379,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             if (_gridCart.IsCurrentCellDirty && !IsEntryCell(_gridCart.CurrentCell))
                 _gridCart.CommitEdit(DataGridViewDataErrorContexts.Commit);
         };
+        ArabicDropDown.AttachGrid(_gridCart);
         _gridCart.DataError += (_, e) => e.ThrowException = false;
         _gridCart.EditingControlShowing += (_, e) =>
         {
@@ -664,7 +666,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         if (_gridCart.IsCurrentCellInEditMode && !IsEntryCell(_gridCart.CurrentCell))
             _gridCart.EndEdit();
         _gridCart.Focus();
-        _gridCart.CurrentCell = entry.Cells["Name"];
+        _gridCart.CurrentCell = entry.Cells["Code"];
         entry.Selected = true;
         _gridCart.BeginEdit(true);
         return EntryInputFocused;
@@ -695,7 +697,12 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             return;
         }
 
+        var number = HumanIdRules.NormalizeSearchQuery(text);
+        var isNumber = number.All(char.IsAsciiDigit);
         var med = _services.Medicines.FindByCodeOrBarcode(text);
+        // The number alone stands for the full code: 11 → M-00011. A real barcode wins.
+        if (med is null && isNumber)
+            med = _services.Medicines.FindByCodeOrBarcode($"{HumanIdRules.MedicinePrefix}-{number}");
         if (med is null)
         {
             var matches = _catalogCache.Where(m =>
@@ -703,9 +710,10 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 m.ArabicName.Contains(text, StringComparison.OrdinalIgnoreCase) ||
                 (!string.IsNullOrWhiteSpace(m.ScientificName) && m.ScientificName.Contains(text, StringComparison.OrdinalIgnoreCase)))
                 .Take(2).ToList();
-            if (matches.Count == 1)
+            // A number that is only part of a code or name may be another medicine: list it, do not add it.
+            if (matches.Count == 1 && !isNumber)
                 med = matches[0];
-            else if (matches.Count > 1)
+            else if (matches.Count > 0)
             {
                 _txtQuick.Text = text;
                 FocusQuickSearch();
@@ -738,7 +746,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         e.PaintBackground(e.ClipBounds, (e.State & DataGridViewElementStates.Selected) != 0);
         var bounds = Rectangle.Inflate(e.CellBounds, -(EntryInset + 2), 0);
         var codeCell = cell.OwningColumn?.Name == "Code";
-        TextRenderer.DrawText(e.Graphics, codeCell ? "رمز ثم Enter" : EntryHint, AppTheme.FontRegular(10.5f), bounds, AppTheme.TextMuted,
+        TextRenderer.DrawText(e.Graphics, codeCell ? "باركود أو رمز" : EntryHint, AppTheme.FontRegular(10.5f), bounds, AppTheme.TextMuted,
             (codeCell ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Right) | TextFormatFlags.RightToLeft
             | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
         e.Handled = true;
@@ -1363,6 +1371,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 var idx = _gridCart.Rows.Add();
                 var row = _gridCart.Rows[idx];
                 row.Cells["LineId"].Value = line.LineId;
+                row.Cells[AppTheme.RowNumberColumn].Value = _cartPager.Offset + idx + 1;
                 row.Cells["Code"].Value = string.IsNullOrWhiteSpace(line.MedicineCode) ? "-" : line.MedicineCode;
                 row.Cells["Code"].ReadOnly = true;
                 row.Cells["Name"].Value = line.ArabicName;
@@ -1992,7 +2001,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         {
             if (e.RowIndex < 0)
                 return;
-            e.CellStyle.Alignment = grid.Columns[e.ColumnIndex].Name == "Qty"
+            e.CellStyle.Alignment = grid.Columns[e.ColumnIndex].Name is "Qty" or AppTheme.RowNumberColumn
                 ? DataGridViewContentAlignment.MiddleCenter
                 : DataGridViewContentAlignment.MiddleLeft;
         };
@@ -2023,11 +2032,9 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         combo.StateCommon.ComboBox.Content.Color1 = AppTheme.TextPrimary;
         combo.StateDisabled.ComboBox.Content.Color1 = AppTheme.TextMuted;
         // RTL: text from the right edge; the arrow sits on the inner (left) side with room to spare.
-        combo.RightToLeft = RightToLeft.Yes;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
         combo.StateCommon.ComboBox.Content.Padding = new Padding(10, 2, 10, 2);
         combo.StateCommon.Item.Content.ShortText.Font = AppTheme.FontRegular(10.5f);
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
+        ArabicDropDown.Attach(combo);
         combo.AlwaysActive = false;
         combo.Cursor = Cursors.Hand;
         combo.MinimumSize = new Size(130, height);

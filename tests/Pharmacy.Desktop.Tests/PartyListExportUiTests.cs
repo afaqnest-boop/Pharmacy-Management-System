@@ -64,6 +64,31 @@ public sealed class PartyListExportUiTests
         });
     }
 
+    [Fact]
+    public void SuppliersScreen_ShowsTheAddress_AndDeletesOnlyASupplierWithNothingDue()
+    {
+        Run(services =>
+        {
+            var userId = services.RequireUserId();
+            services.Suppliers.Save(new Supplier { Name = "مورد بلا رصيد", Address = "شارع الزبيري" }, userId);
+            services.Suppliers.Save(new Supplier { Name = "مورد له رصيد", OpeningBalanceMinor = 4_000 }, userId);
+            var ids = services.Suppliers.GetAll().ToDictionary(s => s.Name, s => s.Id);
+
+            using var screen = new SuppliersControl(services);
+            screen.RefreshData();
+            var grid = Flatten(screen).OfType<DataGridView>().Single();
+            Assert.Contains(grid.Rows.Cast<DataGridViewRow>(), r => (string?)r.Cells["Address"].Value == "شارع الزبيري");
+            Assert.Single(Flatten(screen).OfType<Krypton.Toolkit.KryptonButton>(), b => b.Text == "حذف");
+
+            Assert.Throws<InvalidOperationException>(() => screen.DeleteSupplier(ids["مورد له رصيد"]));
+            screen.DeleteSupplier(ids["مورد بلا رصيد"]);
+            Assert.Equal(["مورد له رصيد"], screen.AllFilteredSupplierNamesForTests());
+        });
+    }
+
+    private static IEnumerable<Control> Flatten(Control root) =>
+        root.Controls.Cast<Control>().SelectMany(c => Flatten(c).Prepend(c));
+
     private static void Run(Action<AppServices> body)
     {
         var dbPath = Path.Combine(Path.GetTempPath(), $"pharmacy_party_export_{Guid.NewGuid():N}.db");

@@ -353,8 +353,6 @@ public sealed class NotificationCenterForm : KryptonForm
         var combo = new KryptonComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
         AppTheme.StyleCombo(combo);
         combo.RightToLeft = RightToLeft.Yes;
-        combo.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
-        combo.StateCommon.Item.Content.ShortText.TextH = PaletteRelativeAlign.Near;
         combo.Items.AddRange(choices);
         combo.SelectedIndex = 0;
         return combo;

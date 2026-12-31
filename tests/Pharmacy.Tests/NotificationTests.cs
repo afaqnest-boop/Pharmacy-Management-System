@@ -35,7 +35,9 @@ public sealed class NotificationTests
         Assert.Contains(items, i => i.Type == NotificationTypes.NearExpiryBatch && i.Title.Contains(near.ArabicName));
         Assert.Contains(items, i => i.Type == NotificationTypes.ExpiredBatch && i.Title.Contains(expired.ArabicName));
         Assert.Equal(low.Id, Assert.Single(items, i => i.Type == NotificationTypes.LowStock).EntityId);
-        var outOfStock = Assert.Single(items, i => i.Type == NotificationTypes.OutOfStock);
+        // Expired units cannot be sold, so a medicine that has nothing else is out of stock too.
+        Assert.Contains(items, i => i.Type == NotificationTypes.OutOfStock && i.EntityId == expired.Id);
+        var outOfStock = Assert.Single(items, i => i.Type == NotificationTypes.OutOfStock && i.EntityId != expired.Id);
         Assert.Equal(empty.Id, outOfStock.EntityId);
         Assert.Equal(NotificationSeverity.Critical, outOfStock.Severity);
         Assert.DoesNotContain(items, i => i.EntityId == healthy.Id || i.EntityId == neverStocked.Id);
@@ -116,6 +118,44 @@ public sealed class NotificationTests
         items = All(fx, service);
         Assert.DoesNotContain(items, i => i.Type == NotificationTypes.PurchaseReceived);
         Assert.Equal(supplier.Id, Assert.Single(items, i => i.Type == NotificationTypes.SupplierBalanceOverdue).EntityId);
+    }
+
+    [Fact]
+    public void CreditPurchase_IsAnnouncedTheDayBefore_AndAgainOnTheDay_UntilPaid()
+    {
+        using var fx = new TestDatabaseFixture();
+        var supplier = fx.SaveSupplier(new Supplier { Name = "المورد" });
+        var undated = Purchase(fx, supplier.Id);
+        Assert.Null(fx.Purchases.GetById(undated.Id)!.DueDate);
+        var due = DateTime.Today.AddDays(10);
+        var purchase = Purchase(fx, supplier.Id, due);
+        Assert.Equal(Date(10), fx.Purchases.GetById(purchase.Id)!.DueDate);
+        var service = Service(fx);
+        List<Notification> DueItems() => All(fx, service)
+            .Where(i => i.Type is NotificationTypes.PurchaseDueTomorrow or NotificationTypes.PurchaseDue).ToList();
+
+        service.Refresh(due.AddDays(-2).AddHours(12));
+        Assert.Empty(DueItems());
+        service.Refresh(due.AddDays(-1).AddHours(12));
+        var before = Assert.Single(DueItems());
+        Assert.Equal((NotificationTypes.PurchaseDueTomorrow, purchase.Id), (before.Type, before.EntityId));
+        Assert.Contains("10.00", before.Message);
+        service.Refresh(due.AddHours(12));
+        Assert.Equal(NotificationTypes.PurchaseDue, Assert.Single(DueItems()).Type);
+        service.Refresh(due.AddDays(3));
+        Assert.Equal(NotificationTypes.PurchaseDue, Assert.Single(DueItems()).Type);
+
+        fx.Purchases.RecordSupplierPayment(new SupplierPaymentRequest
+        {
+            SupplierId = supplier.Id,
+            AmountMinor = 1000,
+            PaymentMethod = PaymentMethods.Cash,
+            RecordedByUserId = fx.Admin.Id,
+            ClientRequestId = Guid.NewGuid().ToString("D"),
+            Allocations = [new SupplierPaymentAllocationRequest { PurchaseId = purchase.Id, AmountMinor = 1000 }]
+        });
+        service.Refresh(due.AddDays(3));
+        Assert.Empty(DueItems());
     }
 
     [Fact]
@@ -506,7 +546,8 @@ public sealed class NotificationTests
     {
         using var fx = new TestDatabaseFixture();
         var medicine = Stock(fx, "منخفض", 3, 400);
-        Stock(fx, "منتهي", 20, -1);
+        var expired = Stock(fx, "منتهي", 20, -1);
+        fx.AdjustBatch(expired.Id, "NEW", Date(400), 50, 100, StockMovementTypes.Adjustment);
         Purchase(fx, fx.SaveSupplier(new Supplier { Name = "المورد" }).Id);
         fx.Settings.UpdateLastAutoBackupDate(Date(0));
         var service = Service(fx);
@@ -836,12 +877,13 @@ public sealed class NotificationTests
             Items = [new SaleCheckoutItemRequest { MedicineId = medicine.Id, Quantity = 1, UnitPriceMinor = 1000 }]
         });
 
-    private static Purchase Purchase(TestDatabaseFixture fx, string supplierId)
+    private static Purchase Purchase(TestDatabaseFixture fx, string supplierId, DateTime? dueDate = null)
     {
         var medicine = fx.SaveMedicine(new Medicine { ArabicName = "شراء", SalePriceMinor = 1000, ReorderLevel = 1 });
         return fx.Purchases.CreatePurchase(new PurchaseCreateRequest
         {
             SupplierId = supplierId,
+            DueDate = dueDate,
             RecordedByUserId = fx.Admin.Id,
             Items =
             [

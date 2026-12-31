@@ -42,7 +42,6 @@ public sealed class PartyStatementPanel : UserControl
         // Debts in different currencies never share one running balance.
         _currencies = supplier ? services.PartyStatements.GetSupplierForeignCurrencies(partyId) : [];
         AppTheme.StyleCombo(_cmbCurrency);
-        _cmbCurrency.StateCommon.ComboBox.Content.TextH = PaletteRelativeAlign.Far;
         _cmbCurrency.Items.Add(services.CurrentSettings.CurrencySymbol);
         foreach (var currency in _currencies)
             _cmbCurrency.Items.Add(currency);
@@ -109,7 +108,8 @@ public sealed class PartyStatementPanel : UserControl
             $"  ·  مدين الفترة: {Money.Format(_statement.PeriodDebitMinor, cur)}" +
             $"  ·  دائن الفترة: {Money.Format(_statement.PeriodCreditMinor, cur)}" +
             $"  ·  الرد: {Money.Format(_statement.PeriodRefundMinor, cur)}" +
-            $"  ·  رصيد آخر المدة: {Money.Format(_statement.ClosingBalanceMinor, cur)}");
+            $"  ·  رصيد آخر المدة: {Money.Format(_statement.ClosingBalanceMinor, cur)}" +
+            (_statement.SupplierCreditMinor > 0 ? $"\nلك عند المورد: {Money.Format(_statement.SupplierCreditMinor, cur)}" : ""));
 
         _grid.Rows.Clear();
         foreach (var line in _statement.Lines)

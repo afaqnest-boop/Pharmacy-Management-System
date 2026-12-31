@@ -242,15 +242,31 @@ public sealed partial class PurchasesControl
 
     public (decimal Discount, decimal Paid, string Notes) PaymentForTests => (_numDiscount.Value, _numPaid.Value, _txtNotes.Text);
 
-    public Purchase SaveForTests(PurchasePaymentMode mode) => PostDraft(BuildRequest(mode, ResolvedSupplier()?.Id, FinancialAccountId, null));
+    public Purchase SaveForTests(PurchasePaymentMode mode, DateTime? dueDate = null, long creditMinor = 0) =>
+        PostDraft(BuildRequest(mode, ResolvedSupplier()?.Id, FinancialAccountId, null, dueDate, creditMinor));
+
+    /// <summary>
+    /// Credit held by the supplier in the invoice currency. A correction first gives back what the old invoice took from it.
+    /// </summary>
+    private long AvailableCredit(string? supplierId)
+    {
+        if (supplierId is null)
+            return 0;
+        var held = _services.Suppliers.GetById(supplierId)?.Credits
+            .FirstOrDefault(c => ExchangeRules.SameCurrency(c.CurrencyCode, InvoiceCurrency))?.NativeMinor ?? 0;
+        return held + (_correction is { } draft && draft.SupplierId == supplierId
+            && ExchangeRules.SameCurrency(draft.CurrencyCode, InvoiceCurrency) ? draft.SupplierCreditMinor : 0);
+    }
 
     private Supplier? ResolvedSupplier() => TryResolveSupplier(out var supplier) ? supplier : null;
 
-    private PurchaseCreateRequest BuildRequest(PurchasePaymentMode mode, string? supplierId, string? accountId, long? paidFromAccount) => new()
+    private PurchaseCreateRequest BuildRequest(PurchasePaymentMode mode, string? supplierId, string? accountId, long? paidFromAccount, DateTime? dueDate, long creditMinor) => new()
     {
+        DueDate = dueDate,
         CurrencyCode = InvoiceCurrency,
         ExchangeRate = _numRate.Value,
         PaidFromAccountMinor = paidFromAccount,
+        SupplierCreditMinor = creditMinor,
         SupplierId = supplierId,
         SupplierInvoiceRef = _txtSupplierRef.Text.Trim(),
         Notes = _txtNotes.Text.Trim(),
