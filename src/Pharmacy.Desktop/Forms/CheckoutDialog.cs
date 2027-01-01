@@ -34,6 +34,11 @@ public sealed class CheckoutDialog : KryptonForm
     private readonly Panel _rateRow;
     private readonly Label _lblBalanceVal;
     private readonly Label _lblCreditWarning;
+    private readonly KryptonCheckBox _chkDue = new() { Text = "\u200F\u00A0\u00A0تحديد موعد السداد (اختياري)", AutoSize = false };
+    private readonly WesternDateField _dtDue = new() { Visible = false };
+    private readonly Panel _dueRow;
+    private readonly PageScrollPanel _body;
+    private bool _owes;
     private readonly KryptonCheckBox _chkPrintReceipt;
     private readonly KryptonCheckBox _chkPreviewReceipt;
     private readonly KryptonButton _btnConfirm = new() { Text = "تأكيد البيع وحفظ الفاتورة" };
@@ -70,6 +75,17 @@ public sealed class CheckoutDialog : KryptonForm
     public long? ForeignTenderedMinor => _tender.Active && PaidAmountMinor > 0 ? Money.FromDecimal(_numPaid.Value) : null;
 
     public decimal ExchangeRate => _tender.ExchangeRate;
+
+    /// <summary>Day the customer agreed to pay the rest. Null unless ticked and something is left.</summary>
+    public DateTime? DueDate => _owes && _chkDue.Checked ? _dtDue.Value.Date : null;
+
+    public bool OffersDueDateForTests => _owes;
+
+    public void SetDueDateForTests(DateTime date)
+    {
+        _chkDue.Checked = true;
+        _dtDue.Value = date;
+    }
 
     public decimal PaidValueForTests => _numPaid.Value;
 
@@ -230,10 +246,13 @@ public sealed class CheckoutDialog : KryptonForm
             RightToLeft = RightToLeft.No
         };
 
+        _body = body;
+
         var customerRow = new Panel { Dock = DockStyle.Top, Height = AppTheme.InputHeight() + 8, Padding = new Padding(0, 0, 0, 0), RightToLeft = RightToLeft.No };
         _txtCustomerSearch = new KryptonTextBox { Dock = DockStyle.Fill };
         AppTheme.StyleTextBox(_txtCustomerSearch, 10.5f);
         _txtCustomerSearch.CueHint.CueHintText = "ابحث بالاسم أو الهاتف أو رمز العميل";
+        AppShortcuts.MarkSearch(_txtCustomerSearch);
         _txtCustomerSearch.RightToLeft = RightToLeft.Yes;
         AppTheme.ProtectInputBorders(_txtCustomerSearch);
         _txtCustomerSearch.TextChanged += (_, _) =>
@@ -400,6 +419,31 @@ public sealed class CheckoutDialog : KryptonForm
         balancePanel.Controls.Add(_lblBalanceVal);
         body.Controls.Add(balancePanel);
         balancePanel.BringToFront();
+
+        // Shown only while the customer still owes something.
+        _dtDue.MinDate = DateTime.Today;
+        _dtDue.Value = DateTime.Today.AddDays(30);
+        AppTheme.StyleCheck(_chkDue, 10.5f);
+        _chkDue.RightToLeft = RightToLeft.No;
+        _chkDue.CheckPosition = VisualOrientation.Right;
+        _chkDue.CheckedChanged += (_, _) => _dtDue.Visible = _chkDue.Checked;
+        _chkDue.Dock = DockStyle.Fill;
+        _dtDue.Dock = DockStyle.Left;
+        _dtDue.Width += 24;
+        _dueRow = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = _dtDue.Height + 12,
+            Padding = new Padding(0, 8, 0, 4),
+            BackColor = Color.White,
+            RightToLeft = RightToLeft.No,
+            Visible = false
+        };
+        _dueRow.Controls.Add(_chkDue);
+        _dueRow.Controls.Add(_dtDue);
+        new ToolTip().SetToolTip(_chkDue, "\u200Fيصل إشعار قبل الموعد بيوم وفي يوم السداد.");
+        body.Controls.Add(_dueRow);
+        _dueRow.BringToFront();
 
         _lblCreditWarning = new Label
         {
@@ -714,9 +758,11 @@ public sealed class CheckoutDialog : KryptonForm
 
     private void UpdateBalance()
     {
+        _owes = false;
         try
         {
             var totals = SalePaymentRules.ComputeCheckoutPayment(_netTotalMinor, PaidAmountMinor, CustomerId is not null, PaymentMethod);
+            _owes = CustomerId is not null && totals.RemainingMinor > 0;
             if (totals.ChangeMinor > 0)
             {
                 _lblBalanceVal.Text = $"\u200Fالباقي للعميل: {Money.Format(totals.ChangeMinor, _currency)}";
@@ -746,8 +792,22 @@ public sealed class CheckoutDialog : KryptonForm
             _lblBalanceVal.ForeColor = AppTheme.Danger;
         }
 
+        var newDebt = _owes && !_dueRow.Visible;
+        _dueRow.Visible = _owes;
         UpdateCreditWarning();
         UpdateAccountAvailability();
+        // After this change is laid out, when the new rows have their places.
+        if (newDebt && IsHandleCreated)
+            BeginInvoke(ShowDebtFields);
+    }
+
+    /// <summary>What a debt adds sits under the amount, below the edge of the page until it is scrolled.</summary>
+    private void ShowDebtFields()
+    {
+        var last = _lblCreditWarning.Visible ? _lblCreditWarning : (Control)_dueRow;
+        var hidden = last.Bottom + 8 - _body.ClientSize.Height;
+        if (hidden > 0)
+            _body.ScrollBy(hidden);
     }
 
     private long AppliedPaidMinor()
@@ -860,7 +920,8 @@ public sealed class CheckoutDialog : KryptonForm
             + $"صافي الفاتورة: {Money.Format(_netTotalMinor, _currency)}\n"
             + $"طريقة الدفع: {SalePaymentRules.DescribePaymentMethod(PaymentMethod)}\n"
             + $"المبلغ المستلم: {received}\n"
-            + _lblBalanceVal.Text;
+            + _lblBalanceVal.Text
+            + (DueDate is { } due ? $"\nموعد السداد: {PopupStyle.Ltr(due.ToString("yyyy/MM/dd", System.Globalization.CultureInfo.InvariantCulture))}" : "");
         var answer = SaleConfirmHandlerForTests?.Invoke(question)
             ?? AppTheme.ShowRtlMessage(this, question, "تأكيد البيع", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         return answer == DialogResult.Yes;

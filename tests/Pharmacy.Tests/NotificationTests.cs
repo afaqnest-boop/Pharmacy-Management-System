@@ -99,6 +99,49 @@ public sealed class NotificationTests
     }
 
     [Fact]
+    public void CreditSale_WithAnAgreedDay_IsAnnounced_UntilPaid_AndTheDayIsOptional()
+    {
+        using var fx = new TestDatabaseFixture();
+        var medicine = Stock(fx, "آجل", 50, 400);
+        var customer = fx.SaveCustomer(new Customer { Name = "أحمد" });
+        Sale Sell(DateTime? due, long paid) => fx.Sales.CompleteSale(new SaleCheckoutRequest
+        {
+            CashierUserId = fx.Admin.Id, CustomerId = customer.Id, PaidAmountMinor = paid, DueDate = due,
+            Items = [new SaleCheckoutItemRequest { MedicineId = medicine.Id, Quantity = 1, UnitPriceMinor = 1000 }]
+        });
+        var day = DateTime.Today.AddDays(40);
+        Assert.Null(fx.Sales.GetById(Sell(day, 1000).Id)!.DueDate);
+        var sale = Sell(day, 400);
+        Assert.Equal(Date(40), fx.Sales.GetById(sale.Id)!.DueDate);
+        var service = Service(fx);
+        List<Notification> Items(params string[] types) => All(fx, service).Where(i => types.Contains(i.Type)).ToList();
+        List<Notification> Due() => Items(NotificationTypes.CustomerDueTomorrow, NotificationTypes.CustomerDue);
+
+        // Not late while the agreed day is still ahead, even after 30 days.
+        service.Refresh(day.AddDays(-2).AddHours(12));
+        Assert.Empty(Due());
+        Assert.Empty(Items(NotificationTypes.CustomerDebtOverdue));
+        service.Refresh(day.AddDays(-1).AddHours(12));
+        var before = Assert.Single(Due());
+        Assert.Equal((NotificationTypes.CustomerDueTomorrow, sale.Id), (before.Type, before.EntityId));
+        Assert.Contains("6.00", before.Message);
+        service.Refresh(day.AddHours(12));
+        Assert.Equal(NotificationTypes.CustomerDue, Assert.Single(Due()).Type);
+        service.Refresh(day.AddDays(3));
+        Assert.Equal(NotificationTypes.CustomerDue, Assert.Single(Due()).Type);
+
+        new CustomerAccountService(fx.Customers, fx.Sales).CollectOutstandingDebt(
+            customer.Id, 600, PaymentMethods.Cash, fx.Admin.Id, notes: null, clientRequestId: "due-paid");
+        service.Refresh(day.AddDays(3).AddHours(1));
+        Assert.Empty(Due());
+
+        Assert.Null(fx.Sales.GetById(Sell(null, 0).Id)!.DueDate);
+        service.Refresh(day.AddDays(4));
+        Assert.Empty(Due());
+        Assert.Single(Items(NotificationTypes.CustomerDebtOverdue));
+    }
+
+    [Fact]
     public void Purchases_RaiseReceiptAndSupplierNotifications_AndTheReceiptExpires()
     {
         using var fx = new TestDatabaseFixture();
@@ -529,6 +572,21 @@ public sealed class NotificationTests
         Assert.Empty(All(fx, service, Active, cashier));
         Exec(fx, $"UPDATE Users SET AllowedTabs = 'inventory,notifications', IsActive = 0 WHERE Id = '{cashier.Id}';");
         Assert.Empty(All(fx, service, Active, cashier));
+    }
+
+    [Fact]
+    public void Accountant_SeesFinancialAlerts_AndAGrantedScreenBringsItsOwn()
+    {
+        static User Of(string role, params string[] tabs) =>
+            new() { Role = role, IsActive = true, AllowedTabs = AppNavKeys.Serialize([.. tabs, AppNavKeys.Notifications]) };
+        static bool Sees(User user, string type) => NotificationRules.CanSee(user, NotificationRules.Find(type)!);
+        var accountant = Of(UserRoles.Accountant, AppNavKeys.AccountantDefaults);
+        foreach (var type in new[] { NotificationTypes.SupplierBalancesTotal, NotificationTypes.CashVoucher, NotificationTypes.FinancialTransfer, NotificationTypes.AccountNegative })
+            Assert.True(Sees(accountant, type), type);
+        Assert.False(Sees(accountant, NotificationTypes.BackupOverdue));
+        Assert.False(Sees(accountant, NotificationTypes.HandoverPending));
+        Assert.True(Sees(Of(UserRoles.Cashier, AppNavKeys.CashierBoxes), NotificationTypes.HandoverPending));
+        Assert.False(Sees(Of(UserRoles.Cashier, AppNavKeys.Cashbox, AppNavKeys.Suppliers), NotificationTypes.CashVoucher));
     }
 
     [Fact]

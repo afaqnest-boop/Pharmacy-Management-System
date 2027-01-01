@@ -696,7 +696,7 @@ public sealed class SaleReturnForm : KryptonForm
                 var print = AppTheme.ShowRtlMessage(this, "طباعة سند المرتجع؟", "سند مرتجع",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (print == DialogResult.Yes)
-                    ReceiptPrinter.PrintOrPreviewReturn(PostedReceipt, _services.CurrentSettings, previewOnly: false, this);
+                    ReceiptPrinter.PreviewReturn(PostedReceipt, _services.CurrentSettings, this);
             }
 
             DialogResult = DialogResult.OK;

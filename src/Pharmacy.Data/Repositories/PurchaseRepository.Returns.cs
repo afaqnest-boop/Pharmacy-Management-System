@@ -153,7 +153,7 @@ public sealed partial class PurchaseRepository
                     receivedNow.Notes ??= $"مستلم عند المرتجع {record.ReturnNumber}";
                     if (receivedNow.AmountMinor > (keptForeign ?? record.RefundMinor))
                         throw new ArgumentException(PurchaseReturnRules.RefundExceedsPaidMessage);
-                    PostCreditReceipt(conn, tx, receivedNow);
+                    record.ReceivedNowMinor = -PostCreditReceipt(conn, tx, receivedNow).NativeMinor;
                 }
             }
             FinancialAccountLabelLookup.Apply(conn, tx, record);
@@ -379,7 +379,7 @@ public sealed partial class PurchaseRepository
     /// <summary>
     /// A batch is returnable only when every purchase line on it is this one line's batch
     /// and no later positive movement added units that did not come from that purchase
-    /// or from a customer return of goods sold out of it.
+    /// or from goods sold out of it that came back by a customer return or a voided sale.
     /// </summary>
     private static bool BatchProvenanceIsSolePurchase(SqliteConnection conn, SqliteTransaction tx, string batchId)
     {
@@ -404,12 +404,13 @@ public sealed partial class PurchaseRepository
             FROM StockMovements
             WHERE BatchId = @BatchId
               AND QuantityDelta > 0
-              AND MovementType NOT IN (@PurchaseIn, @PurchaseBonusIn, @SaleReturnIn);
+              AND MovementType NOT IN (@PurchaseIn, @PurchaseBonusIn, @SaleReturnIn, @SaleVoidIn);
             """;
         inflow.Parameters.AddWithValue("@PurchaseBonusIn", StockMovementTypes.PurchaseBonusIn);
         inflow.Parameters.AddWithValue("@BatchId", batchId);
         inflow.Parameters.AddWithValue("@PurchaseIn", StockMovementTypes.PurchaseIn);
         inflow.Parameters.AddWithValue("@SaleReturnIn", StockMovementTypes.SaleReturnIn);
+        inflow.Parameters.AddWithValue("@SaleVoidIn", StockMovementTypes.SaleVoidIn);
         return Convert.ToInt64(inflow.ExecuteScalar()) == 0;
     }
 
@@ -548,6 +549,9 @@ public sealed partial class PurchaseRepository
         };
         reader.Close();
         record.Items = LoadPurchaseReturnItems(conn, tx, record.Id);
+        if (record.RefundMethod == PaymentMethods.SupplierCredit && record.ClientRequestId is { } request
+            && SupplierCreditLedger.FindByRequest(conn, tx, SupplierCreditRules.ReceiptRequestId(request)) is { } receipt)
+            record.ReceivedNowMinor = -SupplierCreditLedger.Movements(conn, tx, id: receipt).Single().NativeMinor;
         return record;
     }
 

@@ -33,7 +33,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
     private readonly KryptonButton _btnClose = new() { Text = "إقفال اليوم" };
     private readonly KryptonButton _btnReverse = new() { Text = "عكس سند" };
     private readonly KryptonButton _btnExport = new() { Text = "تصدير CSV" };
-    private readonly KryptonButton _btnPrint = new() { Text = "طباعة الكشف" };
+    private readonly KryptonButton _btnPrint = new KryptonButton { Text = "طباعة الكشف" }.AsPrint();
     private readonly DateRangeFilter _period = new("آخر 30 يوماً");
     private readonly Panel _header;
     private CapturedGridPager _pager = null!;
@@ -109,9 +109,11 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         FillBoxes(foreign);
         _lblForeign.Visible = foreign.Count > 0;
         _lblForeign.Text = PopupStyle.Rtl("صناديق العملات: " + string.Join("  ·  ", foreign.Select(a => $"{a.NameAr}: {Money.Format(a.ForeignBalanceMinor, a.CurrencyCode)}")));
+        // An open cashbox already says so in its badge; only the missing opening needs explaining.
         _lblStatus.Text = snap.IsOpened
-            ? "الصندوق مفتوح. كل حركة تسجّل الموظف المسؤول."
+            ? ""
             : "الصندوق غير مهيأ. اعرض الأرصدة الافتتاحية قبل الاعتماد. لا يُختلق رصيد نقدي تاريخي.";
+        _lblStatus.Visible = !snap.IsOpened;
 
         StyleBadge(_badgeOpened, snap.IsOpened ? "مهيأ" : "غير مهيأ", snap.IsOpened);
         var closedThrough = snap.ClosedThroughBusinessDate?.Trim();
@@ -212,7 +214,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
 
     private Panel BuildHeader()
     {
-        var header = AppTheme.CreateCardPanel(new Padding(18, 14, 18, 14));
+        var header = AppTheme.CreateCardPanel(new Padding(18, 6, 18, 6));
         header.Dock = DockStyle.Top;
         header.AutoSize = true;
         header.AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -227,29 +229,21 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
             WrapContents = true,
             BackColor = Color.White,
             RightToLeft = RightToLeft.No,
-            Padding = new Padding(0, 0, 0, 6)
+            Padding = Padding.Empty
         };
         PrepareBadge(_badgeOpened);
         PrepareBadge(_badgeClose);
         _badgeClose.Visible = false;
-        badges.Controls.Add(_badgeOpened);
-        badges.Controls.Add(_badgeClose);
 
         _lblBalanceCaption.Text = "رصيد الصندوق";
         _lblBalanceCaption.Font = AppTheme.FontRegular(10.5f);
         _lblBalanceCaption.ForeColor = AppTheme.TextMuted;
-        _lblBalanceCaption.Dock = DockStyle.Top;
-        _lblBalanceCaption.AutoSize = false;
-        _lblBalanceCaption.Height = Math.Max(28, AppTheme.CaptionHeight(10.5f) - 8);
-        _lblBalanceCaption.TextAlign = ContentAlignment.MiddleRight;
+        _lblBalanceCaption.AutoSize = true;
         _lblBalanceCaption.RightToLeft = RightToLeft.Yes;
 
-        _lblBalance.Font = AppTheme.FontHeading(20f);
+        _lblBalance.Font = AppTheme.FontHeading(17f);
         _lblBalance.ForeColor = AppTheme.TextPrimary;
-        _lblBalance.Dock = DockStyle.Top;
-        _lblBalance.AutoSize = false;
-        _lblBalance.Height = Math.Max(48, AppTheme.CaptionHeight(20f));
-        _lblBalance.TextAlign = ContentAlignment.MiddleRight;
+        _lblBalance.AutoSize = true;
         _lblBalance.RightToLeft = RightToLeft.No;
         _lblBalance.UseCompatibleTextRendering = false;
 
@@ -273,8 +267,12 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
 
         header.Controls.Add(_lblStatus);
         header.Controls.Add(_lblForeign);
-        header.Controls.Add(_lblBalance);
-        header.Controls.Add(_lblBalanceCaption);
+        // One line, from the right: the name, the amount, then the state of the cashbox.
+        foreach (var part in new[] { _lblBalanceCaption, _lblBalance, _badgeOpened, _badgeClose })
+        {
+            part.Anchor = AnchorStyles.None;
+            badges.Controls.Add(part);
+        }
         header.Controls.Add(badges);
         header.Resize += (_, _) => FitStatusWidth();
         return header;
@@ -288,36 +286,47 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = AppTheme.CanvasBg,
-            Padding = new Padding(0, 12, 0, 14),
+            Padding = new Padding(0, 4, 0, 4),
             RightToLeft = RightToLeft.No
         };
 
         var operations = CreateButtonBar();
-        foreach (var btn in new[] { _btnReceipt, _btnPayment, _btnTransfer, _btnCount, _btnClose, _btnReverse })
+        AppTheme.StylePrimaryButton(_btnReceipt, 10f);
+        foreach (var btn in new[] { _btnReceipt, _btnPayment, _btnTransfer, _btnCount, _btnClose, _btnReverse, _btnOpen, _btnExport, _btnPrint })
         {
-            AppTheme.StyleSecondaryButton(btn, 10f);
+            // As wide as their text, so they take one line and the dates fit on the next.
+            if (btn != _btnReceipt)
+            {
+                AppTheme.StyleToolbarButton(btn);
+                btn.MinimumSize = btn.Size = new Size(btn.Width, _btnReceipt.Height);
+            }
             btn.Margin = new Padding(8, 4, 0, 4);
             operations.Controls.Add(btn);
-        }
-        AppTheme.StylePrimaryButton(_btnReceipt, 10f);
-
-        var admin = CreateButtonBar();
-        foreach (var btn in new[] { _btnOpen, _btnExport, _btnPrint })
-        {
-            AppTheme.StyleSecondaryButton(btn, 10f);
-            btn.Margin = new Padding(8, 4, 0, 4);
-            admin.Controls.Add(btn);
         }
         AppTheme.StyleCombo(_box, 10f);
         _box.Width = 280;
         _box.Margin = new Padding(8, 6, 0, 4);
         _box.Visible = false;
-        admin.Controls.Add(_box);
+        operations.Controls.Add(_box);
 
+        // The dates follow the buttons, so they share the last line instead of taking one of their own.
         _period.BackColor = AppTheme.CanvasBg;
-        toolbar.Controls.Add(_period);
-        toolbar.Controls.Add(admin);
+        _period.Dock = DockStyle.None;
+        _period.WrapContents = false;
+        _period.Padding = Padding.Empty;
+        _period.Margin = Padding.Empty;
+        operations.Controls.Add(_period);
         toolbar.Controls.Add(operations);
+
+        // The wrapped lines decide the height; left to size itself the bar kept one line and hid the rest.
+        toolbar.AutoSize = operations.AutoSize = false;
+        void FitLines()
+        {
+            var lines = operations.Controls.Cast<Control>().Where(c => c.Visible).Select(c => c.Bottom + c.Margin.Bottom).DefaultIfEmpty(0).Max();
+            operations.Height = lines + operations.Padding.Bottom;
+            toolbar.Height = operations.Height + toolbar.Padding.Vertical;
+        }
+        operations.Layout += (_, _) => FitLines();
         return toolbar;
     }
 
@@ -359,6 +368,9 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         _btnOpen.StateCommon.Border.Color1 = border;
         _btnOpen.StateCommon.Border.Color2 = border;
         _btnOpen.StateCommon.Content.ShortText.Color1 = emphasize ? AppTheme.PrimaryDark : AppTheme.TextPrimary;
+        _btnOpen.StateNormal.Back.Color1 = _btnOpen.StateNormal.Back.Color2 = back;
+        _btnOpen.StateNormal.Border.Color1 = _btnOpen.StateNormal.Border.Color2 = border;
+        _btnOpen.StateNormal.Content.ShortText.Color1 = emphasize ? AppTheme.PrimaryDark : AppTheme.TextPrimary;
     }
 
     private void AlignStatementColumns()
@@ -441,7 +453,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
         using var dlg = new CashVoucherForm(_services, type, ForeignBox?.Id);
         AppTheme.PolishText(dlg);
         if (dlg.ShowDialog(FindForm()) == DialogResult.OK && dlg.PostedVoucher is not null)
-            ReceiptPrinter.PrintOrPreviewCashVoucher(CashVoucherReceiptDocument.From(dlg.PostedVoucher), _services.CurrentSettings, previewOnly: true, FindForm());
+            ReceiptPrinter.PreviewCashVoucher(CashVoucherReceiptDocument.From(dlg.PostedVoucher), _services.CurrentSettings, FindForm());
         if (dlg.PostedVoucher is not null && _period.Period.To.Date < DateTime.Today)
             _period.Reset();
         RefreshData();

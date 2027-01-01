@@ -62,10 +62,11 @@ public sealed class SaleReturnSchemaTests
             new DatabaseInitializer(factory).Initialize();
 
             using var conn = factory.OpenConnection();
-            Assert.Equal(46L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
+            Assert.Equal(48L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
             Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 16 AND Name = 'SaleReturns';"));
             Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 15 AND Name = 'SaleVoidDetails';"));
-            Assert.Equal(salesColumnsBefore, ColumnNames(conn, "Sales"));
+            Assert.Equal([.. salesColumnsBefore, "DueDate"], ColumnNames(conn, "Sales"));
+            Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM Sales WHERE DueDate IS NULL;"));
             Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM Sales;"));
             Assert.Equal(10_000L, Scalar(conn, "SELECT NetTotalMinor FROM Sales WHERE Id = 'sale-1';"));
             Assert.Equal(4_000L, Scalar(conn, "SELECT PaidAmountMinor FROM Sales WHERE Id = 'sale-1';"));

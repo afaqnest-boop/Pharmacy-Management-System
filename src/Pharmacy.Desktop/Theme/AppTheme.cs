@@ -355,6 +355,10 @@ public static class AppTheme
             MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
     }
 
+    public static readonly Color DisabledBack = Color.FromArgb(226, 232, 240);
+    public static readonly Color DisabledBorder = Color.FromArgb(203, 213, 225);
+    public static readonly Color DisabledText = Color.FromArgb(100, 116, 139);
+
     public static void StylePrimaryButton(KryptonButton btn, float fontSize = 10f)
     {
         StyleSolidButton(btn, Primary, PrimaryDark, Color.White, fontSize);
@@ -396,6 +400,7 @@ public static class AppTheme
         btn.StateTracking.Border.Color1 = Primary;
         btn.StateTracking.Border.Color2 = Primary;
         btn.StateTracking.Content.ShortText.Color1 = PrimaryDark;
+        MuteWhenDisabled(btn);
         btn.HandleCreated += (_, _) => FitButtonWidth(btn);
         FitButtonWidth(btn);
     }
@@ -427,8 +432,21 @@ public static class AppTheme
 
         btn.StatePressed.Back.Color1 = hoverBg;
         btn.StatePressed.Back.Color2 = hoverBg;
+        MuteWhenDisabled(btn);
         btn.HandleCreated += (_, _) => FitButtonWidth(btn);
         FitButtonWidth(btn);
+    }
+
+    /// <summary>Grey fill, border and text, so a button that cannot be pressed never looks ready.</summary>
+    private static void MuteWhenDisabled(KryptonButton btn)
+    {
+        btn.StateDisabled.Back.Color1 = DisabledBack;
+        btn.StateDisabled.Back.Color2 = DisabledBack;
+        btn.StateDisabled.Border.Color1 = DisabledBorder;
+        btn.StateDisabled.Border.Color2 = DisabledBorder;
+        btn.StateDisabled.Content.ShortText.Color1 = DisabledText;
+        btn.StateDisabled.Content.ShortText.Color2 = DisabledText;
+        AlignButtonText(btn.StateDisabled.Content);
     }
 
     private static void CenterButtonLabel(KryptonButton btn)
@@ -491,11 +509,12 @@ public static class AppTheme
         ApplyToolbarState(btn.StateNormal, Color.White, border, fg, font);
         ApplyToolbarState(btn.StateTracking, Color.FromArgb(248, 250, 252), emphasize ? SidebarBg : Primary, emphasize ? SidebarBg : PrimaryDark, font);
         ApplyToolbarState(btn.StatePressed, Color.FromArgb(241, 245, 249), emphasize ? SidebarBg : Primary, fg, font);
-        btn.StateDisabled.Back.Color1 = Color.FromArgb(241, 245, 249);
-        btn.StateDisabled.Back.Color2 = Color.FromArgb(241, 245, 249);
-        btn.StateDisabled.Border.Color1 = Color.FromArgb(226, 232, 240);
-        btn.StateDisabled.Border.Color2 = Color.FromArgb(226, 232, 240);
-        btn.StateDisabled.Content.ShortText.Color1 = TextMuted;
+        btn.StateDisabled.Back.Color1 = DisabledBack;
+        btn.StateDisabled.Back.Color2 = DisabledBack;
+        btn.StateDisabled.Border.Color1 = DisabledBorder;
+        btn.StateDisabled.Border.Color2 = DisabledBorder;
+        btn.StateDisabled.Content.ShortText.Color1 = DisabledText;
+        btn.StateDisabled.Content.ShortText.Color2 = DisabledText;
         btn.StateDisabled.Content.ShortText.Font = font;
         btn.OverrideDefault.Content.ShortText.Color1 = fg;
 
@@ -725,6 +744,9 @@ public static class AppTheme
         txt.StateCommon.Content.Font = font;
         txt.StateCommon.Content.Color1 = TextPrimary;
         txt.StateDisabled.Content.Color1 = TextMuted;
+        // Without its own font the hint falls back to a tiny slanted one that is hard to read in Arabic.
+        txt.CueHint.Font = font;
+        txt.CueHint.Color1 = TextMuted;
         // Symmetric padding insets the inner edit so it cannot cover any border edge.
         txt.StateCommon.Content.Padding = new Padding(12, 8, 12, 8);
         txt.AlwaysActive = false;
@@ -948,6 +970,32 @@ public static class AppTheme
         grid.DefaultCellStyle.SelectionForeColor = TextPrimary;
         grid.StateCommon.DataCell.Content.TextH = PaletteRelativeAlign.Near;
         grid.StateCommon.HeaderColumn.Content.TextH = PaletteRelativeAlign.Near;
+        // Columns made from bound fields take the field name, which cannot hold a space.
+        grid.ColumnAdded += (_, e) =>
+        {
+            if (e.Column.HeaderText.Contains('_'))
+                e.Column.HeaderText = e.Column.HeaderText.Replace('_', ' ');
+        };
+        // Every table copies the same way. Added on first use, when a screen with its own menu has already set it.
+        // (Krypton tables do not raise HandleCreated.)
+        void OfferCopy(object? sender, EventArgs e)
+        {
+            grid.Enter -= OfferCopy;
+            grid.MouseEnter -= OfferCopy;
+            if (grid.ContextMenuStrip is null)
+                Controls.GridCopyHelper.Attach(grid);
+        }
+        grid.Enter += OfferCopy;
+        grid.MouseEnter += OfferCopy;
+    }
+
+    /// <summary>Esc closes a window that has no cancel button to point at.</summary>
+    public static void CloseOnEscape(Form form)
+    {
+        var escape = new Button();
+        escape.Click += (_, _) => form.Close();
+        form.CancelButton = escape;
+        form.Disposed += (_, _) => escape.Dispose();
     }
 
     /// <summary>
@@ -1037,6 +1085,7 @@ public static class AppTheme
     /// </summary>
     public static void UseHorizontalGridScroll(DataGridView grid)
     {
+        Controls.GridRowFollower.Attach(grid);
         HorizontalOnlyGrids.AddOrUpdate(grid, HorizontalOnlyGrids);
         grid.ScrollBars = ScrollBars.Horizontal;
     }
@@ -1082,6 +1131,30 @@ public static class AppTheme
         {
             Padding = padding ?? new Padding(16)
         };
+    }
+
+    /// <summary>One-line figure above a list: the name on the right and its value beside it, so the list keeps the height.</summary>
+    public static (Panel Card, Label ValueLabel) CreateKpiStrip(string title)
+    {
+        var titleFont = FontRegular(10.5f);
+        var valueFont = FontHeading(13f);
+        var card = CreateCardPanel(new Padding(12, 4, 24, 4));
+        card.Height = GlyphHeight(valueFont) + 20;
+        card.Paint += (_, e) =>
+        {
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using var brush = new SolidBrush(Primary);
+            e.Graphics.FillRectangle(brush, new Rectangle(card.Width - 14, 10, 4, Math.Max(8, card.Height - 20)));
+        };
+        var value = new Label { Text = "0", Font = valueFont, ForeColor = TextPrimary, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, UseCompatibleTextRendering = false };
+        var name = new Label
+        {
+            Text = title, Font = titleFont, ForeColor = TextMuted, Dock = DockStyle.Right, TextAlign = ContentAlignment.MiddleRight,
+            UseCompatibleTextRendering = false, Width = TextRenderer.MeasureText(title, titleFont).Width + 20
+        };
+        card.Controls.Add(value);
+        card.Controls.Add(name);
+        return (card, value);
     }
 
     public static (Panel Card, Label ValueLabel, Label SubLabel) CreateKpiCard(string title, string initialValue, string subtitle, Color accentColor)

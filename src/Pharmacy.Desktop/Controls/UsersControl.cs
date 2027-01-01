@@ -135,6 +135,7 @@ public sealed class UsersControl : UserControl, IRefreshableScreen
             BackColor = Color.White
         };
         AppTheme.StyleTextBox(_txtSearch);
+        AppShortcuts.MarkSearch(_txtSearch);
         _txtSearch.Dock = DockStyle.Top;
         _txtSearch.RightToLeft = RightToLeft.Yes;
         _txtSearch.Height = AppTheme.InputHeight();

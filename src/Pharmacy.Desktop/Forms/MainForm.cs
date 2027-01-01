@@ -456,6 +456,7 @@ public sealed partial class MainForm : Form
             RightToLeft = RightToLeft.No
         };
         _helpHost.Controls.Add(_btnHelp);
+        _statusTip.SetToolTip(_btnHelp, "المساعدة واختصارات لوحة المفاتيح (F1)");
         _bell = new NotificationBell { Name = "notification_bell" };
         _bell.Click += (_, _) => ShowNotificationPopup();
         _statusTip.SetToolTip(_bell, "الإشعارات");
@@ -844,7 +845,7 @@ public sealed partial class MainForm : Form
 
         (_lblPageTitle.Text, _lblPageSubtitle.Text) = key switch
         {
-            "dashboard" => ("لوحة التحكم", "ابحث في كل سجلات الصيدلية"),
+            "dashboard" => ("لوحة التحكم", "البحث في كل السجلات وأرقام اليوم"),
             "pos" => ("نقطة البيع", "مسح الباركود أو البحث عن الدواء"),
             "sales-log" => ("سجل المبيعات", "البحث في الفواتير وعرض تفاصيلها وإعادة طباعتها"),
             "quick-return" => ("مرتجع سريع", "إرجاع أصناف مدفوعة بالكامل مع خصم دين اختياري"),
@@ -966,6 +967,17 @@ public sealed partial class MainForm : Form
 
         var file = new ToolStripMenuItem("ملف") { Font = font };
         var exit = new ToolStripMenuItem("خروج") { Font = font };
+        foreach (var (text, keys, shown) in new[]
+                 {
+                     ("جديد", Keys.Control | Keys.N, "Ctrl+N"), ("حفظ", Keys.Control | Keys.S, "Ctrl+S"), ("طباعة", Keys.Control | Keys.P, "Ctrl+P"),
+                     ("تصدير", Keys.Control | Keys.E, "Ctrl+E"), ("تحديث البيانات", Keys.F5, "F5")
+                 })
+        {
+            var command = new ToolStripMenuItem(text) { Font = font, ShortcutKeyDisplayString = shown };
+            command.Click += (_, _) => RunShortcut(keys);
+            file.DropDownItems.Add(command);
+        }
+        file.DropDownItems.Add(new ToolStripSeparator());
         exit.Click += (_, _) =>
         {
             var answer = KryptonMessageBox.Show(this,
@@ -987,6 +999,8 @@ public sealed partial class MainForm : Form
                 if (!_navItems.TryGetValue(key, out var nav))
                     continue;
                 var item = new ToolStripMenuItem(nav.Label) { Font = font, Tag = key };
+                if (AppShortcuts.Screens.FirstOrDefault(s => s.Key == key) is { Key: not null } shortcut)
+                    item.ShortcutKeyDisplayString = $"Alt+{shortcut.Digit}";
                 item.Click += (_, _) => NavigateTo(key);
                 group.DropDownItems.Add(item);
                 _menuItems[key] = item;
@@ -1000,8 +1014,12 @@ public sealed partial class MainForm : Form
 
         var view = new ToolStripMenuItem("عرض") { Font = font };
         _menuToggleSidebar = new ToolStripMenuItem("إخفاء القائمة الجانبية") { Font = font, Name = "menu_toggle_sidebar" };
+        _menuToggleSidebar.ShortcutKeyDisplayString = "Ctrl+B";
         _menuToggleSidebar.Click += (_, _) => ToggleSidebar();
         view.DropDownItems.Add(_menuToggleSidebar);
+        var shortcuts = new ToolStripMenuItem("اختصارات لوحة المفاتيح") { Font = font, ShortcutKeyDisplayString = "F1" };
+        shortcuts.Click += (_, _) => ShowHelp();
+        view.DropDownItems.Add(shortcuts);
         view.DropDown.RightToLeft = RightToLeft.Yes;
         menu.Items.Add(view);
 
@@ -1263,14 +1281,90 @@ public sealed partial class MainForm : Form
             ? "صيدلية الشفاء"
             : _services.CurrentSettings.PharmacyName;
 
-    private void ShowHelp()
+    private void ShowHelp() => ShortcutsForm.Open(this);
+
+    /// <summary>True when the key was used.</summary>
+    private bool RunShortcut(Keys keyData)
     {
-        KryptonMessageBox.Show(this,
-            $"{PharmacyName()}\nنظام إدارة الصيدلية\n\nامسح الباركود أو ابحث عن الدواء في نقطة البيع.\nالمشتريات تحدّث المخزون، والتقارير تغطي أي فترة.\nالتطبيق يعمل دون إنترنت ويُزامن العمليات عند عودة الاتصال.",
-            "مساعدة",
-            KryptonMessageBoxButtons.OK,
-            KryptonMessageBoxIcon.Information);
+        if (keyData == Keys.F1)
+        {
+            ShowHelp();
+            return true;
+        }
+        if (AppShortcuts.ScreenFor(keyData) is { } screenKey)
+        {
+            if (CanOpenNav(screenKey))
+                NavigateTo(screenKey);
+            return true;
+        }
+        if (!_screens.TryGetValue(_activeKey, out var screen))
+            return false;
+        if (keyData == Keys.F5)
+        {
+            RefreshScreen(screen);
+            return true;
+        }
+        // The sale is saved by F9, which first takes the quantity being typed.
+        if (keyData == (Keys.Control | Keys.S) && screen is PosControl pos)
+            return pos.HandleShortcut(Keys.F9);
+
+        var result = keyData == (Keys.Control | Keys.S)
+            ? AppShortcuts.Press(screen, ShortcutKind.Save)
+            : AppShortcuts.Handle(screen, keyData) ?? AppShortcuts.HandleRow(screen, keyData);
+        switch (result)
+        {
+            case null:
+                return false;
+            case ShortcutResult.Missing when keyData == (Keys.Control | Keys.F):
+                ShowSearch();
+                break;
+            case ShortcutResult.Missing when AppShortcuts.IsOnce(keyData):
+                ShowNote("هذا الاختصار غير متاح في هذه الشاشة");
+                break;
+            case ShortcutResult.Disabled when AppShortcuts.IsOnce(keyData) || keyData == Keys.F2:
+                ShowNote("هذا الأمر غير متاح الآن، وقد يلزم تحديد صف من الجدول أولاً");
+                break;
+        }
+        return true;
     }
+
+    private void RefreshScreen(UserControl screen)
+    {
+        // Reading these again would drop what is typed and not saved yet.
+        if (screen is InventoryCountControl or CustomerDebtCollectionControl or PurchasesControl { EntryOpen: true } or SettingsControl { HasUnsavedChanges: true })
+        {
+            ShowNote("لم يُحدَّث حتى لا يضيع ما كتبته ولم تحفظه");
+            return;
+        }
+        if (screen is not IRefreshableScreen refreshable)
+            return;
+        refreshable.RefreshData();
+        ShowNote("تم تحديث البيانات");
+    }
+
+    private System.Windows.Forms.Timer? _noteTimer;
+
+    /// <summary>A few seconds in the status bar, so that a key that cannot work now is not silent.</summary>
+    private void ShowNote(string text)
+    {
+        if (_noteTimer is null)
+        {
+            _noteTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+            _noteTimer.Tick += (_, _) =>
+            {
+                _noteTimer.Stop();
+                UpdateSyncStatus(_services.SyncCoordinator.GetCurrentStatus());
+            };
+            Disposed += (_, _) => _noteTimer.Dispose();
+        }
+        _noteTimer.Stop();
+        _statusFullText = text;
+        _lblStatus.ForeColor = AppTheme.TextPrimary;
+        LayoutChrome();
+        _noteTimer.Start();
+    }
+
+    public string StatusTextForTests => _statusFullText ?? "";
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
@@ -1289,6 +1383,11 @@ public sealed partial class MainForm : Form
             if (pos.HandleShortcut(keyData))
                 return true;
         }
+        // Bit 30: the key is being held down.
+        if ((msg.LParam.ToInt64() & (1L << 30)) != 0 && AppShortcuts.IsOnce(keyData))
+            return true;
+        if (RunShortcut(keyData))
+            return true;
         return base.ProcessCmdKey(ref msg, keyData);
     }
 

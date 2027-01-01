@@ -159,6 +159,7 @@ public sealed class CustomerDebtCollectionControl : UserControl, IRefreshableScr
         _txtSearch.RightToLeft = RightToLeft.Yes;
         // Placeholder: regular weight, muted, reading edge on the right, clear of the rounded border.
         _txtSearch.CueHint.CueHintText = "ابحث باسم العميل أو الهاتف أو الرمز";
+        AppShortcuts.MarkSearch(_txtSearch);
         _txtSearch.CueHint.Font = AppTheme.FontRegular(10.5f);
         _txtSearch.CueHint.Color1 = AppTheme.TextMuted;
         _txtSearch.CueHint.TextH = PaletteRelativeAlign.Near;

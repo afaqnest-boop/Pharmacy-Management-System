@@ -126,7 +126,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _txtAddress.CueHint.Font = _txtPhone.CueHint.Font = AppTheme.FontRegular(10.5f);
 
         _cmbPaperFormat.DropDownStyle = ComboBoxStyle.DropDownList;
-        _cmbPaperFormat.Items.AddRange(["إيصال حراري 80 مم", "فاتورة مختصرة على ورق A5"]);
+        _cmbPaperFormat.Items.AddRange(["إيصال حراري 80 مم", "ورق A5", "ورق A4"]);
         StyleSettingsCombo(_cmbPaperFormat);
 
         _cmbPrinter.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -137,7 +137,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _numDiscountAlert.Maximum = SaleAlertRules.MaxDiscountAlertPercent;
         _numDiscountAlert.Value = SaleAlertRules.DefaultDiscountAlertPercent;
         AppTheme.StyleNumericField(_numDiscountAlert);
-        _numDiscountAlert.AccessibleName = "حد تنبيه الخصم بالنسبة المئوية";
+        _numDiscountAlert.AccessibleName = "حد تنبيه الخصم بالنسبة المئوية، ولا يتجاوزه الكاشير إلا بموافقة المدير";
 
         _numExpiryAlertDays.DecimalPlaces = 0;
         _numExpiryAlertDays.Minimum = 1;
@@ -182,9 +182,9 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         AddTableField(table, "العنوان", _txtAddress, 0, 1, captionH, fieldH);
         AddTableField(table, "العملة *", _currency, 1, 1, captionH, fieldH);
         AddTableField(table, "رسالة أسفل الفاتورة", _txtFooter, 0, 2, captionH, fieldH);
-        AddTableField(table, "حجم ورق الفاتورة المختصرة", _cmbPaperFormat, 1, 2, captionH, fieldH);
+        AddTableField(table, "ورق إيصالات البيع ومرتجعها", _cmbPaperFormat, 1, 2, captionH, fieldH);
         AddTableField(table, "الطابعة (الافتراضي: طابعة ويندوز الافتراضية)", _cmbPrinter, 0, 3, captionH, fieldH);
-        AddTableField(table, "تنبيه الخصم إذا تجاوز (%)", _numDiscountAlert, 1, 3, captionH, fieldH);
+        AddTableField(table, "تنبيه الخصم وسقف الكاشير (%)", _numDiscountAlert, 1, 3, captionH, fieldH);
         AddTableField(table, "تنبيه قرب انتهاء الصلاحية قبل (يوم)", _numExpiryAlertDays, 0, 4, captionH, fieldH);
         AddTableField(table, "عند تجاوز حد ائتمان العميل", _cmbCreditLimitMode, 1, 4, captionH, fieldH);
         AddTableField(table, "أقصى بيع فوق الرصيد للدواء (حبة، 0 = منع)", _numMaxShortage, 0, 5, captionH, fieldH);
@@ -926,7 +926,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
         _txtAddress.Text = s.Address;
         _currency.Load(s.CustomCurrencies, s.CurrencySymbol);
         _txtFooter.Text = s.ReceiptFooter;
-        _cmbPaperFormat.SelectedIndex = s.PrinterFormat == PrinterFormats.A5 ? 1 : 0;
+        _cmbPaperFormat.SelectedIndex = s.PrinterFormat switch { PrinterFormats.A5 => 1, PrinterFormats.A4 => 2, _ => 0 };
 
         _cmbPrinter.Items.Clear();
         _cmbPrinter.Items.Add("(طابعة ويندوز الافتراضية تلقائياً)");
@@ -1054,7 +1054,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             s.CurrencySymbol = _currency.SelectedSymbol;
             s.CustomCurrencies = _currency.CustomCurrencies;
             s.ReceiptFooter = _txtFooter.Text.Trim();
-            s.PrinterFormat = _cmbPaperFormat.SelectedIndex == 1 ? PrinterFormats.A5 : PrinterFormats.Thermal80mm;
+            s.PrinterFormat = _cmbPaperFormat.SelectedIndex switch { 1 => PrinterFormats.A5, 2 => PrinterFormats.A4, _ => PrinterFormats.Thermal80mm };
             s.PrinterName = _cmbPrinter.SelectedIndex <= 0 ? string.Empty : (_cmbPrinter.SelectedItem?.ToString() ?? string.Empty);
             s.CloudBaseUrl = _txtCloudUrl.Text.Trim();
             s.CloudApiToken = ResolveCloudTokenForSave();

@@ -32,8 +32,8 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
     private readonly Panel _sortBox;
     private readonly Label _empty;
     private readonly KryptonButton _btnDetails = new() { Text = "تفاصيل" };
-    private readonly KryptonButton _btnPrint = new() { Text = "إعادة طباعة" };
-    private readonly KryptonButton _btnPrintLog = new() { Text = "طباعة السجل" };
+    private readonly KryptonButton _btnPrint = new KryptonButton { Text = "إعادة طباعة" }.AsPrint();
+    private readonly KryptonButton _btnPrintLog = new KryptonButton { Text = "طباعة السجل" }.AsPrint();
     private readonly KryptonButton _btnPrev = new() { Text = "السابق" };
     private readonly KryptonButton _btnNext = new() { Text = "التالي" };
     private readonly Label _pager;
@@ -89,7 +89,8 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
         _to = CreateDate(today);
 
         AppTheme.StyleTextBox(_search, FontSize);
-        _search.CueHint.CueHintText = "رقم الفاتورة، المرتجع، أو العميل/رمزه";
+        _search.CueHint.CueHintText = "فاتورة، مرتجع، أو عميل";
+        AppShortcuts.MarkSearch(_search);
         _search.RightToLeft = RightToLeft.Yes;
         _search.StateCommon.Content.Padding = new Padding(6, 8, 6, 8);
         _search.CueHint.Padding = new Padding(2, 0, 2, 0);
@@ -329,6 +330,16 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
             _rangeInitialized = true;
             ApplyDefaultRange();
         }
+        Search();
+    }
+
+    /// <summary>Every invoice of today, without a filter left from before.</summary>
+    public void ShowToday()
+    {
+        _rangeInitialized = true;
+        _search.Text = "";
+        _status.SelectedIndex = 0;
+        _from.Value = _to.Value = DateTime.Today;
         Search();
     }
 
@@ -673,7 +684,7 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
             return;
         }
 
-        var printed = ReceiptPrinter.PrintOrPreview(fresh, _services.CurrentSettings, previewOnly: false, owner: FindForm());
+        var printed = ReceiptPrinter.Preview(fresh, _services.CurrentSettings, owner: FindForm());
         _services.LogReprint(fresh.InvoiceNumber, printed);
     }
 

@@ -36,6 +36,8 @@ public sealed class PurchaseReturnRecord
     public long RefundMinor { get; set; }
     public string? RefundCurrencyCode { get; set; }
     public long? RefundForeignMinor { get; set; }
+    /// <summary>Handed over at the return itself out of a refund kept as credit, in the invoice currency.</summary>
+    public long ReceivedNowMinor { get; set; }
     public string? RefundMethod { get; set; }
     public string? FinancialAccountId { get; set; }
     public string? FinancialAccountCode { get; set; }

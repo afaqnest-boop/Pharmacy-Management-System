@@ -99,6 +99,8 @@ public sealed class InventoryCountStartDialog : KryptonForm
         };
         _footer.Controls.Add(_ok);
         _footer.Controls.Add(_cancel);
+        AcceptButton = _ok;
+        CancelButton = _cancel;
         _footer.Resize += (_, _) => LayoutFooter();
         _footer.Paint += (_, e) =>
         {

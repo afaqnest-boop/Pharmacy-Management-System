@@ -77,6 +77,7 @@ public sealed class InventoryReportsControl : UserControl, IRefreshableScreen
         Padding = new Padding(16);
 
         AppTheme.StyleTextBox(_txtSearch);
+        AppShortcuts.MarkSearch(_txtSearch);
         _txtSearch.CueHint.CueHintText = "الاسم أو الرمز أو الباركود أو التشغيلة أو رقم المستند";
         _txtSearch.RightToLeft = RightToLeft.Yes;
         _txtSearch.AccessibleName = "بحث";
@@ -137,7 +138,7 @@ public sealed class InventoryReportsControl : UserControl, IRefreshableScreen
             part.VisibleChanged += (_, _) => FitFilterCard();
         }
 
-        _btnPrint = PopupStyle.Button("طباعة التقرير", Print, primary: true);
+        _btnPrint = PopupStyle.PrintButton("طباعة التقرير", Print);
         _btnExport = PopupStyle.Button("تصدير جدول", Export);
         _btnOpen = PopupStyle.Button("فتح السجل", OpenSelected);
         _btnMedicine = PopupStyle.Button("الدواء في المخزون", () => Open(medicine: true));

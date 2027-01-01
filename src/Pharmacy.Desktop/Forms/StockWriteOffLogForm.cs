@@ -32,6 +32,7 @@ public sealed class StockWriteOffLogForm : KryptonForm
         AppTheme.ConfigureRtlForm(this);
         RightToLeftLayout = false;
         AppTheme.ApplyFormHeader(this, lightChrome: true);
+        AppTheme.CloseOnEscape(this);
 
         AppTheme.StyleDataGrid(_grid);
         PurchasesControl.ApplyGridRtlAlignment(_grid);
@@ -58,7 +59,7 @@ public sealed class StockWriteOffLogForm : KryptonForm
         };
         PopupStyle.AutoHeight(_lblSummary);
 
-        _btnPrint = PopupStyle.Button("طباعة", () => ReportExportHelper.PrintLog(this, _grid, _pager!, "سجل الإتلاف",
+        _btnPrint = PopupStyle.PrintButton("طباعة", () => ReportExportHelper.PrintLog(this, _grid, _pager!, "سجل الإتلاف",
             $"الفترة {_period!.Period.Describe()} - {_services.CurrentSettings.PharmacyName}", _services.PrintContext));
         _period = new DateRangeFilter("الكل", _btnPrint);
         _period.SetStart(_all.Select(r => r.OccurredAtUtc));

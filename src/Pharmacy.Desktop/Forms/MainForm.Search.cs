@@ -42,9 +42,43 @@ public sealed partial class MainForm
 
     private DashboardControl CreateDashboard()
     {
-        var dashboard = new DashboardControl(SearchAsync);
+        var dashboard = new DashboardControl(SearchAsync, DashboardFigures);
         dashboard.ResultChosen += result => BeginInvoke(() => OpenSearchResult(result));
         return dashboard;
+    }
+
+    /// <summary>Each figure only for those who may open what it counts: sales totals with the reports, stock with the inventory.</summary>
+    private IReadOnlyList<DashboardFigure> DashboardFigures()
+    {
+        var figures = new List<DashboardFigure>();
+        // The stored account too: a permission taken away while its owner is signed in hides the card at the next refresh.
+        var stored = _services.CurrentUser is { } signedIn ? _services.Users.GetById(signedIn.Id) : null;
+        if (AccessPolicy.SeesTodaySales(_services.CurrentUser) && AccessPolicy.SeesTodaySales(stored))
+        {
+            var day = _services.Reports.GetDashboardSummary();
+            var currency = _services.CurrentSettings.CurrencySymbol;
+            var invoices = day.TodaySalesCount == 0 ? "لا فواتير بعد" : $"عدد الفواتير: {day.TodaySalesCount}";
+            figures.Add(new("sales", "مبيعات اليوم", Money.Format(day.TodaySalesMinor, currency),
+                day.TodayMerchandiseCreditMinor > 0 ? $"{invoices} · بعد خصم المرتجع" : invoices,
+                () => OpenFigure<SalesHistoryPanel>(AppNavKeys.SalesLog, log => log.ShowToday())));
+        }
+        if (CanOpenNav(AppNavKeys.Inventory) && AccessPolicy.CanOpen(stored, AppNavKeys.Inventory))
+        {
+            var (shortages, empty, expiring) = InventoryControl.CountAlerts(_services);
+            figures.Add(new("shortages", "النواقص", shortages.ToString(),
+                shortages == 0 ? "كل الأدوية فوق حدها الأدنى" : empty == 0 ? "وصلت إلى حدها الأدنى" : $"نفد منها تماماً: {empty}",
+                () => OpenFigure<InventoryControl>(AppNavKeys.Inventory, inventory => inventory.ShowShortages())));
+            figures.Add(new("expiry", "قريبة الانتهاء", expiring.ToString(), $"خلال {_services.CurrentSettings.ExpiryAlertDays} يوماً",
+                () => OpenFigure<InventoryControl>(AppNavKeys.Inventory, inventory => inventory.ShowNearExpiry())));
+        }
+        return figures;
+    }
+
+    private void OpenFigure<T>(string key, Action<T> show) where T : UserControl
+    {
+        NavigateTo(key);
+        if (_activeKey == key && _screens.GetValueOrDefault(key) is T screen)
+            show(screen);
     }
 
     private void OpenSearchResult(GlobalSearchResult result)

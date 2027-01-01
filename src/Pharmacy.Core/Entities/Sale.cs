@@ -60,6 +60,8 @@ public sealed class Sale
     /// <summary>What was received in foreign currencies, for receipts and details. Null when all payments were in the base currency.</summary>
     public string? ForeignPaidText { get; set; }
     public string? ClientRequestId { get; set; }
+    /// <summary>Day (yyyy-MM-dd) the customer agreed to pay the rest. Null when none was agreed or nothing was left.</summary>
+    public string? DueDate { get; set; }
     public string Status { get; set; } = SaleStatuses.Completed;
     public string CashierUserId { get; set; } = string.Empty;
     public string? CashierCode { get; set; }
@@ -98,6 +100,8 @@ public sealed class SaleCheckoutRequest
     public string? CustomerName { get; set; }
     public long DiscountMinor { get; set; }
     public string? DiscountReason { get; set; }
+    /// <summary>Manager who approved a discount above the limit, when the cashier may not give it alone.</summary>
+    public string? DiscountApprovedByUserId { get; set; }
     /// <summary>Cash tendered / amount received at checkout. May exceed net for change.</summary>
     public long PaidAmountMinor { get; set; }
     public string PaymentMethod { get; set; } = PaymentMethods.Cash;
@@ -108,6 +112,8 @@ public sealed class SaleCheckoutRequest
     public string CashierUserId { get; set; } = string.Empty;
     public string? ClientRequestId { get; set; }
     public DateTime? SaleDateUtcOverride { get; set; }
+    /// <summary>Optional. Kept only when the customer still owes something.</summary>
+    public DateTime? DueDate { get; set; }
     public List<SaleCheckoutItemRequest> Items { get; set; } = [];
 }
 

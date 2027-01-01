@@ -46,6 +46,7 @@ public static class UserRoles
     public const string Warehouse = "Warehouse";
     public const string Purchasing = "Purchasing";
     public const string DebtCollector = "DebtCollector";
+    public const string Accountant = "Accountant";
     public const string AssistantManager = "AssistantManager";
 
     /// <summary>In the order the manager chooses from. What each may do is in <c>OperationAuthorization</c>.</summary>
@@ -55,6 +56,7 @@ public static class UserRoles
         (Warehouse, "أمين مخازن"),
         (Purchasing, "موظف مشتريات"),
         (DebtCollector, "محصّل ديون"),
+        (Accountant, "محاسب"),
         (AssistantManager, "مدير ثانوي"),
         (Admin, "مدير النظام")
     ];
@@ -79,7 +81,7 @@ public static class AppNavKeys
     public const string InventoryCount = "inventory-count";
     /// <summary>Sales beyond the book stock. Granted by the manager only; no other role has it by default.</summary>
     public const string SaleShortages = "sale-shortages";
-    /// <summary>Shows purchase costs, so it follows the permission of the reports screen.</summary>
+    /// <summary>Shows purchase costs, so no role but the managers and the accountant has it by default.</summary>
     public const string InventoryReports = "inventory-reports";
     public const string Customers = "customers";
     public const string Purchases = "purchases";
@@ -88,7 +90,7 @@ public static class AppNavKeys
     public const string Cashbox = "cashbox";
     /// <summary>The cashier's own shift. Follows the activation by the manager, not a stored tab.</summary>
     public const string MyShift = "my-shift";
-    /// <summary>Cashier boxes, assignments, handover approval and shift reports. Manager only.</summary>
+    /// <summary>Cashier boxes, assignments, handover approval and shift reports. Only the manager has it by default.</summary>
     public const string CashierBoxes = "cashier-boxes";
     public const string Reports = "reports";
     public const string Accounting = "accounting";
@@ -96,6 +98,8 @@ public static class AppNavKeys
     public const string Settings = "settings";
     /// <summary>A permission without a screen: the bell, the alerts and the notifications in search.</summary>
     public const string Notifications = "notifications";
+    /// <summary>A permission without a screen: today's sales on the dashboard, for someone who may not open the reports.</summary>
+    public const string TodaySales = "today-sales";
 
     /// <summary>
     /// Canonical sidebar / permissions order (top→bottom): pinned → sales → customers/cash → inventory → purchasing → admin.
@@ -127,7 +131,7 @@ public static class AppNavKeys
 
     /// <summary>Everything a user can be granted: the screens, then the permissions that are not screens.</summary>
     public static readonly (string Key, string Title)[] Permissions =
-        [.. All.Where(x => x.Key != MyShift), (Notifications, "الإشعارات")];
+        [.. All.Where(x => x.Key != MyShift), (Notifications, "الإشعارات"), (TodaySales, "بطاقة مبيعات اليوم")];
 
     /// <summary>Always visible above the collapsible sections.</summary>
     public static readonly string[] PinnedKeys = [Dashboard, Pos];
@@ -150,6 +154,9 @@ public static class AppNavKeys
     public static readonly string[] WarehouseDefaults = [Dashboard, Inventory, InventoryCount, Notifications];
     public static readonly string[] PurchasingDefaults = [Dashboard, Purchases, PurchaseReturn, Suppliers, Notifications];
     public static readonly string[] DebtCollectorDefaults = [Dashboard, DebtCollection, Cashbox, Notifications];
+    /// <summary>Money and figures. Cashier boxes are left for the manager to grant.</summary>
+    public static readonly string[] AccountantDefaults =
+        [Dashboard, SalesLog, ReturnsLog, Customers, DebtCollection, Cashbox, InventoryReports, Suppliers, Reports, Accounting, Notifications, TodaySales];
     public static readonly string[] AssistantManagerDefaults = AdminDefaults.Except([SaleShortages, CashierBoxes, Accounting, Users, Settings]).ToArray();
 
     public static string[] DefaultsForRole(string? role) => UserRoles.Normalize(role) switch
@@ -159,6 +166,7 @@ public static class AppNavKeys
         UserRoles.Warehouse => WarehouseDefaults,
         UserRoles.Purchasing => PurchasingDefaults,
         UserRoles.DebtCollector => DebtCollectorDefaults,
+        UserRoles.Accountant => AccountantDefaults,
         _ => CashierDefaults
     };
 
@@ -222,6 +230,7 @@ public static class PrinterFormats
 {
     public const string Thermal80mm = "Thermal80mm";
     public const string A5 = "A5";
+    public const string A4 = "A4";
 }
 
 public sealed class PharmacySettings

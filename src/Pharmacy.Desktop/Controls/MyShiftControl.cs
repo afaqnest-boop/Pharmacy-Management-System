@@ -33,7 +33,7 @@ public sealed class MyShiftControl : UserControl, IRefreshableScreen
         _open = PopupStyle.Button("فتح وردية", OpenShift, primary: true);
         _close = PopupStyle.Button("إغلاق الوردية وتسليم النقد", CloseShift, primary: true);
         _correct = PopupStyle.Button("تصحيح سند أعاده المدير", CorrectVoucher, primary: true);
-        _details = PopupStyle.Button("تفاصيل وطباعة", () =>
+        _details = PopupStyle.PrintButton("تفاصيل وطباعة", () =>
         {
             CashierUi.OpenShift(this, _services, _desk.OpenShift?.Id);
             RefreshData();
@@ -136,7 +136,7 @@ public sealed class MyShiftControl : UserControl, IRefreshableScreen
                 return;
             if (AppTheme.ShowRtlMessage(FindForm(), $"أُرسل سند التسليم {shift.Handover!.VoucherNumber} إلى المدير. هل تريد طباعته؟", "سند التسليم",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
-                ReceiptPrinter.PrintOrPreview(PrintDocuments.Handover(shift, shift.Handover, _services.PrintContext), previewOnly: true, FindForm());
+                ReceiptPrinter.Preview(PrintDocuments.Handover(shift, shift.Handover, _services.PrintContext), FindForm());
         }
     }
 }

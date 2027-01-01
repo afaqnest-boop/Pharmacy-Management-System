@@ -156,6 +156,12 @@ public sealed class GlobalSearchPanel : UserControl
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr showWhenFocused, string text);
 
+    /// <summary>The search box moved, or changed between waiting alone and showing results under it.</summary>
+    public event Action? Arranged;
+
+    /// <summary>The box while nothing is typed; null while results are shown.</summary>
+    public Rectangle? IdleBox => _page && _text.TextLength == 0 ? _column.Bounds : null;
+
     public bool IsSearching => _pending || _running is not null;
 
     /// <summary>On the page: the box alone in the upper middle, or at the top with the results under it.</summary>
@@ -170,6 +176,7 @@ public sealed class GlobalSearchPanel : UserControl
         _column.Bounds = idle
             ? new Rectangle(left, Math.Max(0, (ClientSize.Height - _header.Height) * 2 / 5), width, _header.Height)
             : new Rectangle(left, 8, width, Math.Max(_header.Height, ClientSize.Height - 16));
+        Arranged?.Invoke();
     }
 
     protected override void OnSizeChanged(EventArgs e)

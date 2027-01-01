@@ -52,6 +52,7 @@ public class FieldsForm : KryptonForm
         _cancel.DialogResult = DialogResult.Cancel;
         _footer.Controls.AddRange([_cancel, _save]);
         CancelButton = _cancel;
+        AcceptButton = _save;
 
         var host = AppTheme.ClientHost(this);
         _error.Font = AppTheme.FontBold(10.5f);
@@ -113,6 +114,8 @@ public class FieldsForm : KryptonForm
         if (tall)
         {
             input.Multiline = true;
+            // Enter starts a new line in long notes; everywhere else it saves.
+            input.AcceptsReturn = true;
             input.Height = 70;
         }
         AddField(caption, input);

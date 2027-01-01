@@ -214,6 +214,7 @@ public sealed class PurchaseReturnForm : KryptonForm
         AppTheme.StylePrimaryButton(_btnPost, 10.5f);
         _btnPost.Enabled = CanPost;
         _btnPost.Click += (_, _) => Post();
+        AppTheme.CloseOnEscape(this);
         var fields = BuildFields();
 
         var host = AppTheme.ClientHost(this);
@@ -280,7 +281,7 @@ public sealed class PurchaseReturnForm : KryptonForm
         _refundCaptions =
         [
             Field("طريقة رد المبلغ", _cmbMethod, 2),
-            Field($"المستلم الآن ({InvoiceSymbol})", _numReceived, 1),
+            Field(PopupStyle.Rtl($"المستلم الآن ({InvoiceSymbol})"), _numReceived, 1),
             Field("الحساب المالي", _cmbAccount, 0)
         ];
         // Takes the place of both boxes: a locked empty one only looks broken.
@@ -441,9 +442,10 @@ public sealed class PurchaseReturnForm : KryptonForm
             _receivedEdited = false;
         var full = Money.ToDecimal(_nativeRefundMinor);
         _fillingReceived = true;
-        if (!_receivedEdited || _numReceived.Value > full)
-            _numReceived.Value = full;
+        // The limit first: it also lowers an amount typed for a larger refund.
         _numReceived.Maximum = full;
+        if (!_receivedEdited)
+            _numReceived.Value = full;
         _fillingReceived = false;
     }
 
@@ -546,7 +548,7 @@ public sealed class PurchaseReturnForm : KryptonForm
                 var print = AppTheme.ShowRtlMessage(this, "طباعة سند مرتجع المشتريات؟", "سند مرتجع مشتريات",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
                 if (print && PostedReceipt is not null)
-                    ReceiptPrinter.PrintOrPreviewPurchaseReturn(PostedReceipt, _services.CurrentSettings, owner: this);
+                    ReceiptPrinter.PreviewPurchaseReturn(PostedReceipt, _services.CurrentSettings, owner: this);
             }
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)

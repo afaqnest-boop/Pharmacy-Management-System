@@ -78,16 +78,18 @@ public sealed class FinancialAccountsTests
     }
 
     [Fact]
-    public void NonAdmin_OrWithoutAccountingTab_IsDenied()
+    public void WithoutTheAccountingTab_IsDenied_AndWithItAnyRoleMayRead()
     {
         using var fx = new TestDatabaseFixture();
         var service = Service(fx);
-        var cashier = new User { Role = UserRoles.Cashier, AllowedTabs = AppNavKeys.Accounting, IsActive = true };
+        var cashier = new User { Role = UserRoles.Cashier, AllowedTabs = AppNavKeys.Pos, IsActive = true };
         var adminWithoutTab = new User { Role = UserRoles.Admin, AllowedTabs = AppNavKeys.Pos, IsActive = true };
 
         Assert.ThrowsAny<Exception>(() => service.List(cashier));
         Assert.ThrowsAny<Exception>(() => service.List(adminWithoutTab));
         Assert.ThrowsAny<Exception>(() => service.GetHistory(cashier, "fin-" + AccountCodes.Cash));
+        cashier.AllowedTabs = AppNavKeys.Accounting;
+        Assert.NotEmpty(service.List(cashier));
     }
 
     [Fact]
@@ -104,7 +106,7 @@ public sealed class FinancialAccountsTests
 
         Assert.Equal(before, AccountingSnapshot(fx));
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(46L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(48L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(after, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 27;"));
         Assert.Equal(4L, Scalar(after, "SELECT COUNT(*) FROM FinancialAccounts;"));
     }

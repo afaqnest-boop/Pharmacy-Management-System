@@ -123,16 +123,20 @@ public static class PostingRules
         return Compact(lines);
     }
 
-    /// <param name="costRoundingMinor">Part of the subtotal that per-حبة batch costs cannot carry (see PurchaseReceivingRules.CostRounding).</param>
-    public static List<JournalLineDraft> Purchase(long subtotalMinor, long discountMinor, long netMinor, string? supplierId, long costRoundingMinor = 0)
+    /// <param name="netMinor">Invoice value after its discount: the discount lowers the stock cost and is no income of its own.</param>
+    /// <param name="costRoundingMinor">
+    /// Value that per-حبة batch costs cannot carry (see PurchaseReceivingRules.CostRounding and MergedCost). A tiny invoice
+    /// added to a large batch can round away more than its own value; the stock value then drops.
+    /// </param>
+    public static List<JournalLineDraft> Purchase(long netMinor, string? supplierId, long costRoundingMinor = 0)
     {
-        if (costRoundingMinor < 0 || costRoundingMinor > subtotalMinor)
+        if (costRoundingMinor < 0)
             throw new ArgumentException("فرق تقريب التكلفة غير صالح.", nameof(costRoundingMinor));
         var lines = new List<JournalLineDraft>();
-        Add(lines, AccountCodes.Inventory, subtotalMinor - costRoundingMinor, 0, memo: "استلام مخزون");
+        var stocked = netMinor - costRoundingMinor;
+        Add(lines, AccountCodes.Inventory, Math.Max(0, stocked), Math.Max(0, -stocked), memo: "استلام مخزون");
         Add(lines, AccountCodes.Cogs, costRoundingMinor, 0, memo: "فرق تقريب تكلفة الحبة");
         Add(lines, AccountCodes.Payables, 0, netMinor, partyType: supplierId is null ? null : "Supplier", partyId: supplierId, memo: "ذمم موردين");
-        Add(lines, AccountCodes.PurchaseDiscount, 0, discountMinor, memo: "خصم مكتسب");
         return Compact(lines);
     }
 

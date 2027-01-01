@@ -228,6 +228,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
         };
 
         _txtSearch = new KryptonTextBox { Dock = DockStyle.Fill };
+        AppShortcuts.MarkSearch(_txtSearch);
         AppTheme.StyleTextBox(_txtSearch, 10.5f);
         _txtSearch.CueHint.CueHintText = "اسم الدواء أو الباركود";
         _txtSearch.CueHint.Font = AppTheme.FontRegular(10.5f);
@@ -970,7 +971,7 @@ public sealed class QuickSaleReturnControl : UserControl, IRefreshableScreen
                 var print = AppTheme.ShowRtlMessage(this, "طباعة سند المرتجع؟", "سند مرتجع سريع",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (print == DialogResult.Yes)
-                    ReceiptPrinter.PrintOrPreviewReturn(PostedReceipt, _services.CurrentSettings, previewOnly: false, this);
+                    ReceiptPrinter.PreviewReturn(PostedReceipt, _services.CurrentSettings, this);
                 ResetWorkspace();
             }
         }

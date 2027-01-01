@@ -48,7 +48,7 @@ public sealed class ShiftReportsPanel : UserControl
         var top = CashierUi.Bar(_report,
             PopupStyle.Button("عرض", RefreshData, primary: true),
             PopupStyle.Button("تفاصيل الوردية", OpenSelected),
-            PopupStyle.Button("طباعة", () => { if (_current is { } r) ReportExportHelper.PrintTablePreview(r.Table, _services.PrintContext, FindForm()); }),
+            PopupStyle.PrintButton("طباعة", () => { if (_current is { } r) ReportExportHelper.PrintTablePreview(r.Table, _services.PrintContext, FindForm()); }),
             PopupStyle.Button("\u200Fتصدير CSV", () => { if (_current is { } r) ReportExportHelper.ExportTableToCsv(r.Table, r.Table.Title, FindForm()); }));
         _grid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) OpenSelected(); };
 
@@ -114,7 +114,12 @@ public sealed class ShiftReportsPanel : UserControl
     private void OpenSelected()
     {
         if (_grid.CurrentRow?.Tag is not string shiftId)
+        {
+            CashierUi.Hint(this, _grid.Rows.Count == 0
+                ? "لا توجد نتائج في هذه الفترة."
+                : "اختر سطراً يخص وردية من الجدول أولاً.");
             return;
+        }
         CashierUi.OpenShift(this, _services, shiftId);
         RefreshData();
     }

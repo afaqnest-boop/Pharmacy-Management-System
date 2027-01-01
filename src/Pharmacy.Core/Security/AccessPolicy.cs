@@ -3,16 +3,15 @@ using Pharmacy.Core.Entities;
 namespace Pharmacy.Core.Security;
 
 /// <summary>Who may open a sidebar screen: the tab key, any tab that also grants it, and the role it requires.</summary>
-/// <param name="AssistantToo">The assistant manager may hold it as well.</param>
-public sealed record ScreenAccessRule(string Key, string? RequiredRole, string[] AlsoGrantedBy, bool AssistantToo = false)
+/// <param name="Sensitive">Any role may be granted it, but the stored user is checked again before it opens.</param>
+public sealed record ScreenAccessRule(string Key, string? RequiredRole, string[] AlsoGrantedBy, bool Sensitive = false)
 {
     public bool AllowsRole(string? role) =>
         RequiredRole is null
-        || string.Equals(role, RequiredRole, StringComparison.OrdinalIgnoreCase)
-        || (AssistantToo && string.Equals(role, UserRoles.AssistantManager, StringComparison.OrdinalIgnoreCase));
+        || string.Equals(role, RequiredRole, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Screens with a required role are re-checked against the stored user, not only the signed-in copy.</summary>
-    public bool RequiresDatabaseCheck => RequiredRole is not null;
+    /// <summary>These screens are re-checked against the stored user, not only the signed-in copy.</summary>
+    public bool RequiresDatabaseCheck => RequiredRole is not null || Sensitive;
 }
 
 /// <summary>
@@ -30,11 +29,10 @@ public static class AccessPolicy
         new(AppNavKeys.ReturnsLog, null, [AppNavKeys.Pos, AppNavKeys.SalesLog, AppNavKeys.QuickReturn, AppNavKeys.Purchases, AppNavKeys.PurchaseReturn, AppNavKeys.Reports]),
         new(AppNavKeys.DebtCollection, null, [AppNavKeys.Customers]),
         new(AppNavKeys.PurchaseReturn, null, [AppNavKeys.Purchases]),
-        new(AppNavKeys.Reports, UserRoles.Admin, [], AssistantToo: true),
-        // Whoever already reads the reports gets these with no change to their stored tabs.
-        new(AppNavKeys.InventoryReports, UserRoles.Admin, [AppNavKeys.Reports], AssistantToo: true),
-        new(AppNavKeys.CashierBoxes, UserRoles.Admin, []),
-        new(AppNavKeys.Accounting, UserRoles.Admin, []),
+        new(AppNavKeys.Reports, null, [], Sensitive: true),
+        new(AppNavKeys.InventoryReports, null, [], Sensitive: true),
+        new(AppNavKeys.CashierBoxes, null, [], Sensitive: true),
+        new(AppNavKeys.Accounting, null, [], Sensitive: true),
         new(AppNavKeys.Users, UserRoles.Admin, []),
         new(AppNavKeys.Settings, UserRoles.Admin, [])
     ];
@@ -51,7 +49,7 @@ public static class AccessPolicy
     public static bool IsAdmin(User? user) =>
         user is not null && string.Equals(user.Role, UserRoles.Admin, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The manager or the assistant manager. The assistant has no accounting, users or settings.</summary>
+    /// <summary>The manager or the assistant manager. The assistant has no users or settings.</summary>
     public static bool IsManager(User? user) =>
         IsAdmin(user) || HasRole(user, UserRoles.AssistantManager);
 
@@ -61,6 +59,11 @@ public static class AccessPolicy
     /// </summary>
     public static bool SeesStock(User? user) =>
         IsManager(user) || HasRole(user, UserRoles.Warehouse);
+
+    /// <summary>Today's total on the dashboard: for readers of the reports, and for anyone the manager grants it to.</summary>
+    public static bool SeesTodaySales(User? user) =>
+        CanOpen(user, AppNavKeys.SalesLog)
+        && (CanOpen(user, AppNavKeys.Reports) || AppNavKeys.ResolveFor(user).Contains(AppNavKeys.TodaySales));
 
     public static bool IsActive(User? user) =>
         user is not null && user.IsActive && user.DeletedAtUtc is null;

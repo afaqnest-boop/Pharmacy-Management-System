@@ -64,6 +64,7 @@ public sealed class UserActivityForm : KryptonForm
         _dtTo = CreateDate(DateTime.Today);
 
         AppTheme.StyleTextBox(_txtSearch);
+        AppShortcuts.MarkSearch(_txtSearch);
         _txtSearch.CueHint.CueHintText = "التفاصيل، العملية، أو المستخدم";
         _txtSearch.RightToLeft = RightToLeft.Yes;
 
@@ -78,7 +79,7 @@ public sealed class UserActivityForm : KryptonForm
 
         var btnClose = new KryptonButton { Text = "إغلاق" };
         var btnExport = new KryptonButton { Text = "\u202Bتصدير CSV\u202C" };
-        var btnPrint = new KryptonButton { Text = "طباعة" };
+        var btnPrint = new KryptonButton { Text = "طباعة" }.AsPrint();
         btnClose.Click += (_, _) => Close();
         btnExport.Click += (_, _) => Run(Export, "تعذر التصدير");
         btnPrint.Click += (_, _) => Run(Print, "تعذرت الطباعة");

@@ -106,6 +106,8 @@ public sealed class SaleVoidReasonForm : KryptonForm
         host.Controls.Add(_body);
         host.Controls.Add(_footer);
         CancelButton = _btnCancel;
+        // The invoice is cancelled only after the question that follows.
+        AcceptButton = _btnOk;
         Shown += (_, _) =>
         {
             AppTheme.ApplyFormHeader(this);

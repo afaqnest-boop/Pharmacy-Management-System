@@ -75,7 +75,7 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
         FitActionButton(btnExport, actionBtnH);
         btnExport.Click += (_, _) => ExportCurrentList();
 
-        var btnPrint = new KryptonButton { Text = "طباعة", Margin = btnMargin };
+        var btnPrint = new KryptonButton { Text = "طباعة", Margin = btnMargin }.AsPrint();
         AppTheme.StyleSecondaryButton(btnPrint, 10f);
         FitActionButton(btnPrint, actionBtnH);
         btnPrint.Click += (_, _) => PrintCurrentList();
@@ -135,6 +135,7 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
         };
         _txtSearch = new KryptonTextBox { Dock = DockStyle.Fill };
         AppTheme.StyleTextBox(_txtSearch);
+        AppShortcuts.MarkSearch(_txtSearch);
         _txtSearch.CueHint.CueHintText = "المستند، الطرف، أو الموظف";
         _txtSearch.RightToLeft = RightToLeft.Yes;
         _txtSearch.Height = inputH;
@@ -535,7 +536,7 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
             "تفاصيل مرتجع الفاتورة",
             summary,
             lines,
-            () => ReceiptPrinter.PrintOrPreviewReturn(receipt, _services.CurrentSettings, owner: FindForm()))
+            () => ReceiptPrinter.PreviewReturn(receipt, _services.CurrentSettings, owner: FindForm()))
         {
             LineRecords = record.Items.Select(i => (i.MedicineId, i.BatchId)).ToList()
         };
@@ -583,7 +584,7 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
             "تفاصيل المرتجع السريع",
             summary,
             lines,
-            () => ReceiptPrinter.PrintOrPreviewReturn(receipt, _services.CurrentSettings, owner: FindForm()))
+            () => ReceiptPrinter.PreviewReturn(receipt, _services.CurrentSettings, owner: FindForm()))
         {
             LineRecords = record.Items.Select(i => (i.MedicineId, i.BatchId)).ToList()
         };
@@ -617,7 +618,7 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
             "تفاصيل مرتجع المشتريات",
             summary,
             lines,
-            () => ReceiptPrinter.PrintOrPreviewPurchaseReturn(receipt, _services.CurrentSettings, owner: FindForm()))
+            () => ReceiptPrinter.PreviewPurchaseReturn(receipt, _services.CurrentSettings, owner: FindForm()))
         {
             LineRecords = record.Items.Select(i => (i.MedicineId, i.BatchId)).ToList()
         };

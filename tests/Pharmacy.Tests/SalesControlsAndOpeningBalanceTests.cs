@@ -84,6 +84,39 @@ public sealed class SalesControlsAndOpeningBalanceTests
         Assert.Equal("أدخل سبب الخصم", error.Message);
     }
 
+    [Fact]
+    public void DiscountAboveTheLimit_NeedsAManager_AndTheApprovalIsLogged()
+    {
+        using var fx = new TestDatabaseFixture();
+        var med = Seed(fx, "دواء سقف", "BC-DISC7", 10_000);
+        var cashier = fx.Users.Create("till", "Password123", "كاشير", UserRoles.Cashier, actingUserId: fx.Admin.Id);
+        var assistant = fx.Users.Create("assistant", "Password123", "مساعد", UserRoles.AssistantManager, actingUserId: fx.Admin.Id);
+        Sale Sell(string userId, long discount, string? approver = null) => fx.Sales.CompleteSale(new SaleCheckoutRequest
+        {
+            CashierUserId = userId, DiscountMinor = discount, DiscountReason = "سبب", DiscountApprovedByUserId = approver,
+            PaidAmountMinor = 10_000 - discount,
+            Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 1, UnitPriceMinor = 10_000 }]
+        });
+
+        Sell(cashier.Id, 1_500);
+        foreach (var discount in new[] { 1_501L, 10_000L })
+            Assert.Contains("موافقة المدير", Assert.Throws<InvalidOperationException>(() => Sell(cashier.Id, discount)).Message);
+        foreach (var notManager in new[] { cashier.Id, "لا أحد" })
+            Assert.Equal(SaleAlertRules.DiscountApproverInvalidMessage,
+                Assert.Throws<InvalidOperationException>(() => Sell(cashier.Id, 2_000, notManager)).Message);
+
+        Assert.Equal(8_000, Sell(cashier.Id, 2_000, assistant.Id).NetTotalMinor);
+        var log = new UserActivityRepository(fx.Factory).Search(new UserActivityQuery { Action = UserActivityActions.SaleCompleted }, 1).Single();
+        Assert.EndsWith("وافق عليه: مساعد", log.Details);
+        Assert.Equal(7_000, Sell(fx.Admin.Id, 3_000).NetTotalMinor);
+
+        // The manager moves the limit in the settings.
+        var settings = fx.Settings.GetSettings();
+        settings.DiscountAlertPercent = 30m;
+        fx.Settings.SaveSettings(settings, enqueueSync: false, actingUserId: fx.Admin.Id);
+        Assert.Equal(7_500, Sell(cashier.Id, 2_500).NetTotalMinor);
+    }
+
     // ── Sales log guidance ───────────────────────────────────────────────────
 
     [Fact]

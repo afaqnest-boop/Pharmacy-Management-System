@@ -17,7 +17,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
     private readonly WesternTimeField _tmTo = new() { Value = DateTime.Today.AddDays(1).AddMinutes(-1) };
     private readonly KryptonButton _btnShow = new() { Text = "عرض" };
     private readonly KryptonButton _btnExportReport = new() { Text = "تصدير التقرير" };
-    private readonly KryptonButton _btnPrintReport = new() { Text = "طباعة التقرير" };
+    private readonly KryptonButton _btnPrintReport = new KryptonButton { Text = "طباعة التقرير" }.AsPrint();
     private readonly KryptonDataGridView _grid = new();
     private readonly Label _summary = new();
     private readonly Label _reportEmpty = new();
@@ -25,9 +25,9 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
     private readonly KryptonComboBox _cmbLedgerSource = new();
     private readonly KryptonTextBox _txtLedgerSearch = new();
     private readonly KryptonButton _btnExportLedger = new() { Text = "تصدير السجل" };
-    private readonly KryptonButton _btnPrintLedger = new() { Text = "طباعة السجل" };
+    private readonly KryptonButton _btnPrintLedger = new KryptonButton { Text = "طباعة السجل" }.AsPrint();
     private readonly KryptonButton _btnExportPeriod = new() { Text = "تصدير كشف الفترة" };
-    private readonly KryptonButton _btnPrintPeriod = new() { Text = "طباعة كشف الفترة" };
+    private readonly KryptonButton _btnPrintPeriod = new KryptonButton { Text = "طباعة كشف الفترة" }.AsPrint();
     private readonly KryptonDataGridView _ledgerGrid = new();
     private readonly KryptonDataGridView _periodGrid = new();
     private readonly Label _periodEmpty = new();

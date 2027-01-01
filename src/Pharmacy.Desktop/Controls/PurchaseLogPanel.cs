@@ -19,7 +19,7 @@ public sealed class PurchaseLogPanel : UserControl
     private readonly KryptonTextBox _txtSearch = new() { Dock = DockStyle.Fill };
     private readonly Label _lblSummary;
     private readonly KryptonDataGridView _grid = new() { Dock = DockStyle.Fill, ReadOnly = true };
-    private readonly KryptonButton _btnPrint = new() { Text = "طباعة السجل", Dock = DockStyle.Fill };
+    private readonly KryptonButton _btnPrint = new KryptonButton { Text = "طباعة السجل", Dock = DockStyle.Fill }.AsPrint();
     private readonly CapturedGridPager _pager;
     private readonly GridSorter<Purchase> _sorter;
     private readonly KryptonComboBox _cmbShow = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
@@ -41,6 +41,7 @@ public sealed class PurchaseLogPanel : UserControl
         _dtFrom = DateField(new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1));
         _dtTo = DateField(DateTime.Today);
         AppTheme.StyleTextBox(_txtSearch);
+        AppShortcuts.MarkSearch(_txtSearch);
         _txtSearch.CueHint.CueHintText = "رقم الفاتورة أو المرتجع، المورد، أو مرجعه";
         _txtSearch.RightToLeft = RightToLeft.Yes;
         _txtSearch.TextChanged += (_, _) => Reload();

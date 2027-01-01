@@ -89,6 +89,13 @@ public static class GridCopyHelper
 
         if (openOnDoubleClick)
         {
+            grid.KeyDown += (_, e) =>
+            {
+                if (e.KeyData != Keys.Enter || !grid.ReadOnly || grid.CurrentCell?.OwningRow is not { } row)
+                    return;
+                e.Handled = e.SuppressKeyPress = true;
+                ShowDetails(grid, BuildFields(row, hiddenColumns));
+            };
             grid.CellMouseDoubleClick += (_, e) =>
             {
                 if (e.Button == MouseButtons.Left && e.RowIndex >= 0 && e.ColumnIndex >= 0)

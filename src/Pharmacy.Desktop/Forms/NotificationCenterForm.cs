@@ -88,7 +88,7 @@ public sealed class NotificationCenterForm : KryptonForm
         _btnRead.Click += (_, _) => { if (Selected is { } item) MarkRead(item); };
         _btnOpen = new KryptonButton { Text = "فتح الشاشة" };
         _btnOpen.Click += (_, _) => OpenSelected();
-        _btnPrint = new KryptonButton { Text = "طباعة السجل" };
+        _btnPrint = new KryptonButton { Text = "طباعة السجل" }.AsPrint();
         _btnPrint.Click += (_, _) => LoadTask = PrintAsync();
         var footer = new FlowLayoutPanel
         {

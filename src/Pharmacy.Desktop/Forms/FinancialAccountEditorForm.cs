@@ -283,6 +283,7 @@ public sealed class FinancialAccountEditorForm : KryptonForm
         host.Controls.Add(footer);
         CancelButton = _btnCancel;
         AcceptButton = null;
+        AppShortcuts.MarkSave(_btnSave);
 
         ClientSize = new Size(640, 760);
         Shown += (_, _) =>

@@ -64,7 +64,13 @@ public static partial class PrintDocuments
         var cur = purchase.CurrencyCode ?? context.Settings.CurrencySymbol;
         var lines = purchase.Items.Select(i => (Item: i, Total: purchase.IsForeign ? i.ForeignLineTotalMinor ?? 0 : i.LineTotalMinor)).ToList();
         var hasFree = purchase.Items.Any(i => i.FreeQuantity > 0);
-        return Receipt("فاتورة مشتريات", "رقم الفاتورة", purchase.InvoiceNumber, context) with
+        // A cost is shown only where it explains the line total: free goods and foreign invoices store another figure.
+        bool Explains(PurchaseItem i) => !purchase.IsForeign && i.PurchasedQuantity > 0
+            && Math.Abs(Price(i) * i.PurchasedQuantity - i.LineTotalMinor) <= i.PurchasedQuantity;
+        // The stored cost is after the invoice discount; the paper shows the discount on its own line, so it prints the invoice price.
+        long Price(PurchaseItem i) => purchase.DiscountMinor > 0 && i.FreeQuantity == 0 ? i.LineTotalMinor / i.PurchasedQuantity : i.UnitCostMinor;
+        var hasCost = purchase.Items.Any(Explains);
+        return OfficePaper("فاتورة مشتريات", "رقم الفاتورة", purchase.InvoiceNumber, context) with
         {
             Blocks =
             [
@@ -80,6 +86,7 @@ public static partial class PrintDocuments
                     [
                         new("الصنف", 3), new("التشغيلة", 1.1f), new("الصلاحية", 1.2f), new(hasFree ? "المشترى" : "الكمية", 1),
                         .. hasFree ? [new("المجاني", 1)] : Array.Empty<PrintColumn>(),
+                        .. hasCost ? [new("السعر", 1, WideOnly: true)] : Array.Empty<PrintColumn>(),
                         new("الإجمالي", 1.2f, Strong: true)
                     ],
                     lines.Select(l => (IReadOnlyList<string>)
@@ -88,6 +95,8 @@ public static partial class PrintDocuments
                         l.Item.PurchasedQuantity == 0 ? "—"
                             : Quantity(l.Item.PurchasedQuantity, l.Item.PackagingQty ?? 0, l.Item.PackagingFactor, l.Item.PackagingUnitNameAr).Text,
                         .. hasFree ? [FreeQuantity(l.Item)] : Array.Empty<string>(),
+                        .. hasCost ? [Explains(l.Item) ? Money.FormatPlain(Price(l.Item) * Quantity(l.Item.PurchasedQuantity,
+                            l.Item.PackagingQty ?? 0, l.Item.PackagingFactor, l.Item.PackagingUnitNameAr).PerUnit, null) : "—"] : Array.Empty<string>(),
                         Money.FormatPlain(l.Total, null)
                     ]).ToList()),
                 new PrintSplit(
@@ -161,7 +170,7 @@ public static partial class PrintDocuments
     }
 
     public static PrintSheet PurchaseReturn(PurchaseReturnReceiptDocument document, PrintContext context) =>
-        Receipt("سند مرتجع مشتريات", "رقم المرتجع", document.ReturnNumber, context) with
+        OfficePaper("سند مرتجع مشتريات", "رقم المرتجع", document.ReturnNumber, context) with
         {
             Blocks =
             [
@@ -177,8 +186,14 @@ public static partial class PrintDocuments
                     document.Lines.Select(l => (IReadOnlyList<string>)
                         [l.MedicineName, Text(l.BatchNumber), Text(l.ExpiryDate), l.QuantityText]).ToList()),
                 new PrintSplit(
-                    new PrintFields([.. Payment("طريقة الرد", document.RefundMinor, document.RefundMethod, document.FinancialAccountId,
-                        document.FinancialAccountCode, document.FinancialAccountNameAr, document.FinancialAccountIsActive)]),
+                    new PrintFields(document.KeptCreditMinor > 0
+                        ?
+                        [
+                            new("المستلم الآن", Money.Format(document.ReceivedNowMinor, document.CreditCurrencyCode ?? context.Settings.CurrencySymbol)),
+                            new("الباقي لنا عند المورد", Money.Format(document.KeptCreditMinor, document.CreditCurrencyCode ?? context.Settings.CurrencySymbol))
+                        ]
+                        : [.. Payment("طريقة الرد", document.RefundMinor, document.RefundMethod, document.FinancialAccountId,
+                            document.FinancialAccountCode, document.FinancialAccountNameAr, document.FinancialAccountIsActive)]),
                     RefundTotals(document.MerchandiseValueMinor, document.DebtCancelledMinor, document.RefundMinor, context.Settings.CurrencySymbol)),
                 new PrintSignatures(["مندوب المورد", "المسؤول"])
             ]
@@ -199,7 +214,7 @@ public static partial class PrintDocuments
             CashVoucherTypes.Transfer => "سند تحويل",
             _ => "سند قبض"
         };
-        return Receipt(title, "رقم السند", document.VoucherNumber, context) with
+        return OfficePaper(title, "رقم السند", document.VoucherNumber, context) with
         {
             Blocks =
             [
@@ -225,7 +240,7 @@ public static partial class PrintDocuments
     public static PrintSheet CustomerPayment(SalePayment payment, PrintContext context)
     {
         var cur = context.Settings.CurrencySymbol;
-        return Receipt("سند قبض من عميل", "رقم السند", payment.PaymentNumber, context) with
+        return OfficePaper("سند قبض من عميل", "رقم السند", payment.PaymentNumber, context) with
         {
             ClosingMessage = context.Settings.ReceiptFooter,
             Blocks =
@@ -253,7 +268,7 @@ public static partial class PrintDocuments
     {
         var cur = context.Settings.CurrencySymbol;
         var fromCredit = payment.PaymentMethod == PaymentMethods.SupplierCredit;
-        return Receipt(fromCredit ? "سند سداد من رصيدي عند المورد" : "سند صرف لمورد", "رقم السند", payment.PaymentNumber, context) with
+        return OfficePaper(fromCredit ? "سند سداد من رصيدي عند المورد" : "سند صرف لمورد", "رقم السند", payment.PaymentNumber, context) with
         {
             Blocks =
             [
@@ -280,7 +295,7 @@ public static partial class PrintDocuments
     {
         var cur = context.Settings.CurrencySymbol;
         var crossed = !ExchangeRules.SameCurrency(transfer.FromCurrencyCode, transfer.ToCurrencyCode);
-        return Receipt("سند تحويل مالي", "رقم التحويل", transfer.TransferNumber, context) with
+        return OfficePaper("سند تحويل مالي", "رقم التحويل", transfer.TransferNumber, context) with
         {
             Banner = transfer.IsReversal ? $"عكس التحويل {transfer.ReversesTransferNumber}"
                 : transfer.IsReversed ? $"تحويل معكوس ({transfer.ReversedByTransferNumber})" : null,
@@ -384,8 +399,12 @@ public static partial class PrintDocuments
 
     // ── Shared pieces ───────────────────────────────────────────────────────
 
+    /// <summary>Invoices and vouchers that are filed or handed to a supplier. Only what the cashier hands out follows the receipt paper.</summary>
+    private static PrintSheet OfficePaper(string title, string numberLabel, string number, PrintContext context) =>
+        Receipt(title, numberLabel, number, context) with { Paper = PrintPaper.A4 };
+
     private static PrintSheet Receipt(string title, string numberLabel, string number, PrintContext context) =>
-        new(title, context.Settings.PrinterFormat == PrinterFormats.A5 ? PrintPaper.A5 : PrintPaper.Thermal80, context)
+        new(title, ReceiptPrinter.ReceiptPaper(context.Settings), context)
         {
             Number = string.IsNullOrWhiteSpace(number) ? null : $"{numberLabel}: {number}"
         };

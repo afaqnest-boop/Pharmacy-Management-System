@@ -5,13 +5,6 @@ namespace Pharmacy.Desktop.Printing;
 /// <summary>The one print document behind every preview and every printer.</summary>
 public sealed class SheetPrintDocument : PrintDocument
 {
-    // 72 mm is what an 80 mm printer can really reach; a wider layout loses its edges.
-    private const float ThermalWidth = 283f;
-    private const int ThermalPaperWidth = 315;
-    private const float ThermalMargin = 12f;
-    // Taller than any receipt: the first pass only finds out how long the paper must be.
-    private const float Unlimited = 1_000_000f;
-
     private PrintLayout? _layout;
     private RectangleF _area;
     private int _page;
@@ -27,22 +20,22 @@ public sealed class SheetPrintDocument : PrintDocument
         DefaultPageSettings = new PageSettings(PrinterSettings);
         DefaultPageSettings.PaperSize = sheet.Paper switch
         {
-            PrintPaper.Thermal80 => new PaperSize("Thermal80mm", ThermalPaperWidth, RollLength(sheet)),
+            PrintPaper.Thermal80 => RollPaper(sheet),
             PrintPaper.A5 => new PaperSize("A5", 583, 827) { RawKind = (int)PaperKind.A5 },
             _ => new PaperSize("A4", 827, 1169) { RawKind = (int)PaperKind.A4 }
         };
         DefaultPageSettings.Landscape = sheet.Paper == PrintPaper.A4Landscape;
-        var margin = sheet.Paper switch { PrintPaper.Thermal80 => (int)ThermalMargin, PrintPaper.A5 => 32, _ => 40 };
+        var margin = SheetPaper.Margin(sheet.Paper);
         DefaultPageSettings.Margins = new Margins(margin, margin, margin, margin);
     }
 
     public PrintSheet Sheet { get; }
     public int PageCount => _layout?.PageCount ?? 0;
 
-    private static int RollLength(PrintSheet sheet)
+    private static PaperSize RollPaper(PrintSheet sheet)
     {
-        using var layout = new PrintLayout(sheet, ThermalWidth, Unlimited);
-        return (int)Math.Ceiling(layout.ContentHeight + ThermalMargin * 2);
+        var (width, height, _) = SheetPaper.Of(sheet);
+        return new PaperSize("Thermal80mm", width, height);
     }
 
     protected override void OnBeginPrint(PrintEventArgs e)
@@ -81,7 +74,7 @@ public sealed class SheetPrintDocument : PrintDocument
         var bounds = e.MarginBounds;
         if (!Sheet.IsThermal)
             return bounds;
-        var width = Math.Min(ThermalWidth, bounds.Width);
+        var width = Math.Min(SheetPaper.ThermalWidth, bounds.Width);
         try
         {
             if (e.PageSettings.PrintableArea.Width is > 100 and var printable)

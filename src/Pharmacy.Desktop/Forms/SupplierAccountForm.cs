@@ -19,7 +19,7 @@ public sealed class SupplierAccountForm : KryptonForm
     private readonly KryptonDataGridView _gridOutstanding;
     private readonly KryptonDataGridView _gridPayments;
     private readonly KryptonButton _btnPay = new() { Text = "تسجيل دفعة على الفاتورة المحددة" };
-    private readonly KryptonButton _btnPrintPayment = new() { Text = "طباعة سند الدفعة المحددة", Visible = false };
+    private readonly KryptonButton _btnPrintPayment = new KryptonButton { Text = "طباعة سند الدفعة المحددة", Visible = false }.AsPrint();
     private readonly KryptonButton _btnReceiveCredit = new() { Text = "استلام الرصيد", Visible = false };
     private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
     private readonly PartyStatementPanel _statement;
@@ -100,7 +100,7 @@ public sealed class SupplierAccountForm : KryptonForm
         FitActionButton(_btnPay, 40, minWidth: 260);
         _btnPay.Click += (_, _) => CollectPayment();
         _payBar.Controls.Add(_btnPay);
-        _btnPrintOutstanding = PopupStyle.Button("طباعة المستحقات", () => PrintLog(_gridOutstanding, _outstandingPager, "الفواتير المستحقة", null));
+        _btnPrintOutstanding = PopupStyle.PrintButton("طباعة المستحقات", () => PrintLog(_gridOutstanding, _outstandingPager, "الفواتير المستحقة", null));
         _btnPrintOutstanding.Size = new Size(TextRenderer.MeasureText(_btnPrintOutstanding.Text, AppTheme.FontBold(10.5f)).Width + 44, 40);
         _payBar.Controls.Add(_btnPrintOutstanding);
         _payBar.Resize += (_, _) =>
@@ -126,11 +126,11 @@ public sealed class SupplierAccountForm : KryptonForm
         _purchasesPager = CapturedGridPager.Attach(purchasesHost, _gridPurchases, hideWhenSinglePage: true);
         var paymentsHost = WrapGrid(_gridPayments);
         _paymentsPager = CapturedGridPager.Attach(paymentsHost, _gridPayments, hideWhenSinglePage: true);
-        _btnPrintInvoices = PopupStyle.Button("طباعة السجل", () => PrintLog(_gridPurchases, _purchasesPager, "سجل المشتريات", _invoicesPeriod));
+        _btnPrintInvoices = PopupStyle.PrintButton("طباعة السجل", () => PrintLog(_gridPurchases, _purchasesPager, "سجل المشتريات", _invoicesPeriod));
         _invoicesPeriod = new DateRangeFilter("الكل", _btnPrintInvoices);
         _invoicesPeriod.RangeChanged += (_, _) => ShowInvoices();
         purchasesHost.Controls.Add(_invoicesPeriod);
-        _btnPrintPayments = PopupStyle.Button("طباعة السجل", () => PrintLog(_gridPayments, _paymentsPager, "سجل الدفعات", _paymentsPeriod));
+        _btnPrintPayments = PopupStyle.PrintButton("طباعة السجل", () => PrintLog(_gridPayments, _paymentsPager, "سجل الدفعات", _paymentsPeriod));
         _paymentsPeriod = new DateRangeFilter("الكل", _btnPrintPayments);
         _paymentsPeriod.RangeChanged += (_, _) => ShowPayments();
         paymentsHost.Controls.Add(_paymentsPeriod);
@@ -162,6 +162,7 @@ public sealed class SupplierAccountForm : KryptonForm
         AppTheme.StyleSecondaryButton(_btnClose, 10f);
         FitActionButton(_btnClose, btnH, minWidth: 110);
         _btnClose.Click += (_, _) => Close();
+        CancelButton = _btnClose;
         AppTheme.StyleSecondaryButton(_btnPrintPayment, 10f);
         FitActionButton(_btnPrintPayment, btnH, minWidth: 220);
         _btnPrintPayment.Click += (_, _) => PrintSelectedPayment();
@@ -412,7 +413,7 @@ public sealed class SupplierAccountForm : KryptonForm
             return;
         payment.SupplierName ??= _account.Supplier.Name;
         payment.SupplierCode ??= _account.Supplier.Code;
-        ReceiptPrinter.PrintOrPreview(PrintDocuments.SupplierPayment(payment, _services.PrintContext), previewOnly: true, this);
+        ReceiptPrinter.Preview(PrintDocuments.SupplierPayment(payment, _services.PrintContext), this);
     }
 
     private void ReceiveCredit()

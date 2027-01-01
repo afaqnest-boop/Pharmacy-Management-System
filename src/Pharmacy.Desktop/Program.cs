@@ -105,6 +105,7 @@ internal static class Program
             services.DesktopAlerts.Attach(new WindowsToastPlatform(
                 SqliteConnectionFactory.IsLiveDatabasePath(services.ConnectionFactory.DatabasePath)));
 
+            Application.AddMessageFilter(new AppShortcuts.WindowFilter());
             while (true)
             {
                 using var login = new LoginForm(services);

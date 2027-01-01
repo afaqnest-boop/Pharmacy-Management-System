@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Purchases;
 using Pharmacy.Core.Sales;
 using Pharmacy.Core.Security;
 using Pharmacy.Core.Sync;
@@ -141,8 +142,9 @@ public sealed partial class SalesRepository
             ThrowIfReturnFault("stock");
 
             var movements = new List<StockMovement>();
+            long costRounding = 0;
             foreach (var item in items)
-                ApplyReturnStock(conn, tx, pharmacyId, deviceId, record, item, now, movements);
+                costRounding += ApplyReturnStock(conn, tx, pharmacyId, deviceId, record, item, now, movements);
 
             if (record.DebtCancelledMinor > 0)
             {
@@ -163,7 +165,7 @@ public sealed partial class SalesRepository
                 StockMovements = movements
             });
 
-            AccountingPoster.PostSaleReturn(conn, tx, record, header.CustomerId);
+            AccountingPoster.PostSaleReturn(conn, tx, record, header.CustomerId, costRounding);
             ThrowIfReturnFault("journal");
             FinancialAccountLabelLookup.Apply(conn, tx, record);
             return record;
@@ -374,7 +376,8 @@ public sealed partial class SalesRepository
         }
     }
 
-    private static void ApplyReturnStock(
+    /// <returns>What the batch cost rounds away (see <see cref="AddBatchQuantity"/>).</returns>
+    private static long ApplyReturnStock(
         SqliteConnection conn,
         SqliteTransaction tx,
         string pharmacyId,
@@ -389,38 +392,63 @@ public sealed partial class SalesRepository
             // Never deducted: units put back on the shelf shrink the shortage, damaged ones leave it as it is.
             if (item.Disposition == SaleReturnDispositions.Resellable)
                 ReturnToShortage(conn, tx, item.SaleItemId, item.Quantity, ReturnMissingBatchMessage);
-            return;
+            return 0;
         }
 
         if (item.Disposition == SaleReturnDispositions.Resellable)
         {
-            AddBatchQuantity(conn, tx, batchId, item.Quantity, now);
+            var rounding = AddBatchQuantity(conn, tx, batchId, item.Quantity, now, item.UnitCostMinor);
             movements.Add(WriteReturnMovement(conn, tx, pharmacyId, deviceId, record, item, batchId, item.Quantity, StockMovementTypes.SaleReturnIn, now));
-            return;
+            return rounding;
         }
 
         AddBatchQuantity(conn, tx, batchId, item.Quantity, now);
         movements.Add(WriteReturnMovement(conn, tx, pharmacyId, deviceId, record, item, batchId, item.Quantity, StockMovementTypes.SaleReturnIn, now));
         RemoveBatchQuantity(conn, tx, batchId, item.Quantity, now);
         movements.Add(WriteReturnMovement(conn, tx, pharmacyId, deviceId, record, item, batchId, -item.Quantity, StockMovementTypes.SaleReturnWriteOff, now));
+        return 0;
     }
 
-    private static void AddBatchQuantity(SqliteConnection conn, SqliteTransaction tx, string batchId, int quantity, string now)
+    /// <param name="unitCostMinor">
+    /// Cost the units were sold at, when they stay in stock: the batch may have been averaged with a later purchase since.
+    /// Null keeps the batch cost.
+    /// </param>
+    /// <returns>Value the averaged batch cost cannot carry; the caller posts it with the document.</returns>
+    private static long AddBatchQuantity(
+        SqliteConnection conn, SqliteTransaction tx, string batchId, int quantity, string now, long? unitCostMinor = null,
+        string missingMessage = ReturnMissingBatchMessage)
     {
+        long cost, rounding = 0;
+        using (var current = conn.CreateCommand())
+        {
+            current.Transaction = tx;
+            current.CommandText = "SELECT QuantityRemaining, UnitCostMinor FROM MedicineBatches WHERE Id = @Id;";
+            current.Parameters.AddWithValue("@Id", batchId);
+            using var r = current.ExecuteReader();
+            if (!r.Read())
+                throw new InvalidOperationException(missingMessage);
+            cost = r.GetInt64(1);
+            if (unitCostMinor is { } added)
+                (cost, rounding) = PurchaseReceivingRules.MergedCost(r.GetInt32(0), cost, quantity, added);
+        }
+
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
             UPDATE MedicineBatches
             SET QuantityRemaining = QuantityRemaining + @Qty,
+                UnitCostMinor = @Cost,
                 RowVersion = RowVersion + 1,
                 UpdatedAtUtc = @Now
             WHERE Id = @Id;
             """;
         cmd.Parameters.AddWithValue("@Qty", quantity);
+        cmd.Parameters.AddWithValue("@Cost", cost);
         cmd.Parameters.AddWithValue("@Now", now);
         cmd.Parameters.AddWithValue("@Id", batchId);
         if (cmd.ExecuteNonQuery() != 1)
-            throw new InvalidOperationException(ReturnMissingBatchMessage);
+            throw new InvalidOperationException(missingMessage);
+        return rounding;
     }
 
     private static void RemoveBatchQuantity(SqliteConnection conn, SqliteTransaction tx, string batchId, int quantity, string now)

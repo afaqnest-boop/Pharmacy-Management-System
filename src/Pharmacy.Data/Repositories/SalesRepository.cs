@@ -29,7 +29,7 @@ public sealed partial class SalesRepository
         s.Id, s.PharmacyId, s.DeviceId, s.InvoiceNumber, s.SaleDateUtc, s.CustomerId, s.CustomerName,
         s.SubtotalMinor, s.DiscountMinor, s.DiscountReason, s.NetTotalMinor, s.PaidAmountMinor, s.ChangeAmountMinor,
         {ShownPaymentStatus}, s.PaymentMethod, s.ClientRequestId, s.Status, s.CashierUserId, u.FullName, s.CreatedAtUtc,
-        s.VoidedAtUtc, s.VoidedByUserId, vu.FullName, s.VoidReason, cust.Code, u.Code
+        s.VoidedAtUtc, s.VoidedByUserId, vu.FullName, s.VoidReason, cust.Code, u.Code, s.DueDate
         """;
 
     private const string SaleHeaderFrom = """
@@ -67,7 +67,7 @@ public sealed partial class SalesRepository
 
         return _uow.ExecuteImmediate((conn, tx) =>
         {
-            UserAccess.Require(conn, tx, request.CashierUserId, PharmacyOperation.SaleCheckout);
+            var cashier = UserAccess.Require(conn, tx, request.CashierUserId, PharmacyOperation.SaleCheckout);
             var clientRequestId = string.IsNullOrWhiteSpace(request.ClientRequestId)
                 ? null
                 : request.ClientRequestId.Trim();
@@ -273,6 +273,7 @@ public sealed partial class SalesRepository
 
             if (request.DiscountMinor > subtotalMinor)
                 throw new ArgumentException("قيمة الخصم أكبر من إجمالي الفاتورة.");
+            var discountApprover = RequireDiscountApproval(conn, tx, cashier, request, subtotalMinor);
 
             var netTotalMinor = subtotalMinor - request.DiscountMinor;
             var paymentMethod = string.IsNullOrWhiteSpace(request.PaymentMethod) ? PaymentMethods.Cash : request.PaymentMethod;
@@ -325,6 +326,9 @@ public sealed partial class SalesRepository
                 PaymentStatus = payment.PaymentStatus,
                 PaymentMethod = paymentMethod,
                 ClientRequestId = clientRequestId,
+                DueDate = customerId is not null && payment.RemainingMinor > 0
+                    ? request.DueDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)
+                    : null,
                 Status = SaleStatuses.Completed,
                 CashierUserId = request.CashierUserId,
                 CashierCode = cashierCode,
@@ -340,11 +344,11 @@ public sealed partial class SalesRepository
                     INSERT INTO Sales (
                         Id, PharmacyId, DeviceId, InvoiceNumber, SaleDateUtc, CustomerId, CustomerName,
                         SubtotalMinor, DiscountMinor, DiscountReason, NetTotalMinor, PaidAmountMinor, ChangeAmountMinor,
-                        PaymentStatus, PaymentMethod, ClientRequestId, Status, CashierUserId, CreatedAtUtc
+                        PaymentStatus, PaymentMethod, ClientRequestId, Status, CashierUserId, CreatedAtUtc, DueDate
                     ) VALUES (
                         @Id, @PharmacyId, @DeviceId, @InvoiceNumber, @SaleDateUtc, @CustomerId, @CustomerName,
                         @SubtotalMinor, @DiscountMinor, @DiscountReason, @NetTotalMinor, @PaidAmountMinor, @ChangeAmountMinor,
-                        @PaymentStatus, @PaymentMethod, @ClientRequestId, @Status, @CashierUserId, @Now
+                        @PaymentStatus, @PaymentMethod, @ClientRequestId, @Status, @CashierUserId, @Now, @DueDate
                     );
                     """;
                 insSale.Parameters.AddWithValue("@Id", sale.Id);
@@ -366,6 +370,7 @@ public sealed partial class SalesRepository
                 insSale.Parameters.AddWithValue("@Status", sale.Status);
                 insSale.Parameters.AddWithValue("@CashierUserId", sale.CashierUserId);
                 insSale.Parameters.AddWithValue("@Now", now);
+                insSale.Parameters.AddWithValue("@DueDate", (object?)sale.DueDate ?? DBNull.Value);
                 insSale.ExecuteNonQuery();
             }
 
@@ -437,6 +442,7 @@ public sealed partial class SalesRepository
             UserActivityRepository.Insert(conn, tx, request.CashierUserId, UserActivityActions.SaleCompleted,
                 sale.DiscountMinor > 0
                     ? $"فاتورة {sale.InvoiceNumber} — خصم: {ActivityChanges.Amount(sale.DiscountMinor, LedgerWriter.CurrencySymbol(conn, tx))}، السبب: {sale.DiscountReason}"
+                        + (discountApprover is null ? "" : $"، وافق عليه: {discountApprover.FullName}")
                     : $"فاتورة {sale.InvoiceNumber}");
 
             AccountingPoster.PostSale(conn, tx, sale);
@@ -532,27 +538,13 @@ public sealed partial class SalesRepository
             }
 
             var movements = new List<StockMovement>();
+            long costRounding = 0;
             foreach (var (medicineId, batchId, qty, cost) in items)
             {
                 // Never deducted, so there is nothing to put back.
                 if (batchId is null)
                     continue;
-                using (var restore = conn.CreateCommand())
-                {
-                    restore.Transaction = tx;
-                    restore.CommandText = """
-                        UPDATE MedicineBatches
-                        SET QuantityRemaining = QuantityRemaining + @Qty,
-                            RowVersion = RowVersion + 1,
-                            UpdatedAtUtc = @Now
-                        WHERE Id = @BatchId;
-                        """;
-                    restore.Parameters.AddWithValue("@Qty", qty);
-                    restore.Parameters.AddWithValue("@Now", now);
-                    restore.Parameters.AddWithValue("@BatchId", batchId);
-                    if (restore.ExecuteNonQuery() != 1)
-                        throw new InvalidOperationException(SaleVoidRules.MissingBatchMessage);
-                }
+                costRounding += AddBatchQuantity(conn, tx, batchId, qty, now, cost, SaleVoidRules.MissingBatchMessage);
 
                 var mov = new StockMovement
                 {
@@ -579,7 +571,7 @@ public sealed partial class SalesRepository
             long voidCogs = 0;
             foreach (var item in items)
                 voidCogs += item.Cost * item.Qty;
-            AccountingPoster.PostSaleVoid(conn, tx, saleId, invoiceNumber, customerId, remainingMinor, voidCogs, actor.Id, now);
+            AccountingPoster.PostSaleVoid(conn, tx, saleId, invoiceNumber, customerId, remainingMinor, voidCogs, actor.Id, now, costRounding);
             CloseShortagesOfVoidedSale(conn, tx, saleId, invoiceNumber, actor.Id, now);
 
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.SaleVoided,
@@ -595,6 +587,24 @@ public sealed partial class SalesRepository
                 StockMovements = movements
             });
         });
+    }
+
+    /// <summary>Above the limit in the settings, a discount is given by a manager or approved by one.</summary>
+    /// <returns>The approver, or null when no approval was needed.</returns>
+    private static User? RequireDiscountApproval(
+        SqliteConnection conn, SqliteTransaction tx, User cashier, SaleCheckoutRequest request, long subtotalMinor)
+    {
+        var limit = SaleAlertRules.ParseDiscountAlertPercent(LedgerWriter.ReadSetting(conn, tx, "DiscountAlertPercent"));
+        if (!SaleAlertRules.ExceedsDiscountThreshold(request.DiscountMinor, subtotalMinor, limit)
+            || OperationAuthorization.IsAllowed(cashier, PharmacyOperation.SaleDiscountApprove))
+            return null;
+        if (string.IsNullOrWhiteSpace(request.DiscountApprovedByUserId))
+            throw new InvalidOperationException(SaleAlertRules.DiscountApprovalRequiredMessage(
+                SaleAlertRules.DiscountPercent(request.DiscountMinor, subtotalMinor), limit));
+        var approver = UserAccess.Load(conn, tx, request.DiscountApprovedByUserId.Trim());
+        return OperationAuthorization.IsAllowed(approver, PharmacyOperation.SaleDiscountApprove)
+            ? approver
+            : throw new InvalidOperationException(SaleAlertRules.DiscountApproverInvalidMessage);
     }
 
     public List<Sale> Search(SaleHistoryQuery query)
@@ -1652,7 +1662,8 @@ public sealed partial class SalesRepository
         VoidedByFullName = r.IsDBNull(22) ? null : r.GetString(22),
         VoidReason = r.IsDBNull(23) ? null : r.GetString(23),
         CustomerCode = r.FieldCount > 24 && !r.IsDBNull(24) ? r.GetString(24) : null,
-        CashierCode = r.FieldCount > 25 && !r.IsDBNull(25) ? r.GetString(25) : null
+        CashierCode = r.FieldCount > 25 && !r.IsDBNull(25) ? r.GetString(25) : null,
+        DueDate = r.IsDBNull(26) ? null : r.GetString(26)
     };
 }
 

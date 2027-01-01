@@ -47,6 +47,30 @@ public sealed class SalesControlsUiTests
     }
 
     [Fact]
+    public void DiscountApproval_AcceptsOnlyAManagersPassword()
+    {
+        RunPos((services, _) =>
+        {
+            var admin = services.CurrentUser!;
+            services.Users.Create("till", "Password123", "كاشير", UserRoles.Cashier, actingUserId: admin.Id);
+            services.Users.Create("assistant", "Password123", "مساعد", UserRoles.AssistantManager, actingUserId: admin.Id);
+            using var form = new DiscountApprovalForm(services, "الحد 15%", "الخصم 20%");
+
+            form.FillForTests("assistant", "wrong");
+            Assert.False(form.Submit(ask: false));
+            Assert.Contains("غير صحيحة", form.ErrorText);
+            form.FillForTests("till", "Password123");
+            Assert.False(form.Submit(ask: false));
+            Assert.Null(form.ApproverId);
+
+            form.FillForTests("assistant", "Password123");
+            Assert.True(form.Submit(ask: false));
+            Assert.NotNull(form.ApproverId);
+            Assert.Equal(admin.Id, services.CurrentUser!.Id);
+        });
+    }
+
+    [Fact]
     public void Pos_FlagsDiscountAboveTheThreshold_AndKeepsTheReasonRequired()
     {
         RunPos((services, pos) =>
@@ -65,6 +89,9 @@ public sealed class SalesControlsUiTests
             Assert.Contains("15%", pos.StatusText);
             Assert.Contains("سبب الخصم إلزامي", pos.StatusText);
             Assert.True(pos.DiscountReasonVisible);
+
+            pos.SetDiscountForTests(50m);
+            Assert.Contains("50%", pos.StatusText);
 
             pos.SetDiscountForTests(0m);
             Assert.Equal("الخصم", pos.DiscountCaptionText);

@@ -202,7 +202,7 @@ public sealed class CashierShiftTests
     {
         using var w = new World(Yer);
         var assistant = w.Fx.Users.Create("asst", "1234", "مساعد", UserRoles.AssistantManager,
-            allowedTabs: AppNavKeys.Serialize(AppNavKeys.AdminDefaults), actingUserId: w.Fx.Admin.Id);
+            allowedTabs: AppNavKeys.Serialize(AppNavKeys.AdminDefaults.Except([AppNavKeys.CashierBoxes])), actingUserId: w.Fx.Admin.Id);
         w.Open();
         var sale = w.Sell(1_000);
         Assert.Throws<InvalidOperationException>(() => w.Refund(sale, w.Cashier.Id, null));
@@ -643,11 +643,38 @@ public sealed class CashierShiftTests
     }
 
     [Fact]
+    public void GrantedCashier_ManagesOthers_ButNeverTheirOwnBoxOrMoney()
+    {
+        using var w = new World(Yer);
+        var id = w.Cashier.Id;
+        w.Fx.Users.Update(id, w.Cashier.FullName, UserRoles.Cashier, true,
+            allowedTabs: AppNavKeys.Serialize([AppNavKeys.Pos, AppNavKeys.CashierBoxes]), actingUserId: w.Fx.Admin.Id);
+        var box = w.BoxOf(w.Cashier, Yer);
+        Assert.NotEmpty(w.Shifts.ListBoxes(id));
+        foreach (var own in new Action[]
+                 {
+                     () => w.Move(Yer, 100, CashierFloatMove.Opening, actor: id),
+                     () => w.Shifts.Assign(box.Id, null, id),
+                     () => w.Shifts.SetActivated(id, false, id)
+                 })
+            Assert.Equal(CashierShiftRules.OwnBoxMessage, Assert.Throws<InvalidOperationException>(own).Message);
+        w.Open();
+        w.Sell(500);
+        var closed = w.Close(w.Desk().OpenShift!);
+        Assert.Equal(CashierShiftRules.SelfApprovalMessage, Assert.Throws<InvalidOperationException>(() => w.Approve(closed, id)).Message);
+
+        var accountant = w.Fx.Users.Create("acc", "1234", "محاسب", UserRoles.Accountant,
+            allowedTabs: AppNavKeys.Serialize([.. AppNavKeys.AccountantDefaults, AppNavKeys.CashierBoxes]), actingUserId: w.Fx.Admin.Id);
+        w.Approve(closed, accountant.Id);
+        w.Healthy();
+    }
+
+    [Fact]
     public void Float_WithoutOneApprovedByTheManager_NoShiftOpens_AndNoneIsMadeUp()
     {
         using var w = new World(Yer, Sar);
         var assistant = w.Fx.Users.Create("asst", "1234", "مساعد", UserRoles.AssistantManager,
-            allowedTabs: AppNavKeys.Serialize(AppNavKeys.AdminDefaults), actingUserId: w.Fx.Admin.Id);
+            allowedTabs: AppNavKeys.Serialize(AppNavKeys.AdminDefaults.Except([AppNavKeys.CashierBoxes])), actingUserId: w.Fx.Admin.Id);
         void Refused()
         {
             Assert.Equal(CashierShiftRules.FloatRequiredMessage,

@@ -31,6 +31,7 @@ public sealed class ShiftDetailForm : KryptonForm
         AppTheme.ConfigureRtlForm(this);
         RightToLeftLayout = false;
         AppTheme.ApplyFormHeader(this, lightChrome: true);
+        AppTheme.CloseOnEscape(this);
         _summary.Font = AppTheme.FontRegular(10.5f);
         _summary.ForeColor = AppTheme.TextPrimary;
         PopupStyle.AutoHeight(_summary);
@@ -45,10 +46,10 @@ public sealed class ShiftDetailForm : KryptonForm
             Action("اعتماد السند", () => Run(() => ShiftAmountsForm.Approve(_services, _shift)), primary: true),
             Action("إعادة للتصحيح", () => Run(() => CashierUi.ReturnForm(_services, _shift.Handover!))),
             Action("إغلاق نيابة عن الكاشير", () => Run(() => ShiftAmountsForm.Close(_services, _shift))),
-            Action("طباعة الفتح", () => Print(PrintDocuments.ShiftOpening(_shift, _services.PrintContext))),
-            Action("طباعة الإغلاق", () => Print(PrintDocuments.ShiftClosing(_shift, _services.PrintContext))),
-            Action("طباعة السند", () => Print(PrintDocuments.Handover(_shift, _shift.Handover!, _services.PrintContext))),
-            Action("إيصال الاعتماد", () => Print(PrintDocuments.HandoverApproval(_shift, _shift.Handover!, _services.PrintContext))));
+            PrintAction("طباعة الفتح", () => Print(PrintDocuments.ShiftOpening(_shift, _services.PrintContext))),
+            PrintAction("طباعة الإغلاق", () => Print(PrintDocuments.ShiftClosing(_shift, _services.PrintContext))),
+            PrintAction("طباعة السند", () => Print(PrintDocuments.Handover(_shift, _shift.Handover!, _services.PrintContext))),
+            PrintAction("إيصال الاعتماد", () => Print(PrintDocuments.HandoverApproval(_shift, _shift.Handover!, _services.PrintContext))));
         _buttons.Dock = DockStyle.Bottom;
         _buttons.Padding = new Padding(16, 8, 16, 12);
 
@@ -72,7 +73,8 @@ public sealed class ShiftDetailForm : KryptonForm
     public string SummaryForTests => PopupStyle.Plain(_summary.Text);
 
     private KryptonButton Action(string text, Action click, bool primary = false) => _actions[text] = PopupStyle.Button(text, click, primary);
-    private void Print(PrintSheet sheet) => ReceiptPrinter.PrintOrPreview(sheet, previewOnly: true, this);
+    private KryptonButton PrintAction(string text, Action click) => Action(text, click).AsPrint();
+    private void Print(PrintSheet sheet) => ReceiptPrinter.Preview(sheet, this);
 
     private void Run(Func<Form> create)
     {

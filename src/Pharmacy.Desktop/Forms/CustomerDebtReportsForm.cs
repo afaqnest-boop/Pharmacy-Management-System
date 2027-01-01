@@ -41,6 +41,7 @@ public sealed class CustomerDebtReportsForm : KryptonForm
         AppTheme.ConfigureRtlForm(this);
         RightToLeftLayout = false;
         AppTheme.ApplyFormHeader(this, lightChrome: true);
+        AppTheme.CloseOnEscape(this);
 
         var monthStart = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
         _dtFrom = PopupStyle.DateField(monthStart);
@@ -48,13 +49,13 @@ public sealed class CustomerDebtReportsForm : KryptonForm
 
         var toolbar = PopupStyle.FilterBar(
             start: [PopupStyle.Caption("من"), _dtFrom, PopupStyle.Caption("إلى"), _dtTo, PopupStyle.Button("عرض", Reload, primary: true)],
-            end: [PopupStyle.Button("إغلاق", Close), PopupStyle.Button("طباعة", Print), PopupStyle.Button("\u202Bتصدير CSV\u202C", Export)]);
+            end: [PopupStyle.Button("إغلاق", Close), PopupStyle.PrintButton("طباعة", Print), PopupStyle.Button("\u202Bتصدير CSV\u202C", Export)]);
 
         _agingSummary = SummaryLabel();
         _collectionSummary = SummaryLabel();
         _agingGrid = CreateGrid(
             ("Code", "الرمز"), ("Name", "العميل"), ("Phone", "الهاتف"),
-            ("D0", "0-30"), ("D31", "31-60"), ("D61", "61-90"), ("D90", "+90"), ("Total", "الإجمالي"));
+            ("D0", "0-30"), ("D31", "31-60"), ("D61", "61-90"), ("D90", "+90"), ("Total", "الإجمالي"), ("LastPayment", "آخر دفعة"));
         _collectionGrid = CreateGrid(
             ("Number", "رقم السند"), ("Date", "التاريخ"), ("Customer", "العميل"),
             ("Account", "الحساب المالي"), ("Employee", "الموظف"), ("Amount", "المبلغ"),
@@ -116,11 +117,23 @@ public sealed class CustomerDebtReportsForm : KryptonForm
                 Money.Format(row.Days31To60Minor, cur),
                 Money.Format(row.Days61To90Minor, cur),
                 Money.Format(row.Over90Minor, cur),
-                Money.Format(row.TotalMinor, cur));
+                Money.Format(row.TotalMinor, cur),
+                LastPaymentText(row, _aging.AsOfLocalDate));
         }
 
         PopupStyle.FitColumns(_agingGrid, "Name");
         _agingPager.Capture(resetPage: true);
+    }
+
+    /// <summary>The day, and how long before the report day it was.</summary>
+    public static string LastPaymentText(CustomerAgingRow row, DateTime asOf)
+    {
+        if (row.LastPaymentAtUtc is null)
+            return "لم يسدد";
+        var day = UtcClock.ParseUtc(row.LastPaymentAtUtc).ToLocalTime().Date;
+        var days = (asOf.Date - day).Days;
+        return PopupStyle.Ltr(day.ToString("yyyy/MM/dd", System.Globalization.CultureInfo.InvariantCulture))
+            + (days <= 0 ? " (اليوم)" : $" (منذ {days} يوم)");
     }
 
     private void BindCollections()

@@ -16,7 +16,7 @@ public sealed class AccountingRulesTests
         AssertBalanced(PostingRules.PreCutoverVoid(9_000, 4_000, "c1"));
         AssertBalanced(PostingRules.SaleReturn(5_000, 2_000, 3_000, PaymentMethods.Cash, 1_500, "c1"));
         AssertBalanced(PostingRules.SaleReturn(5_000, 5_000, 0, null, 0, "c1"));
-        AssertBalanced(PostingRules.Purchase(8_000, 500, 7_500, "s1"));
+        AssertBalanced(PostingRules.Purchase(7_500, "s1"));
         AssertBalanced(PostingRules.PurchasePayment(2_000, PaymentMethods.BankTransfer, "s1"));
         AssertBalanced(PostingRules.PurchaseReturn(1_200, 400, 800, PaymentMethods.Cash, 1_000, "s1"));
         AssertBalanced(PostingRules.StockChange(3, 250, StockMovementTypes.Adjustment));

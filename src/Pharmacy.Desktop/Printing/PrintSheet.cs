@@ -16,7 +16,7 @@ public sealed record PrintSheet(string Title, PrintPaper Paper, PrintContext Con
     public string? BannerDetail { get; init; }
     public string? ClosingMessage { get; init; }
     public IReadOnlyList<PrintBlock> Blocks { get; init; } = [];
-    /// <summary>Reports are filed and photocopied: black and grey only, without the emblem or any filled area.</summary>
+    /// <summary>Reports have no emblem, and their lines are thinner.</summary>
     public bool IsReport { get; init; }
 
     public bool IsThermal => Paper == PrintPaper.Thermal80;
@@ -78,7 +78,8 @@ public sealed record PrintSignatures(IReadOnlyList<string> Labels) : PrintBlock
 }
 
 /// <param name="Weight">Share of the width for a column with nothing in it, such as one to fill in by hand.</param>
-public sealed record PrintColumn(string Header, float Weight = 1f, bool Strong = false);
+/// <param name="WideOnly">Printed on A4 only; a smaller paper has no room for it.</param>
+public sealed record PrintColumn(string Header, float Weight = 1f, bool Strong = false, bool WideOnly = false);
 
 /// <summary>On a narrow roll the first column gets a line of its own and the others go under it.</summary>
 public sealed record PrintTable(
@@ -87,6 +88,15 @@ public sealed record PrintTable(
     IReadOnlyList<string>? Totals = null,
     float MinRowHeight = 0) : PrintBlock
 {
+    /// <summary>The table without the columns that need a wide paper.</summary>
+    public PrintTable Narrow()
+    {
+        if (!Columns.Any(c => c.WideOnly))
+            return this;
+        IReadOnlyList<T> Keep<T>(IReadOnlyList<T> cells) => cells.Where((_, i) => !Columns[i].WideOnly).ToList();
+        return this with { Columns = Keep(Columns), Rows = Rows.Select(Keep).ToList(), Totals = Totals is null ? null : Keep(Totals) };
+    }
+
     public override IEnumerable<string> TextLines() =>
         Rows.Append(Totals ?? []).Where(r => r.Count > 0).Select(r => string.Join(" | ", r));
 }

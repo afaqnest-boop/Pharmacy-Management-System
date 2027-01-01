@@ -11,6 +11,7 @@ public sealed class CashVoucherReverseForm : KryptonForm
     private readonly KryptonComboBox _voucher = new();
     private readonly KryptonTextBox _reason = new();
     private readonly KryptonButton _save = new() { Text = "عكس السند" };
+    private readonly KryptonButton _cancel = new() { Text = "إلغاء" };
     private readonly Label _voucherCap = new();
     private readonly Label _reasonCap = new();
     private readonly Panel _body = new();
@@ -66,6 +67,10 @@ public sealed class CashVoucherReverseForm : KryptonForm
         SizeButton(_save, btnH, 140);
         _save.Click += (_, _) => Save();
         _footer.Controls.Add(_save);
+        AppTheme.StyleSecondaryButton(_cancel, 10.5f);
+        SizeButton(_cancel, btnH, 110);
+        _cancel.DialogResult = DialogResult.Cancel;
+        _footer.Controls.Add(_cancel);
         _footer.Resize += (_, _) => LayoutFooter(btnH);
         _footer.Paint += (_, e) =>
         {
@@ -77,6 +82,7 @@ public sealed class CashVoucherReverseForm : KryptonForm
         host.Controls.Add(_body);
         host.Controls.Add(_footer);
         AcceptButton = _save;
+        CancelButton = _cancel;
 
         ClientSize = new Size(540, 16 + _capH + 6 + _inputH + 14 + _capH + 6 + _inputH + 16 + _footer.Height + 56);
 
@@ -94,6 +100,7 @@ public sealed class CashVoucherReverseForm : KryptonForm
             _voucherCap.UseCompatibleTextRendering = false;
             _reasonCap.UseCompatibleTextRendering = false;
             SizeButton(_save, btnH, 140);
+            SizeButton(_cancel, btnH, 110);
             LayoutBody();
             LayoutFooter(btnH);
             _reason.Focus();
@@ -122,6 +129,7 @@ public sealed class CashVoucherReverseForm : KryptonForm
         var y = _footer.Padding.Top;
         var right = _footer.ClientSize.Width - _footer.Padding.Right;
         _save.SetBounds(right - _save.Width, y, _save.Width, btnH);
+        _cancel.SetBounds(_save.Left - 12 - _cancel.Width, y, _cancel.Width, btnH);
     }
 
     private static void StyleCaption(Label label, string title)

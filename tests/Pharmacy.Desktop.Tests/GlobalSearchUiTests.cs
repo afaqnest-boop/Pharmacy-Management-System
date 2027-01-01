@@ -39,7 +39,7 @@ public sealed class GlobalSearchUiTests
     }
 
     [Fact]
-    public void Dashboard_IsOnlyTheSearchBox_ResultsDropUnderIt_AndOpen()
+    public void Dashboard_ShowsTheSearchBoxAndFigures_ResultsReplaceThem_AndOpen()
     {
         Run(services =>
         {
@@ -48,7 +48,8 @@ public sealed class GlobalSearchUiTests
             Assert.Equal(AppNavKeys.Dashboard, main.ActiveScreenForTests);
             var dashboard = Assert.IsType<DashboardControl>(main.ScreenForTests);
             var search = dashboard.Search;
-            Assert.Same(search, Assert.Single(dashboard.Controls.Cast<Control>()));
+            Assert.Equal(["sales", "shortages", "expiry"], dashboard.Cards.Select(c => c.Figure.Key));
+            Assert.All(dashboard.Cards, c => Assert.True(c.Visible && c.Top >= search.BoxForTests.Bottom && dashboard.ClientRectangle.Contains(c.Bounds)));
             Assert.False(search.ResultsVisibleForTests);
             Assert.InRange(search.BoxForTests.Left + search.BoxForTests.Width / 2, search.Width / 2 - 1, search.Width / 2 + 1);
 
@@ -58,6 +59,7 @@ public sealed class GlobalSearchUiTests
 
             search.TypeForTests("نادول");
             Assert.True(search.ResultsVisibleForTests);
+            Assert.All(dashboard.Cards, c => Assert.False(c.Visible));
             WaitFor(() => !search.IsSearching);
             Assert.Equal(medicine.Id, search.ListForTests.Selected?.Id);
             search.PressForTests(Keys.Escape);

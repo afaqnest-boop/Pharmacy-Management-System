@@ -367,6 +367,7 @@ public static class CashierShiftRules
     public const string AlreadyApprovedMessage = "سند التسليم معتمد ومرحّل مسبقاً، ولا يُرحَّل مرتين.";
     public const string NotPendingMessage = "سند التسليم ليس بانتظار الاعتماد.";
     public const string NotReturnedMessage = "لا يُصحَّح إلا سند أعاده المدير.";
+    public const string OwnBoxMessage = "لا يدير الموظف صندوقه أو عهدته بنفسه. اطلب ذلك من موظف آخر لديه الصلاحية.";
     public const string SelfApprovalMessage = "لا يعتمد الموظف سند تسليم ورديته بنفسه.";
     public const string ExpectedChangedMessage = "تغيّر الرصيد المتوقع أثناء العد. راجع الأرقام الجديدة ثم أغلق الوردية.";
     public const string CountEveryBoxMessage = "أدخل المبلغ المعدود لكل صندوق في الوردية.";

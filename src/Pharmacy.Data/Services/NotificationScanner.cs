@@ -43,6 +43,7 @@ internal static class NotificationScanner
         AddStock(conn, tx, now.Date, found);
         AddSaleShortages(conn, tx, found);
         AddCustomerDebts(conn, tx, now, found, Amount);
+        AddSaleDueDates(conn, tx, now.Date, found, Amount);
         AddSupplierBalances(conn, tx, now, found, Amount);
         AddSupplierCredits(conn, tx, now, found, currency);
         AddAccounts(conn, tx, found, Amount);
@@ -139,6 +140,7 @@ internal static class NotificationScanner
                 INNER JOIN Sales s ON s.CustomerId = owing.Id
                 WHERE owing.BalanceMinor > 0 AND owing.DeletedAtUtc IS NULL
                   AND s.Status = 'Completed' AND s.NetTotalMinor > s.PaidAmountMinor AND s.SaleDateUtc < @Before
+                  AND (s.DueDate IS NULL OR s.DueDate <= @Today)
                 UNION ALL
                 SELECT o.CustomerId, o.CreatedAtUtc, o.AmountMinor - o.PaidAmountMinor
                 FROM CustomerOpeningDebts o
@@ -151,8 +153,35 @@ internal static class NotificationScanner
             r => found.Add(new NotificationCandidate(NotificationTypes.CustomerDebtOverdue, r.GetString(0), NotificationSeverity.Warning,
                 "دين متأخر على العميل: " + r.GetString(1),
                 $"مبلغ {amount(r.GetInt64(2))} مضى عليه أكثر من {NotificationRules.OverdueDebtDays} يوماً، وأقدمه بتاريخ {UtcClock.FormatLocalDate(r.GetString(3))}.")),
-            ("@Before", Before(now, NotificationRules.OverdueDebtDays)));
+            ("@Before", Before(now, NotificationRules.OverdueDebtDays)), ("@Today", Day(now.Date)));
     }
+
+    /// <summary>Two types, for the same reason as <see cref="AddPurchaseDueDates"/>.</summary>
+    private static void AddSaleDueDates(
+        SqliteConnection conn, SqliteTransaction tx, DateTime today, List<NotificationCandidate> found, Func<long, string> amount) =>
+        Read(conn, tx, """
+            SELECT s.Id, s.InvoiceNumber, c.Name, s.DueDate,
+                   s.NetTotalMinor - s.PaidAmountMinor
+                   - COALESCE((SELECT SUM(r.DebtCancelledMinor) FROM SaleReturns r WHERE r.SaleId = s.Id), 0)
+                   - COALESCE((SELECT SUM(q.DebtCancelledMinor) FROM QuickSaleReturnSales q WHERE q.SaleId = s.Id), 0) AS Remaining
+            FROM Customers c
+            INNER JOIN Sales s ON s.CustomerId = c.Id
+            WHERE c.BalanceMinor > 0 AND c.DeletedAtUtc IS NULL
+              AND s.DueDate <= @Tomorrow AND s.Status = 'Completed' AND s.NetTotalMinor > s.PaidAmountMinor;
+            """,
+            r =>
+            {
+                if (r.GetInt64(4) <= 0)
+                    return;
+                var due = string.CompareOrdinal(r.GetString(3), Day(today)) <= 0;
+                found.Add(new NotificationCandidate(
+                    due ? NotificationTypes.CustomerDue : NotificationTypes.CustomerDueTomorrow,
+                    r.GetString(0),
+                    due ? NotificationSeverity.Critical : NotificationSeverity.Warning,
+                    (due ? "حان موعد سداد العميل: " : "غداً موعد سداد العميل: ") + r.GetString(2),
+                    $"الفاتورة {r.GetString(1)}، المتبقي {amount(r.GetInt64(4))}، الموعد {r.GetString(3).Replace('-', '/')}."));
+            },
+            ("@Tomorrow", Day(today.AddDays(1))));
 
     private static void AddSupplierBalances(
         SqliteConnection conn, SqliteTransaction tx, DateTime now, List<NotificationCandidate> found, Func<long, string> amount)

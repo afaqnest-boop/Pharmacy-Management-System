@@ -54,7 +54,7 @@ public sealed class FinancialAccountsManagementTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(46L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(48L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(after, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 28;"));
         Assert.Equal(systemRows, SystemRows(after));
         Assert.Equal(ledger, LedgerChecksum(after));
@@ -409,7 +409,7 @@ public sealed class FinancialAccountsManagementTests
         Assert.Throws<InvalidOperationException>(() => service.Activate(Activation(account)));
 
         var stopped = service.Deactivate(Deactivation(fx, account));
-        var cashier = fx.Users.Create("act-cash", "1234", "كاشير", UserRoles.Cashier, allowedTabs: AppNavKeys.Accounting, actingUserId: fx.Admin.Id);
+        var cashier = fx.Users.Create("act-cash", "1234", "كاشير", UserRoles.Cashier, allowedTabs: AppNavKeys.Pos, actingUserId: fx.Admin.Id);
         Assert.Throws<InvalidOperationException>(() => service.Activate(Activation(stopped, cashier.Id)));
         Assert.Throws<InvalidOperationException>(() => service.Activate(Activation(account)));
 
@@ -449,11 +449,12 @@ public sealed class FinancialAccountsManagementTests
     // ── Authorization ───────────────────────────────────────────────────────
 
     [Fact]
-    public void Writes_RequireActiveAdminWithAccountingAccess()
+    public void Writes_RequireAnActiveUserWithAccountingAccess()
     {
         using var fx = new TestDatabaseFixture();
         var service = Service(fx);
-        var cashier = fx.Users.Create("cash1", "1234", "كاشير", UserRoles.Cashier, allowedTabs: AppNavKeys.Accounting, actingUserId: fx.Admin.Id);
+        var cashier = fx.Users.Create("cash1", "1234", "كاشير", UserRoles.Cashier, allowedTabs: AppNavKeys.Pos, actingUserId: fx.Admin.Id);
+        var granted = fx.Users.Create("cash2", "1234", "كاشير له المحاسبة", UserRoles.Cashier, allowedTabs: AppNavKeys.Accounting, actingUserId: fx.Admin.Id);
         var noTab = fx.Users.Create("admin2", "1234", "مدير بلا محاسبة", UserRoles.Admin, allowedTabs: AppNavKeys.Pos, actingUserId: fx.Admin.Id);
         var inactive = fx.Users.Create("admin3", "1234", "مدير موقوف", UserRoles.Admin, actingUserId: fx.Admin.Id);
         using (var conn = fx.Factory.OpenConnection())
@@ -466,7 +467,7 @@ public sealed class FinancialAccountsManagementTests
         }
         Assert.Equal(accountsBefore, CountAccounts(fx));
 
-        var target = service.Create(Request(fx, "حساب"));
+        var target = service.Create(Request(fx, "حساب", actingUserId: granted.Id));
         foreach (var user in new[] { cashier, noTab, inactive })
         {
             Assert.Throws<InvalidOperationException>(() => service.Update(new FinancialAccountUpdateRequest

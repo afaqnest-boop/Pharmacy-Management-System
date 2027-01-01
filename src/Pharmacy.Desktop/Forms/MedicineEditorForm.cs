@@ -445,6 +445,25 @@ public sealed class MedicineEditorForm : KryptonForm
         _btnCancel.Size = new Size(Math.Max(110, _btnCancel.Width), btnH);
         _btnSave.Location = new Point(_footer.ClientSize.Width - _footer.Padding.Right - _btnSave.Width, _footer.Padding.Top);
         _btnCancel.Location = new Point(_btnSave.Left - gap - _btnCancel.Width, _footer.Padding.Top);
+        AppShortcuts.MarkSave(_btnSave);
+    }
+
+    /// <summary>
+    /// Enter saves, except where it already has a job: a scanned code in the barcode, the base unit and the units table.
+    /// There is no accept button because that would take Enter away from those fields.
+    /// </summary>
+    protected override bool ProcessDialogKey(Keys keyData)
+    {
+        if (keyData != Keys.Enter || ActiveControl is not { } active)
+            return base.ProcessDialogKey(keyData);
+        bool On(Control field) => field == active || field.Contains(active) || field.ContainsFocus;
+        if (On(_txtBarcode) || On(_txtBaseUnit) || On(_gridUnits) || On(_btnSave) || On(_btnCancel))
+            return base.ProcessDialogKey(keyData);
+        // The window opens on the name, so a code scanned too early lands there.
+        if (On(_txtArabicName) && _txtArabicName.Text.Trim() is { Length: >= 6 } name && name.All(char.IsDigit))
+            return true;
+        _btnSave.PerformClick();
+        return true;
     }
 
     private static void PolishDialogButton(KryptonButton btn, int height, int minWidth)

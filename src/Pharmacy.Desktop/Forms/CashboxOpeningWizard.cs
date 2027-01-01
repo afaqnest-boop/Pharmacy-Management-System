@@ -14,6 +14,7 @@ public sealed class CashboxOpeningWizard : KryptonForm
     private readonly Panel _list = new();
     private readonly KryptonButton _btnPreview = new() { Text = "عرض الأرصدة" };
     private readonly KryptonButton _btnConfirm = new() { Text = "اعتماد الافتتاح" };
+    private readonly KryptonButton _cancel = new() { Text = "إلغاء" };
     private readonly Panel _body = new();
     private readonly Panel _footer = new();
     private readonly int _capH;
@@ -72,6 +73,13 @@ public sealed class CashboxOpeningWizard : KryptonForm
         _btnConfirm.Enabled = false;
         _footer.Controls.Add(_btnPreview);
         _footer.Controls.Add(_btnConfirm);
+        AppTheme.StyleSecondaryButton(_cancel, 10.5f);
+        SizeButton(_cancel, btnH, 110);
+        _cancel.DialogResult = DialogResult.Cancel;
+        _footer.Controls.Add(_cancel);
+        // Enter only shows the balances; approving the opening cannot be undone.
+        AcceptButton = _btnPreview;
+        CancelButton = _cancel;
         _footer.Resize += (_, _) => LayoutFooter(btnH);
         _footer.Paint += (_, e) =>
         {
@@ -95,6 +103,7 @@ public sealed class CashboxOpeningWizard : KryptonForm
             StackHost(AppTheme.ClientHost(this));
             SizeButton(_btnConfirm, btnH, 160);
             SizeButton(_btnPreview, btnH, 150);
+            SizeButton(_cancel, btnH, 110);
             LayoutBody();
             LayoutFooter(btnH);
             _counted.Focus();
@@ -180,6 +189,7 @@ public sealed class CashboxOpeningWizard : KryptonForm
         var right = _footer.ClientSize.Width - _footer.Padding.Right;
         _btnConfirm.SetBounds(right - _btnConfirm.Width, y, _btnConfirm.Width, btnH);
         _btnPreview.SetBounds(_btnConfirm.Left - gap - _btnPreview.Width, y, _btnPreview.Width, btnH);
+        _cancel.SetBounds(_footer.Padding.Left, y, _cancel.Width, btnH);
     }
 
     private static void StyleCaption(Label label, string title)

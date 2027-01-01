@@ -24,9 +24,10 @@ public sealed class PurchaseDetailForm : KryptonForm
     private readonly KryptonButton _btnCorrect = new() { Text = "تصحيح الفاتورة" };
     private readonly KryptonButton _btnCancelInvoice = new() { Text = "إلغاء الفاتورة" };
     private readonly bool _allowCorrection;
-    private readonly KryptonButton _btnPrint = new() { Text = "طباعة سند المرتجع" };
-    private readonly KryptonButton _btnPrintInvoice = new() { Text = "طباعة الفاتورة" };
+    private readonly KryptonButton _btnPrint = new KryptonButton { Text = "طباعة سند المرتجع" }.AsPrint();
+    private readonly KryptonButton _btnPrintInvoice = new KryptonButton { Text = "طباعة الفاتورة" }.AsPrint();
     private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
+    private readonly PharmacyTabHost _tabs = new() { Dock = DockStyle.Fill };
     private PurchaseReturnWorkspace? _workspace;
     private CapturedGridPager _linesPager = null!;
     private CapturedGridPager _returnsPager = null!;
@@ -97,10 +98,10 @@ public sealed class PurchaseDetailForm : KryptonForm
         var returnsHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(8), BackColor = Color.White };
         returnsHost.Controls.Add(_gridReturns);
         _returnsPager = CapturedGridPager.Attach(returnsHost, _gridReturns, hideWhenSinglePage: true);
-        var tabs = new PharmacyTabHost { Dock = DockStyle.Fill };
-        tabs.AddPage("بنود الفاتورة", linesHost);
-        tabs.AddPage("المرتجعات", returnsHost);
-        tabs.UseDialogLayout();
+        _tabs.AddPage("بنود الفاتورة", linesHost);
+        _tabs.AddPage("المرتجعات", returnsHost);
+        _tabs.UseDialogLayout();
+        _tabs.PageSelected += (_, _) => ShowFooterButtons();
         PopupStyle.PrepareGrid(_gridLines, openOnDoubleClick: true);
         PopupStyle.PrepareGrid(_gridReturns, openOnDoubleClick: true);
 
@@ -124,6 +125,7 @@ public sealed class PurchaseDetailForm : KryptonForm
         _btnPrint.Click += (_, _) => PrintSelected();
         _btnPrintInvoice.Click += (_, _) => PrintInvoice();
         _btnClose.Click += (_, _) => Close();
+        CancelButton = _btnClose;
         footer.Controls.Add(_btnClose);
         footer.Controls.Add(_btnCancelInvoice);
         footer.Controls.Add(_btnPrint);
@@ -138,7 +140,7 @@ public sealed class PurchaseDetailForm : KryptonForm
         };
 
         var host = AppTheme.ClientHost(this);
-        host.Controls.Add(tabs);
+        host.Controls.Add(_tabs);
         host.Controls.Add(footer);
         host.Controls.Add(_lblHeader);
         var bodyScroll = GridPageScrollHost.Wrap(host, [footer], _gridLines, _gridReturns);
@@ -221,24 +223,32 @@ public sealed class PurchaseDetailForm : KryptonForm
         // The stored lines hold only the medicine's id.
         foreach (var item in purchase.Items)
             item.MedicineArabicName = _services.Medicines.GetById(item.MedicineId)?.ArabicName ?? "—";
-        ReceiptPrinter.PrintOrPreview(PrintDocuments.Purchase(purchase, _services.PrintContext), previewOnly: true, this);
+        ReceiptPrinter.Preview(PrintDocuments.Purchase(purchase, _services.PrintContext), this);
     }
 
     private void PrintSelected()
     {
         var record = SelectedReturn();
-        if (record is null || _workspace is null) return;
+        if (_workspace is null) return;
+        if (record is null)
+        {
+            AppTheme.ShowRtlMessage(this, "حدد المرتجع الذي تريد طباعته من القائمة أولاً.", "طباعة سند المرتجع", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
         var document = PurchaseReturnReceiptDocument.From(
             record,
             _workspace.Purchase.InvoiceNumber,
             _workspace.Purchase.SupplierName,
             _workspace.Purchase.SupplierCode);
-        ReceiptPrinter.PrintOrPreviewPurchaseReturn(document, _services.CurrentSettings, owner: this);
+        ReceiptPrinter.PreviewPurchaseReturn(document, _services.CurrentSettings, owner: this);
     }
 
     private PurchaseReturnRecord? SelectedReturn()
     {
-        if (_workspace is null || _gridReturns.SelectedRows.Count == 0) return null;
+        if (_workspace is null) return null;
+        // With a single return there is nothing to choose.
+        if (_workspace.Returns.Count == 1) return _workspace.Returns[0];
+        if (_gridReturns.SelectedRows.Count == 0) return null;
         var number = _gridReturns.SelectedRows[0].Cells["Number"].Value?.ToString();
         return _workspace.Returns.FirstOrDefault(item => item.ReturnNumber == number);
     }
@@ -275,12 +285,14 @@ public sealed class PurchaseDetailForm : KryptonForm
                 : ""));
 
         _gridLines.Rows.Clear();
-        // An invoice without free goods looks as it always did.
+        // An invoice without free goods or a discount looks as it always did.
+        var costDiffers = _workspace.Purchase.DiscountMinor > 0;
         var hasFree = _workspace.Lines.Any(l => l.FreeQuantity > 0);
         foreach (var name in new[] { "Free", "Received", "Price" })
             _gridLines.Columns[name]!.Visible = hasFree;
+        _gridLines.Columns["Price"]!.Visible = hasFree || costDiffers;
         _gridLines.Columns["Qty"]!.HeaderText = hasFree ? "الكمية المشتراة" : "الكمية";
-        _gridLines.Columns["Cost"]!.HeaderText = hasFree ? "التكلفة الفعلية" : "تكلفة الوحدة";
+        _gridLines.Columns["Cost"]!.HeaderText = hasFree || costDiffers ? "التكلفة الفعلية" : "تكلفة الوحدة";
         foreach (var line in _workspace.Lines)
         {
             _gridLines.Rows.Add(
@@ -320,15 +332,22 @@ public sealed class PurchaseDetailForm : KryptonForm
         _linesPager.Capture(resetPage: true);
         _returnsPager.Capture(resetPage: true);
         _btnReturn.Enabled = CanReturn;
+        if (IsHandleCreated)
+            WidenForTables();
+        ShowFooterButtons();
+    }
+
+    /// <summary>Each tab prints what it shows: the invoice beside its lines, a return voucher beside the returns.</summary>
+    private void ShowFooterButtons()
+    {
+        var onReturns = _tabs.SelectedPage == 1;
         _btnReturn.Visible = CanReturn && HasReturnable;
         _btnCancelInvoice.Visible = CanReturn && HasReturnable;
         _btnCorrect.Visible = CanCorrect && HasReturnable;
-        _btnPrint.Visible = _workspace.Returns.Count > 0;
+        _btnPrint.Visible = onReturns && _workspace?.Returns.Count > 0;
+        _btnPrintInvoice.Visible = !onReturns;
         if (IsHandleCreated && _btnReturn.Parent is Panel footer)
-        {
-            WidenForTables();
             LayoutFooter(footer);
-        }
     }
 
     private static string PaymentDetailsSuffix(Purchase purchase)

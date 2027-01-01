@@ -1,5 +1,6 @@
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
+using Pharmacy.Core.Entities;
 using Pharmacy.Core.Purchases;
 using Pharmacy.Core.Sales;
 
@@ -34,6 +35,10 @@ public sealed class PurchaseReturnReceiptDocument
     public long DebtCancelledMinor { get; init; }
     public long RefundMinor { get; init; }
     public string? RefundMethod { get; init; }
+    /// <summary>Refund kept by the supplier, in the invoice currency: what was handed over at once, and what stayed.</summary>
+    public long ReceivedNowMinor { get; init; }
+    public long KeptCreditMinor { get; init; }
+    public string? CreditCurrencyCode { get; init; }
     public string? FinancialAccountId { get; init; }
     public string? FinancialAccountCode { get; init; }
     public string? FinancialAccountNameAr { get; init; }
@@ -58,6 +63,11 @@ public sealed class PurchaseReturnReceiptDocument
             DebtCancelledMinor = record.DebtCancelledMinor,
             RefundMinor = record.RefundMinor,
             RefundMethod = record.RefundMethod,
+            ReceivedNowMinor = record.ReceivedNowMinor,
+            KeptCreditMinor = record.RefundMethod == PaymentMethods.SupplierCredit
+                ? (record.RefundForeignMinor ?? record.RefundMinor) - record.ReceivedNowMinor
+                : 0,
+            CreditCurrencyCode = record.RefundCurrencyCode,
             FinancialAccountId = record.FinancialAccountId,
             FinancialAccountCode = record.FinancialAccountCode,
             FinancialAccountNameAr = record.FinancialAccountNameAr,

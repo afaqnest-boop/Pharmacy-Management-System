@@ -88,12 +88,12 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         FitBtn(_btnExport, actionBtnH, 150);
         _btnExport.Click += (_, _) => ExportCountReportCsv();
 
-        _btnPrintSheet = new KryptonButton { Text = "طباعة ورقة الجرد (قبل الإدخال)", Enabled = false, Margin = new Padding(8, 0, 0, 0) };
+        _btnPrintSheet = new KryptonButton { Text = "طباعة ورقة الجرد (قبل الإدخال)", Enabled = false, Margin = new Padding(8, 0, 0, 0) }.AsPrint();
         AppTheme.StyleSecondaryButton(_btnPrintSheet, 10f);
         FitBtn(_btnPrintSheet, actionBtnH, 220);
         _btnPrintSheet.Click += (_, _) => PrintBlankCountSheet();
 
-        _btnPrintReport = new KryptonButton { Text = "طباعة تقرير الجرد (بعد الإدخال)", Enabled = false, Margin = new Padding(8, 0, 0, 0) };
+        _btnPrintReport = new KryptonButton { Text = "طباعة تقرير الجرد (بعد الإدخال)", Enabled = false, Margin = new Padding(8, 0, 0, 0) }.AsPrint();
         AppTheme.StyleSecondaryButton(_btnPrintReport, 10f);
         FitBtn(_btnPrintReport, actionBtnH, 230);
         _btnPrintReport.Click += (_, _) => PrintCountReport();
@@ -173,7 +173,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         _sessionsPager = CapturedGridPager.Attach(sessionsCard, _gridSessions);
         _sessionsPager.PageChanged += (_, _) => LoadSelectedSession();
         _gridSessions.BringToFront();
-        _btnPrintSessions = PopupStyle.Button("طباعة", PrintSessions);
+        _btnPrintSessions = PopupStyle.PrintButton("طباعة", PrintSessions);
         _sessionsPeriod = new DateRangeFilter("الكل", _btnPrintSessions);
         _sessionsPeriod.RangeChanged += (_, _) => RefreshData();
         sessionsCard.Controls.Add(_sessionsPeriod);
@@ -190,6 +190,7 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
         var captionH = AppTheme.CaptionHeight(10f);
         _txtSearch = new KryptonTextBox { Dock = DockStyle.Fill };
         AppTheme.StyleTextBox(_txtSearch);
+        AppShortcuts.MarkSearch(_txtSearch);
         _txtSearch.RightToLeft = RightToLeft.Yes;
         _txtSearch.TextChanged += (_, _) => RenderLines();
         var inputH = _txtSearch.PreferredSize.Height;
@@ -874,9 +875,11 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             return;
         }
         CopyNotesFromGrid();
-        var variances = _lines.Count(l => l.ObservationAccepted && l.Variance != 0);
+        var found = InventoryCountSummary.From(_lines);
         var confirm = AppTheme.ShowRtlMessage(this,
-            $"إتمام الجرد سيطبّق {variances} تسوية مخزون (Adjustment) على التشغيلات.\nهل تريد المتابعة؟",
+            $"عددت {found.Counted} تشغيلة، وفي {found.ShortBatches + found.ExtraBatches} منها فرق سيُعدَّل في المخزون."
+                + (found.NotCounted > 0 ? $"\nلم تُعدّ {found.NotCounted} تشغيلة، وستبقى كميتها كما هي. ما ليس موجوداً على الرف اكتب له 0." : "")
+                + "\nلا يمكن تعديل الجرد بعد إتمامه. هل تريد المتابعة؟",
             "تأكيد إتمام الجرد",
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning);
@@ -885,18 +888,41 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
 
         try
         {
-            _services.InventoryCounts.SaveLines(_active.Id, _lines, _services.RequireUserId());
-            var done = _services.InventoryCounts.Complete(_active.Id, _services.RequireUserId());
-            _ = done;
-            AppTheme.ShowRtlMessage(this, "تم إتمام الجرد وتطبيق التسويات.", "الجرد",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
-            RefreshData();
+            using var result = ApplyCompletion();
+            AppTheme.PolishText(result);
+            result.ShowDialog(FindForm());
         }
         catch (Exception ex)
         {
             AppTheme.ShowRtlMessage(this, ex.Message, "تعذر الإتمام", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
+
+    private InventoryCountResultForm ApplyCompletion()
+    {
+        _services.InventoryCounts.SaveLines(_active!.Id, _lines, _services.RequireUserId());
+        var done = _services.InventoryCounts.Complete(_active.Id, _services.RequireUserId());
+        RefreshData();
+        var currency = _services.CurrentSettings.CurrencySymbol;
+        InventoryCountResultForm? form = null;
+        form = new InventoryCountResultForm(InventoryCountSummary.From(done.Lines),
+            string.IsNullOrWhiteSpace(done.SessionNumber) ? done.Name : $"{done.SessionNumber} · {done.Name}", currency,
+            () =>
+            {
+                try
+                {
+                    ReportExportHelper.PrintTablePreview(
+                        InventoryExportTables.BuildCountVarianceReport(done, done.Lines, variancesOnly: true, currency), _services.PrintContext, form);
+                }
+                catch (Exception ex)
+                {
+                    AppTheme.ShowRtlMessage(form, ex.Message, "تعذرت الطباعة", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            });
+        return form;
+    }
+
+    public InventoryCountResultForm CompleteForTests() => ApplyCompletion();
 
     private void CancelSession()
     {

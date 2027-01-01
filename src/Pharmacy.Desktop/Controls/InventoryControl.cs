@@ -52,6 +52,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         var inputH = AppTheme.InputHeight();
 
         _txtSearch = new KryptonTextBox { Dock = DockStyle.Fill };
+        AppShortcuts.MarkSearch(_txtSearch);
         AppTheme.StyleTextBox(_txtSearch, 10.5f);
         _txtSearch.RightToLeft = RightToLeft.Yes;
         _txtSearch.CueHint.CueHintText = "ابحث بالاسم أو الرمز أو الباركود";
@@ -71,7 +72,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         AppTheme.StylePrimaryButton(btnAdd);
         FitLabel(btnAdd);
         btnAdd.Click += (_, _) => OpenMedicineDialog(null);
-        _btnPrint = OutlineButton("طباعة", PrintCurrentInventory);
+        _btnPrint = OutlineButton("طباعة", PrintCurrentInventory).AsPrint();
         _btnExport = OutlineButton("\u202Bتصدير CSV\u202C", ExportCurrentInventory);
         _btnEdit = OutlineButton("تعديل البيانات", EditSelectedMedicine);
         _btnQty = OutlineButton("تعديل الكمية", () => OpenQuantityDialog());
@@ -238,6 +239,32 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         ApplyFilter();
     }
 
+    private const int ShortFilter = 1;
+    private const int NearExpiryFilter = 2;
+
+    private static bool IsShort(Medicine medicine) => medicine.TotalQuantity <= medicine.ReorderLevel;
+
+    /// <summary>The same medicines the two filters list, so a number elsewhere always equals the list it opens.</summary>
+    public static (int Short, int Out, int NearExpiry) CountAlerts(AppServices services)
+    {
+        var medicines = services.Medicines.Search(activeOnly: false);
+        var today = DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var cutoff = DateTime.Today.AddDays(services.CurrentSettings.ExpiryAlertDays).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        return (medicines.Count(IsShort), medicines.Count(m => IsShort(m) && m.TotalQuantity <= 0), medicines.Count(m => NearExpiryDate(services, m, today, cutoff) is not null));
+    }
+
+    public void ShowShortages() => ShowFilter(ShortFilter);
+
+    public void ShowNearExpiry() => ShowFilter(NearExpiryFilter);
+
+    private void ShowFilter(int filter)
+    {
+        _txtSearch.Text = "";
+        _cmbFilter.SelectedIndex = filter;
+    }
+
+    public (int Filter, int Count) ListForTests => (_cmbFilter.SelectedIndex, _filteredMedicines.Count);
+
     /// <summary>Selects one medicine, and one of its batches when given, clearing a filter that would hide it.</summary>
     public bool ShowMedicine(string medicineId, string? batchId = null)
     {
@@ -342,11 +369,11 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
                 (!string.IsNullOrWhiteSpace(m.Category) && m.Category.Contains(q, StringComparison.OrdinalIgnoreCase)));
         }
 
-        var nearExpiryOnly = _cmbFilter.SelectedIndex == 2;
+        var nearExpiryOnly = _cmbFilter.SelectedIndex == NearExpiryFilter;
         filtered = _cmbFilter.SelectedIndex switch
         {
-            1 => filtered.Where(m => m.TotalQuantity <= m.ReorderLevel),
-            2 => filtered.Where(m => NearExpiryDate(m, todayStr, cutoff90) is not null),
+            ShortFilter => filtered.Where(IsShort),
+            NearExpiryFilter => filtered.Where(m => NearExpiryDate(_services, m, todayStr, cutoff90) is not null),
             3 => filtered.Where(m => !string.IsNullOrEmpty(m.NearestExpiryDate) && string.CompareOrdinal(m.NearestExpiryDate, todayStr) < 0),
             _ => filtered
         };
@@ -360,7 +387,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         foreach (var m in _filteredMedicines)
         {
             // This list is about the batch that is about to expire, even when an older one already has.
-            var expiry = nearExpiryOnly ? NearExpiryDate(m, todayStr, cutoff90) : m.NearestExpiryDate;
+            var expiry = nearExpiryOnly ? NearExpiryDate(_services, m, todayStr, cutoff90) : m.NearestExpiryDate;
             var status = m.TotalQuantity <= 0
                 ? "نفد المخزون"
                 : m.TotalQuantity <= m.ReorderLevel
@@ -412,7 +439,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
     }
 
     /// <summary>Earliest batch in stock that has not expired yet but will by <paramref name="cutoff"/>; null when there is none.</summary>
-    private string? NearExpiryDate(Medicine medicine, string today, string cutoff)
+    private static string? NearExpiryDate(AppServices services, Medicine medicine, string today, string cutoff)
     {
         var nearest = medicine.NearestExpiryDate;
         if (string.IsNullOrEmpty(nearest) || string.CompareOrdinal(nearest, cutoff) > 0)
@@ -420,7 +447,7 @@ public sealed class InventoryControl : UserControl, IRefreshableScreen
         if (string.CompareOrdinal(nearest, today) >= 0)
             return nearest;
         // The earliest batch has expired; a later one may still be close to it.
-        return _services.Medicines.GetBatchesForMedicine(medicine.Id)
+        return services.Medicines.GetBatchesForMedicine(medicine.Id)
             .Where(b => b.QuantityRemaining > 0 && string.CompareOrdinal(b.ExpiryDate, today) >= 0 && string.CompareOrdinal(b.ExpiryDate, cutoff) <= 0)
             .Min(b => b.ExpiryDate);
     }

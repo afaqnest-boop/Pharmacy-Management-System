@@ -51,9 +51,9 @@ public static class GlobalSearchRules
         new(SearchKinds.CustomerPayment, "دفعات العملاء", [AppNavKeys.Customers]),
         new(SearchKinds.SupplierPayment, "دفعات الموردين", [AppNavKeys.Suppliers]),
         new(SearchKinds.Voucher, "سندات القبض والصرف", [AppNavKeys.Cashbox]),
-        new(SearchKinds.FinancialAccount, "الحسابات المالية", [AppNavKeys.Accounting], AdminOnly: true),
-        new(SearchKinds.Transfer, "التحويلات المالية", [AppNavKeys.Accounting], AdminOnly: true),
-        new(SearchKinds.JournalEntry, "القيود المحاسبية", [AppNavKeys.Accounting], AdminOnly: true),
+        new(SearchKinds.FinancialAccount, "الحسابات المالية", [AppNavKeys.Accounting]),
+        new(SearchKinds.Transfer, "التحويلات المالية", [AppNavKeys.Accounting]),
+        new(SearchKinds.JournalEntry, "القيود المحاسبية", [AppNavKeys.Accounting]),
         new(SearchKinds.InventoryCount, "جلسات الجرد", [AppNavKeys.InventoryCount]),
         new(SearchKinds.User, "المستخدمون", [AppNavKeys.Users], AdminOnly: true),
         // Each notification type has its own rule, applied on top of this.
