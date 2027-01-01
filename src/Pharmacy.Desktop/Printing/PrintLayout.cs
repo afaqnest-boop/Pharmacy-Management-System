@@ -56,13 +56,14 @@ public sealed partial class PrintLayout : IDisposable
         _formats = [Format(StringAlignment.Near), Format(StringAlignment.Center), Format(StringAlignment.Far)];
 
         // A thermal head prints black or nothing: greys come out as scattered dots.
-        _ink = new SolidBrush(Thermal ? Color.Black : AppTheme.TextPrimary);
-        _muted = new SolidBrush(Thermal ? Color.Black : AppTheme.TextMuted);
-        _accent = new SolidBrush(Thermal ? Color.Black : AppTheme.PrimaryDark);
-        _tint = new SolidBrush(Thermal ? Color.White : AppTheme.CanvasBg);
-        _hairline = new Pen(Thermal ? Color.Black : Color.FromArgb(203, 213, 225), Thermal ? 1f : 0.6f);
-        _rule = new Pen(Thermal ? Color.Black : AppTheme.PrimaryDark, 1.6f);
-        _frame = new Pen(Thermal ? Color.Black : AppTheme.PrimaryDark, Thermal ? 1.8f : 1f);
+        Color Pick(Color document, Color report) => Thermal ? Color.Black : sheet.IsReport ? report : document;
+        _ink = new SolidBrush(Pick(AppTheme.TextPrimary, Color.Black));
+        _muted = new SolidBrush(Pick(AppTheme.TextMuted, Color.FromArgb(64, 64, 64)));
+        _accent = new SolidBrush(Pick(AppTheme.PrimaryDark, Color.Black));
+        _tint = new SolidBrush(Thermal || sheet.IsReport ? Color.White : AppTheme.CanvasBg);
+        _hairline = new Pen(Pick(Color.FromArgb(203, 213, 225), Color.FromArgb(160, 160, 160)), Thermal ? 1f : 0.6f);
+        _rule = new Pen(Pick(AppTheme.PrimaryDark, Color.Black), !Thermal && sheet.IsReport ? 1f : 1.6f);
+        _frame = new Pen(Pick(AppTheme.PrimaryDark, Color.Black), Thermal ? 1.8f : 1f);
         _dots = new Pen(Color.Black, 1f) { DashPattern = [1.5f, 3f] };
         _printedAt = $"طُبع في {DateTime.Now:yyyy/MM/dd HH:mm}" +
             (string.IsNullOrWhiteSpace(sheet.Context.PrintedBy) ? "" : $" · {sheet.Context.PrintedBy}");
@@ -157,7 +158,7 @@ public sealed partial class PrintLayout : IDisposable
                 PrintTotals totals => [Totals(totals, _width, 0)],
                 PrintSplit split when Thermal => [Totals(split.Totals, _width, 0), Fields(split.Details)],
                 PrintSplit split => [Split(split)],
-                PrintFigures figures => FigureRows(figures),
+
                 PrintNote note => [Note(note)],
                 PrintSignatures signatures => [Signatures(signatures)],
                 PrintTable table => Thermal ? StackedTable(table) : Table(table, pageHeight),
@@ -175,11 +176,12 @@ public sealed partial class PrintLayout : IDisposable
 
     private Part Heading()
     {
-        const float emblem = 30f;
+        var emblem = _sheet.IsReport ? 0f : 30f;
+        var beside = _sheet.IsReport ? 0f : 10f;
         var settings = _sheet.Context.Settings;
         var a5 = _sheet.Paper == PrintPaper.A5;
         var titleWidth = _width * 0.42f;
-        var nameWidth = _width - titleWidth - emblem - 20;
+        var nameWidth = _width - titleWidth - emblem - beside - 10;
         var name = Fit(settings.PharmacyName, a5 ? 13f : 15f, true, nameWidth);
         var contact = Fit(Contact(), 8.5f, false, nameWidth);
         var title = Fit(_sheet.Title, a5 ? 13f : 14f, true, titleWidth);
@@ -187,8 +189,9 @@ public sealed partial class PrintLayout : IDisposable
         var height = Math.Max(Math.Max(name.Height + contact.Height, title.Height + number.Height), emblem) + 8;
         return new Part(height + 14, (g, y) =>
         {
-            DrawEmblem(g, _width - emblem, y + 2, emblem);
-            var x = _width - emblem - 10 - nameWidth;
+            if (!_sheet.IsReport)
+                DrawEmblem(g, _width - emblem, y + 2, emblem);
+            var x = _width - emblem - beside - nameWidth;
             Write(g, name, x, y, nameWidth, Side.Right, _ink);
             Write(g, contact, x, y + name.Height, nameWidth, Side.Right, _muted);
             Write(g, title, 0, y, titleWidth, Side.Left, _accent);
@@ -360,33 +363,6 @@ public sealed partial class PrintLayout : IDisposable
         });
     }
 
-    private IEnumerable<Part> FigureRows(PrintFigures figures)
-    {
-        const float gap = 8f;
-        var perRow = _sheet.Paper switch { PrintPaper.A4Landscape => 5, PrintPaper.A4 => 4, _ => 3 };
-        // Five boxes read better as 3 + 2 than as 4 + 1.
-        if (figures.Items.Count > perRow && figures.Items.Count % perRow == 1)
-            perRow--;
-        foreach (var row in figures.Items.Chunk(perRow))
-        {
-            var columns = Math.Min(perRow, figures.Items.Count);
-            var width = (_width - gap * (columns - 1)) / columns;
-            var cells = row.Select(f => (Label: Fit(f.Label, 8f, false, width - 14), Value: Fit(f.Value ?? "", 10.5f, true, width - 14), f.Strong)).ToList();
-            var height = cells.Max(c => c.Label.Height + c.Value.Height) + 8;
-            yield return new Part(height + 8, (g, y) =>
-            {
-                for (var i = 0; i < cells.Count; i++)
-                {
-                    var x = _width - (i + 1) * width - i * gap;
-                    g.DrawRectangle(_hairline, x, y, width, height);
-                    g.FillRectangle(cells[i].Strong ? _accent : _muted, x + width - 2.5f, y, 2.5f, height);
-                    Write(g, cells[i].Label, x + 6, y + 4, width - 14, Side.Right, _muted);
-                    Write(g, cells[i].Value, x + 6, y + 4 + cells[i].Label.Height, width - 14, Side.Right, cells[i].Strong ? _accent : _ink);
-                }
-            });
-        }
-    }
-
     private Part Note(PrintNote note)
     {
         var heading = Fit(note.Heading ?? "", Body, true, _width);
@@ -476,7 +452,10 @@ public sealed partial class PrintLayout : IDisposable
             var height = Math.Max(cells.Max(c => c.Height) + 7, min);
             return new Part(height, (g, y) =>
             {
-                if (strong)
+                // Headings and totals stand out by bold type between two lines, or on a tint where colour is wanted.
+                if (strong && _sheet.IsReport)
+                    g.DrawLine(_rule, 0, y, _width, y);
+                else if (strong)
                     g.FillRectangle(_tint, 0, y, _width, height);
                 var right = _width;
                 for (var i = 0; i < cells.Length; i++)
@@ -578,12 +557,18 @@ public sealed partial class PrintLayout : IDisposable
     /// </summary>
     public static string Shape(string text) =>
         LatinRun().Replace(
-            BracketAfterLatin().Replace(PopupStyle.Plain(text).Replace(" — ", " - "), "$0\u200E"),
-            m => m.Value.All(char.IsAsciiLetterOrDigit) ? m.Value : "\u200E" + m.Value);
+            BracketAfterLatin().Replace(LatinNameBeforeCode().Replace(PopupStyle.Plain(text).Replace(" — ", " - "), "\u200E$0"), "$0\u200E"),
+            m => m.Value.All(char.IsAsciiLetterOrDigit) ? m.Value
+                // The full stop of "Est." jumps to the front of the name when a bracket or an Arabic word follows.
+                : "\u200E" + m.Value + (m.Value[^1] == '.' && m.Value.Any(char.IsAsciiLetter) ? "\u200E" : ""));
 
     // A code in brackets after a Latin name: without a mark behind it the closing bracket jumps to the other end.
     [GeneratedRegex(@"(?<=[A-Za-z][^\u0600-\u06FF]*)\([A-Za-z0-9.\- ]+\)")]
     private static partial Regex BracketAfterLatin();
+
+    // "(Salem Trading Est.) (C-00029)": both brackets read as one piece, or the first one opens at the wrong end.
+    [GeneratedRegex(@"\([A-Za-z][^()\u0600-\u06FF]*\)(?= \([A-Za-z0-9.\- ]+\))")]
+    private static partial Regex LatinNameBeforeCode();
 
     [GeneratedRegex(@"(?<![\w.,:/\-+])[+\-]?[A-Za-z0-9][A-Za-z0-9.,:/\-+_%#@]*")]
     private static partial Regex LatinRun();

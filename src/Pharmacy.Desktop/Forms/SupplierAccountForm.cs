@@ -211,8 +211,14 @@ public sealed class SupplierAccountForm : KryptonForm
     public void HighlightDue() => Shown += (_, _) =>
     {
         _tabs.SelectPage(1);
-        AttentionFlash.List(_gridOutstanding);
+        if (_outstandingCount > 0)
+            AttentionFlash.List(_gridOutstanding);
+        else
+            AttentionFlash.Figure(_lblSummary);
     };
+
+    /// <summary>Call before showing the window: it points at the balances at the top.</summary>
+    public void HighlightSummary() => Shown += (_, _) => AttentionFlash.Figure(_lblSummary);
 
     private static KryptonDataGridView CreateGrid()
     {
@@ -385,7 +391,7 @@ public sealed class SupplierAccountForm : KryptonForm
         var party = _account.Supplier;
         var dates = period is null ? "حتى " + DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "الفترة " + period.Period.Describe();
         ReportExportHelper.PrintLog(this, grid, pager, $"{title} - {HumanIdRules.FormatNameWithCode(party.Name, party.Code)}",
-            $"{dates} - {_services.CurrentSettings.PharmacyName}", $"عدد السجلات: {pager.TotalCount}", _services.PrintContext);
+            $"{dates} - {_services.CurrentSettings.PharmacyName}", _services.PrintContext);
     }
 
     private void OpenSelectedPurchase(KryptonDataGridView grid)

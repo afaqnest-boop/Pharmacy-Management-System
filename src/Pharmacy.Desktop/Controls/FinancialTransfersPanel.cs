@@ -58,7 +58,7 @@ public sealed class FinancialTransfersPanel : UserControl
         };
 
         _btnPrintLog.Click += (_, _) => ReportExportHelper.PrintLog(this, _grid, _pager, "سجل التحويلات",
-            $"الفترة {_period.Describe()} - {_services.CurrentSettings.PharmacyName}", $"عدد التحويلات: {_transfers.Count}", _services.PrintContext);
+            $"الفترة {_period.Describe()} - {_services.CurrentSettings.PharmacyName}", _services.PrintContext);
 
         var toolbar = new FlowLayoutPanel
         {

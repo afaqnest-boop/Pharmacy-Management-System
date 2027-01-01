@@ -25,6 +25,8 @@ public readonly record struct PurchaseTotals(
 
 public static class PurchaseReceivingRules
 {
+    public const string NegativeFreeQuantityMessage = "الكمية المجانية لا يمكن أن تكون سالبة.";
+
     public const string SupplierRequiredForBalanceMessage =
         "اختر مورداً عندما يتبقى مبلغ على فاتورة المشتريات. الدين لا يُسجَّل بدون مورد.";
 
@@ -115,11 +117,13 @@ public static class PurchaseReceivingRules
 
     public static long CostRounding(IEnumerable<PurchaseCreateItemRequest> items)
     {
+        var lines = items as IReadOnlyList<PurchaseCreateItemRequest> ?? items.ToList();
+        var costs = StockCostsOf(lines);
         long rounding = 0;
-        foreach (var item in items)
+        for (var i = 0; i < lines.Count; i++)
         {
-            var stocked = checked(BaseCostOf(item) * BaseQuantityOf(item));
-            rounding = checked(rounding + LineTotalOf(item) - stocked);
+            var stocked = checked(costs[i] * ReceivedQuantityOf(lines[i]));
+            rounding = checked(rounding + LineTotalOf(lines[i]) - stocked);
         }
         return rounding;
     }
@@ -140,6 +144,8 @@ public static class PurchaseReceivingRules
             BatchNumber = i.BatchNumber,
             ExpiryDate = i.ExpiryDate,
             Quantity = i.Quantity,
+            FreeQuantity = i.FreeQuantity,
+            FreeUnitFactor = i.FreeUnitFactor,
             UnitCostMinor = i.UnitCostMinor < 0 ? i.UnitCostMinor : ExchangeRules.ToBase(i.UnitCostMinor, rate),
             UnitSalePriceMinor = i.UnitSalePriceMinor,
             PackagingUnitNameAr = i.PackagingUnitNameAr,
@@ -157,7 +163,38 @@ public static class PurchaseReceivingRules
     public static int BaseQuantityOf(PurchaseCreateItemRequest item) =>
         PackagingUnitRules.ToBaseQuantity(item.Quantity, QuantityFactor(item));
 
-    /// <summary>Stock cost per base unit (rounded down; the remainder is <see cref="CostRounding(IEnumerable{PurchaseCreateItemRequest})"/>).</summary>
+    /// <summary>Free units of the line in base units.</summary>
+    public static int FreeQuantityOf(PurchaseCreateItemRequest item)
+    {
+        if (item.FreeQuantity < 0)
+            throw new ArgumentException(NegativeFreeQuantityMessage);
+        return PackagingUnitRules.ToBaseQuantity(item.FreeQuantity, item.FreeUnitFactor >= 1 ? item.FreeUnitFactor : PriceFactorOf(item));
+    }
+
+    /// <summary>All units entering the stock, in base units: purchased and free.</summary>
+    public static int ReceivedQuantityOf(PurchaseCreateItemRequest item) =>
+        PackagingUnitRules.CompositeToBase([(BaseQuantityOf(item), 1), (FreeQuantityOf(item), 1)]);
+
+    /// <summary>
+    /// Stock cost per base unit of every line, rounded down. Batches carry their real acquisition cost, so what a line costs
+    /// is spread over all the units it brought in, free ones included: 100 paid + 50 free for 100,000 cost 666.67 each.
+    /// Free goods entered on a line of their own (another batch or expiry) share the cost of the same medicine's purchased
+    /// lines on the invoice. A line without free goods keeps the price it was bought at.
+    /// </summary>
+    public static IReadOnlyList<long> StockCostsOf(IReadOnlyList<PurchaseCreateItemRequest> items)
+    {
+        var shared = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var medicine in items.GroupBy(i => i.MedicineId, StringComparer.Ordinal))
+        {
+            if (medicine.Any(i => BaseQuantityOf(i) == 0 && FreeQuantityOf(i) > 0))
+                shared[medicine.Key] = ComputeSubtotal(medicine) / medicine.Sum(i => (long)ReceivedQuantityOf(i));
+        }
+        return items.Select(i => shared.TryGetValue(i.MedicineId, out var cost) ? cost
+            : FreeQuantityOf(i) > 0 ? LineTotalOf(i) / ReceivedQuantityOf(i)
+            : BaseCostOf(i)).ToList();
+    }
+
+    /// <summary>Purchase price per base unit (rounded down; the remainder is <see cref="CostRounding(IEnumerable{PurchaseCreateItemRequest})"/>).</summary>
     public static long BaseCostOf(PurchaseCreateItemRequest item) =>
         PackagingUnitRules.ToBaseUnitPrice(item.UnitCostMinor, PriceFactorOf(item));
 
@@ -213,7 +250,7 @@ public static class PurchaseReceivingRules
     /// <summary>Payment status of a saved invoice, or that it was cancelled.</summary>
     public static string DescribeStatus(Purchase purchase) =>
         purchase.IsCancelled ? CancelledStatus
-        : purchase.IsFullyReturned ? "مرتجعة بالكامل"
+        : purchase.IsFullyReturned ? purchase.KeepsFreeGoods ? "أُرجع المشترى وبقي المجاني" : "مرتجعة بالكامل"
         : DescribePaymentStatus(purchase.PaymentStatus);
 
     public static string DescribePaymentStatus(string status) => status switch

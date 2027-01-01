@@ -365,7 +365,7 @@ public sealed class CustomerAccountForm : KryptonForm
         var party = _account.Customer;
         var dates = period is null ? "حتى " + DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "الفترة " + period.Period.Describe();
         ReportExportHelper.PrintLog(this, grid, pager, $"{title} - {HumanIdRules.FormatNameWithCode(party.Name, party.Code)}",
-            $"{dates} - {_services.CurrentSettings.PharmacyName}", $"عدد السجلات: {pager.TotalCount}", _services.PrintContext);
+            $"{dates} - {_services.CurrentSettings.PharmacyName}", _services.PrintContext);
     }
 
     private void OpenSelectedSale(KryptonDataGridView grid)

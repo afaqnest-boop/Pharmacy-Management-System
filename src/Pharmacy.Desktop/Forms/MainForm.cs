@@ -320,6 +320,7 @@ public sealed partial class MainForm : Form
         AddNav(_navPanel, AppNavKeys.Inventory, "\uE8F1", "المخزون");
         AddNav(_navPanel, AppNavKeys.InventoryCount, "\uE9D9", "الجرد");
         AddNav(_navPanel, AppNavKeys.SaleShortages, "\uE9F3", "تسوية النقص");
+        AddNav(_navPanel, AppNavKeys.InventoryReports, "\uE9F9", "تقارير المخزون");
 
         AddNavSection(_navPanel, "purchasing");
         AddNav(_navPanel, AppNavKeys.Purchases, "\uE7B8", "المشتريات");
@@ -852,6 +853,7 @@ public sealed partial class MainForm : Form
             "inventory" => ("المخزون", "الأدوية والتشغيلات والصلاحية"),
             "inventory-count" => ("الجرد", "مطابقة الكمية الدفترية مع الفعلي وتسوية الفروقات"),
             "sale-shortages" => ("تسوية النقص", "مبيعات تجاوزت الرصيد وتحتاج تشغيلة"),
+            "inventory-reports" => ("تقارير المخزون", "الأرصدة والنواقص والصلاحية وحركة الأدوية والجرد"),
             "purchases" => ("المشتريات", "فواتير الشراء وتوريد المخزون"),
             "purchase-return" => ("مرتجع للموردين", "اختيار فاتورة مشتريات ثم تسجيل المرتجع من تفاصيلها"),
             "customers" => ("العملاء", "حسابات العملاء والديون والدفعات"),
@@ -887,6 +889,7 @@ public sealed partial class MainForm : Form
                 "inventory" => new InventoryControl(_services),
                 "inventory-count" => new InventoryCountControl(_services),
                 "sale-shortages" => new SaleShortagesControl(_services),
+                "inventory-reports" => CreateInventoryReports(),
                 "purchases" => new PurchasesControl(_services),
                 "purchase-return" => new SupplierReturnControl(_services),
                 "suppliers" => new SuppliersControl(_services),

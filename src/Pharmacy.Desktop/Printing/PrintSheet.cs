@@ -16,6 +16,8 @@ public sealed record PrintSheet(string Title, PrintPaper Paper, PrintContext Con
     public string? BannerDetail { get; init; }
     public string? ClosingMessage { get; init; }
     public IReadOnlyList<PrintBlock> Blocks { get; init; } = [];
+    /// <summary>Reports are filed and photocopied: black and grey only, without the emblem or any filled area.</summary>
+    public bool IsReport { get; init; }
 
     public bool IsThermal => Paper == PrintPaper.Thermal80;
     public string DocumentName => string.IsNullOrWhiteSpace(Number) ? Title : $"{Title} {Number}";
@@ -64,11 +66,6 @@ public sealed record PrintSplit(PrintFields Details, PrintTotals Totals) : Print
     public override IEnumerable<string> TextLines() => Totals.TextLines().Concat(Details.TextLines());
 }
 
-/// <summary>Key figures of a report, shown as a row of small boxes.</summary>
-public sealed record PrintFigures(IReadOnlyList<PrintField> Items) : PrintBlock
-{
-    public override IEnumerable<string> TextLines() => Items.Select(f => f.Text);
-}
 
 public sealed record PrintNote(string Text, string? Heading = null) : PrintBlock
 {

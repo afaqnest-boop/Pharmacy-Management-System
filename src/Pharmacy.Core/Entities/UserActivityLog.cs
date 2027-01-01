@@ -36,6 +36,7 @@ public static class UserActivityActions
     public const string FinancialAccountCreated = "FinancialAccountCreated";
     public const string FinancialAccountUpdated = "FinancialAccountUpdated";
     public const string FinancialAccountDeactivated = "FinancialAccountDeactivated";
+    public const string FinancialAccountActivated = "FinancialAccountActivated";
     public const string FinancialTransferRecorded = "FinancialTransferRecorded";
     public const string FinancialTransferReversed = "FinancialTransferReversed";
     public const string LoginFailed = "LoginFailed";

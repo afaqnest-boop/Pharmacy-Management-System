@@ -62,8 +62,16 @@ public sealed class PrintPreviewForm : KryptonForm
         Shown += (_, _) => AppTheme.ApplyFormHeader(this, lightChrome: true);
     }
 
+    /// <summary>Receives the sheet instead of opening the window, on the thread that set it.</summary>
+    [ThreadStatic] public static Action<PrintSheet>? ShowForTests;
+
     public static void Show(PrintSheet sheet, string? printerName, IWin32Window? owner)
     {
+        if (ShowForTests is { } show)
+        {
+            show(sheet);
+            return;
+        }
         // Windows draws a preview through a printer, even one that only writes files.
         if (PrinterSettings.InstalledPrinters.Count == 0)
         {

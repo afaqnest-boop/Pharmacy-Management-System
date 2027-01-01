@@ -69,7 +69,7 @@ public sealed class SaleShortagesControl : UserControl, IRefreshableScreen
         PopupStyle.PrepareGrid(_grid, openOnDoubleClick: false);
 
         _btnPrint = PopupStyle.Button("طباعة", () => ReportExportHelper.PrintLog(this, _grid, _pager!, "مبيعات تحتاج تسوية",
-            $"الفترة {_period!.Period.Describe()} - {_services.CurrentSettings.PharmacyName}", $"عدد السجلات: {_shortages.Count}", _services.PrintContext));
+            $"الفترة {_period!.Period.Describe()} - {_services.CurrentSettings.PharmacyName}", _services.PrintContext));
         _period = new DateRangeFilter("الكل", _btnPrint);
         _period.RangeChanged += (_, _) => ShowRows();
 

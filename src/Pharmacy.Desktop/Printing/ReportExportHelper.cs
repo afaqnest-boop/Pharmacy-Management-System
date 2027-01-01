@@ -14,15 +14,15 @@ public static class ReportExportHelper
 
     /// <param name="totals">The bottom row, when the caller knows it; otherwise the movement columns are added up.</param>
     public static void PrintGridPreview(
-        DataGridView grid, string reportTitle, string subtitle, string summaryLine, PrintContext context,
+        DataGridView grid, string reportTitle, string subtitle, PrintContext context,
         IWin32Window? owner = null, IReadOnlyList<string>? totals = null) =>
-        PrintTablePreview(WithMovementTotals(FromGrid(grid, reportTitle, subtitle, summaryLine) with { TotalsRow = totals }), context, owner);
+        PrintTablePreview(WithMovementTotals(FromGrid(grid, reportTitle, subtitle) with { TotalsRow = totals }), context, owner);
 
     /// <summary>Prints every row of a log, not only the page on screen.</summary>
-    public static void PrintLog(Control owner, DataGridView grid, CapturedGridPager pager, string title, string subtitle, string summary, PrintContext context)
+    public static void PrintLog(Control owner, DataGridView grid, CapturedGridPager pager, string title, string subtitle, PrintContext context)
     {
         pager.ShowAll();
-        try { PrintGridPreview(grid, title, subtitle, summary, context, owner.FindForm()); }
+        try { PrintGridPreview(grid, title, subtitle, context, owner.FindForm()); }
         catch (Exception ex) { AppTheme.ShowRtlMessage(owner.FindForm(), ex.Message, "تعذرت الطباعة", MessageBoxButtons.OK, MessageBoxIcon.Error); }
         finally { pager.ShowPage(); }
     }
@@ -98,7 +98,7 @@ public static class ReportExportHelper
         return table with { TotalsRow = totals };
     }
 
-    public static ReportTable FromGrid(DataGridView grid, string reportTitle = "", string subtitle = "", string summaryLine = "")
+    public static ReportTable FromGrid(DataGridView grid, string reportTitle = "", string subtitle = "")
     {
         var visibleCols = grid.Columns.Cast<DataGridViewColumn>().Where(c => c.Visible).ToList();
         var rows = new List<IReadOnlyList<string>>();
@@ -112,7 +112,7 @@ public static class ReportExportHelper
         {
             Title = reportTitle,
             Subtitle = subtitle,
-            SummaryLine = summaryLine,
+
             Landscape = visibleCols.Count > 6,
             Columns = visibleCols.Select(c => new ReportTableColumn(c.HeaderText)).ToList(),
             Rows = rows

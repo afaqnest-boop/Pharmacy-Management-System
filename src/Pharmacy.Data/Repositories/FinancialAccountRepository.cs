@@ -301,7 +301,7 @@ public sealed class FinancialAccountRepository
             if (current.RowVersion != request.ExpectedRowVersion)
                 throw new InvalidOperationException(FinancialAccountRules.ConcurrencyMessage);
 
-            if (CashierCustody.IsBox(conn, tx, current.Id) || CashierCustody.ReceivesHandovers(conn, tx, current.Id))
+            if (CashierCustody.IsActiveBox(conn, tx, current.Id) || CashierCustody.ReceivesHandovers(conn, tx, current.Id))
                 throw new InvalidOperationException("الحساب مرتبط بصناديق الكاشير. أوقف صندوق الكاشير أولاً من شاشة «صناديق الكاشير».");
             var reason = FinancialAccountRules.DeactivationBlockReason(current, LedgerWriter.CurrencySymbol(conn, tx));
             if (reason is not null)
@@ -328,6 +328,47 @@ public sealed class FinancialAccountRepository
             var updated = Load(conn, tx, current.Id)!;
             EnqueueUpsert(conn, tx, updated);
             UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.FinancialAccountDeactivated,
+                $"{updated.NameAr} ({updated.Code} / {updated.AccountCode})");
+            return updated;
+        });
+    }
+
+    /// <summary>Puts a stopped account back into use. Its ledger account was never touched, so only the flag changes.</summary>
+    public FinancialAccount Activate(FinancialAccountActivateRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _uow.ExecuteImmediate((conn, tx) =>
+        {
+            var actor = UserAccess.Require(conn, tx, request.ActingUserId, PharmacyOperation.FinancialAccountsManage);
+            var current = Load(conn, tx, request.Id) ?? throw new InvalidOperationException(FinancialAccountRules.NotFoundMessage);
+            if (current.RowVersion != request.ExpectedRowVersion)
+                throw new InvalidOperationException(FinancialAccountRules.ConcurrencyMessage);
+            if (current.IsActive)
+                throw new InvalidOperationException("الحساب نشط مسبقاً.");
+            // Its name may have been given to another account in the meantime.
+            if (ActiveNameExists(conn, tx, current.NameAr, current.Id))
+                throw new InvalidOperationException(FinancialAccountRules.DuplicateNameMessage);
+
+            using (var upd = conn.CreateCommand())
+            {
+                upd.Transaction = tx;
+                upd.CommandText = """
+                    UPDATE FinancialAccounts
+                    SET IsActive = 1, DeactivatedAtUtc = NULL, DeactivatedByUserId = NULL,
+                        RowVersion = RowVersion + 1, UpdatedByUserId = @UserId, UpdatedAtUtc = @Now
+                    WHERE Id = @Id AND RowVersion = @Expected AND IsActive = 0;
+                    """;
+                upd.Parameters.AddWithValue("@Now", UtcClock.NowIso());
+                upd.Parameters.AddWithValue("@UserId", actor.Id);
+                upd.Parameters.AddWithValue("@Id", current.Id);
+                upd.Parameters.AddWithValue("@Expected", request.ExpectedRowVersion);
+                if (upd.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException(FinancialAccountRules.ConcurrencyMessage);
+            }
+
+            var updated = Load(conn, tx, current.Id)!;
+            EnqueueUpsert(conn, tx, updated);
+            UserActivityRepository.Insert(conn, tx, actor.Id, UserActivityActions.FinancialAccountActivated,
                 $"{updated.NameAr} ({updated.Code} / {updated.AccountCode})");
             return updated;
         });

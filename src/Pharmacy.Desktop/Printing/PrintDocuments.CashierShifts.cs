@@ -25,6 +25,7 @@ public static partial class PrintDocuments
         var t = shift.Totals;
         return Receipt("تقرير إغلاق وردية", "رقم الوردية", shift.ShiftNumber, context) with
         {
+            IsReport = true,
             Banner = shift.IsOpen ? "الوردية ما زالت مفتوحة" : null,
             Blocks =
             [

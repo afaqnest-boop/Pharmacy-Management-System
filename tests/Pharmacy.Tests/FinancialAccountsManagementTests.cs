@@ -1,5 +1,6 @@
 ﻿using Microsoft.Data.Sqlite;
 using Pharmacy.Core.Accounting;
+using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Sync;
 using Pharmacy.Data.Accounting;
@@ -53,7 +54,7 @@ public sealed class FinancialAccountsManagementTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(43L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(46L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(after, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 28;"));
         Assert.Equal(systemRows, SystemRows(after));
         Assert.Equal(ledger, LedgerChecksum(after));
@@ -395,6 +396,54 @@ public sealed class FinancialAccountsManagementTests
         Assert.Contains(service.List(fx.Admin, includeInactive: true), a => a.Id == account.Id && !a.IsActive);
 
         Assert.Throws<InvalidOperationException>(() => service.Deactivate(Deactivation(fx, deactivated)));
+    }
+
+    [Fact]
+    public void Activate_PutsAStoppedAccountBackIntoUse_UnlessItsNameWasTaken()
+    {
+        using var fx = new TestDatabaseFixture();
+        var service = Service(fx);
+        FinancialAccountActivateRequest Activation(FinancialAccount a, string? user = null) =>
+            new() { Id = a.Id, ExpectedRowVersion = a.RowVersion, ActingUserId = user ?? fx.Admin.Id };
+        var account = service.Create(Request(fx, "محفظة"));
+        Assert.Throws<InvalidOperationException>(() => service.Activate(Activation(account)));
+
+        var stopped = service.Deactivate(Deactivation(fx, account));
+        var cashier = fx.Users.Create("act-cash", "1234", "كاشير", UserRoles.Cashier, allowedTabs: AppNavKeys.Accounting, actingUserId: fx.Admin.Id);
+        Assert.Throws<InvalidOperationException>(() => service.Activate(Activation(stopped, cashier.Id)));
+        Assert.Throws<InvalidOperationException>(() => service.Activate(Activation(account)));
+
+        var other = service.Create(Request(fx, "محفظة"));
+        Assert.Equal(FinancialAccountRules.DuplicateNameMessage, Assert.Throws<InvalidOperationException>(() => service.Activate(Activation(stopped))).Message);
+        service.Deactivate(Deactivation(fx, other));
+
+        var active = service.Activate(Activation(stopped));
+        Assert.True(active.IsActive);
+        Assert.Null(active.DeactivatedAtUtc);
+        Assert.Null(active.DeactivatedByUserId);
+        Assert.Contains(service.List(fx.Admin, includeInactive: false), a => a.Id == account.Id);
+        Assert.False(service.Deactivate(Deactivation(fx, active)).IsActive);
+        using var conn = fx.Factory.OpenConnection();
+        Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM UserActivityLogs WHERE Action = 'FinancialAccountActivated';"));
+    }
+
+    [Fact]
+    public void CashierBoxAccount_CanBeStoppedAfterItsBox_AndTheBoxWaitsForItsAccount()
+    {
+        using var fx = new TestDatabaseFixture();
+        var service = Service(fx);
+        new CashboxRepository(fx.Factory, fx.UnitOfWork).ConfirmOpening(new OpeningConfirmRequest { CountedCashMinor = 10_000, ActingUserId = fx.Admin.Id, ClientRequestId = "open" });
+        var shifts = new CashierShiftRepository(fx.Factory, fx.UnitOfWork);
+        var box = shifts.CreateBox(new CashierBoxCreateRequest { NameAr = "صندوق كاشير", CurrencyCode = Money.DefaultSymbol, ActingUserId = fx.Admin.Id, ClientRequestId = "box" });
+        FinancialAccount Account() => service.List(fx.Admin, includeInactive: true).Single(a => a.Id == box.FinancialAccountId);
+        Assert.Contains("أوقف صندوق الكاشير أولاً", Assert.Throws<InvalidOperationException>(() => service.Deactivate(Deactivation(fx, Account()))).Message);
+
+        box = shifts.UpdateBox(box.Id, false, box.RowVersion, fx.Admin.Id);
+        var stopped = service.Deactivate(Deactivation(fx, Account()));
+        Assert.Contains("فعّله أولاً", Assert.Throws<InvalidOperationException>(() => shifts.UpdateBox(box.Id, true, box.RowVersion, fx.Admin.Id)).Message);
+
+        service.Activate(new FinancialAccountActivateRequest { Id = stopped.Id, ExpectedRowVersion = stopped.RowVersion, ActingUserId = fx.Admin.Id });
+        Assert.True(shifts.UpdateBox(box.Id, true, box.RowVersion, fx.Admin.Id).IsActive);
     }
 
     // ── Authorization ───────────────────────────────────────────────────────

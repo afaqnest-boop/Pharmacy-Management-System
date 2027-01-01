@@ -133,7 +133,7 @@ public sealed class PrintingTests
         {
             Title = "السجل الموحد",
             Subtitle = "الفترة من 2026-12-01 إلى 2026-12-25 - صيدلية الاختبار",
-            SummaryLine = "افتتاحي 0.00 ر.ي · وارد 20,100.00 ر.ي · ختامي 20,100.00 ر.ي",
+
             Columns = [new("التاريخ"), new("المرجع"), new("البيان", 3), new("مدين"), new("دائن"), new("الرصيد")],
             Rows = rows
         };
@@ -152,7 +152,7 @@ public sealed class PrintingTests
         Assert.Contains(pages[^1], l => l.Text == "20,100.00");
         Assert.Contains(pages[0], l => l.Text.Contains("المبالغ بعملة: ر.ي"));
         Assert.Contains(pages[0], l => l.Text == "الفترة من 2026-12-01 إلى 2026-12-25");
-        Assert.Contains(pages[0], l => l.Text == "ختامي");
+
         Assert.DoesNotContain(pages.SelectMany(p => p), l => l.Text == "0.00");
     }
 
@@ -161,7 +161,7 @@ public sealed class PrintingTests
     {
         var table = new ReportTable
         {
-            Title = "حركات", Subtitle = "", SummaryLine = "",
+            Title = "حركات", Subtitle = "",
             Columns = [new("المرجع"), new("مدين"), new("دائن")],
             Rows = [["A", "1.00 ر.ي", "0.00 ر.ي"], ["B", "2.00 $", "0.00 $"]]
         };

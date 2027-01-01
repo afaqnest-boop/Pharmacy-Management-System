@@ -44,8 +44,6 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
     private CapturedGridPager _periodPager = null!;
     private UnifiedLedgerResult _ledger = new();
     private string _reportSummaryLine = "";
-    private string _ledgerSummaryLine = "";
-    private string _periodSummaryLine = "";
     private bool _loadingAccounts;
 
     public const int LedgerTab = 1;
@@ -219,7 +217,7 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         _btnExportReport.Margin = new Padding(6, 4, 6, 4);
         _btnPrintReport.Margin = new Padding(6, 4, 6, 4);
         _btnExportReport.Click += (_, _) => ExportGrid(_grid, _pager, "accounting_report", "تقرير محاسبي");
-        _btnPrintReport.Click += (_, _) => PrintGrid(_grid, _pager, _cmb.SelectedItem?.ToString() ?? "تقرير محاسبي", _reportSummaryLine);
+        _btnPrintReport.Click += (_, _) => PrintGrid(_grid, _pager, _cmb.SelectedItem?.ToString() ?? "تقرير محاسبي", ReportNote());
 
         var actions = new FlowLayoutPanel
         {
@@ -313,9 +311,9 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
             btn.Margin = new Padding(6, 4, 6, 4);
         }
         _btnExportLedger.Click += (_, _) => ExportGrid(_ledgerGrid, _ledgerPager, "unified_ledger", "دفتر الحركة الموحد");
-        _btnPrintLedger.Click += (_, _) => PrintGrid(_ledgerGrid, _ledgerPager, "السجل الموحد", _ledgerSummaryLine);
+        _btnPrintLedger.Click += (_, _) => PrintGrid(_ledgerGrid, _ledgerPager, "السجل الموحد");
         _btnExportPeriod.Click += (_, _) => ExportGrid(_periodGrid, _periodPager, "period_statement", "كشف الفترة");
-        _btnPrintPeriod.Click += (_, _) => PrintGrid(_periodGrid, _periodPager, "كشف الفترة", _periodSummaryLine);
+        _btnPrintPeriod.Click += (_, _) => PrintGrid(_periodGrid, _periodPager, "كشف الفترة");
 
         var filters = CreateWrapBar();
         filters.Controls.AddRange([
@@ -628,13 +626,6 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         _sumClosing.Text = IsolatedMoney(_ledger.ClosingMinor, cur);
         _sumClosing.ForeColor = _ledger.ClosingMinor < 0 ? AppTheme.PrimaryDark : AppTheme.TextPrimary;
 
-        _ledgerSummaryLine = "افتتاحي " + Money.Format(_ledger.OpeningMinor, cur)
-            + " · وارد " + Money.Format(_ledger.InMinor, cur)
-            + " · صادر " + Money.Format(_ledger.OutMinor, cur)
-            + " · تحويلات داخلية " + Money.Format(_ledger.InternalTransferTotalMinor, cur)
-            + " · ختامي " + Money.Format(_ledger.ClosingMinor, cur);
-        _periodSummaryLine = _ledgerSummaryLine;
-
         ShowEmpty(_periodGrid, _periodEmpty, _periodPager, _ledger.PeriodRows.Count == 0);
         ShowEmpty(_ledgerGrid, _ledgerEmpty, _ledgerPager, _ledger.Rows.Count == 0);
         FitLedgerSections();
@@ -830,11 +821,19 @@ public sealed class AccountingControl : UserControl, IRefreshableScreen
         finally { pager.ShowPage(); }
     }
 
-    private void PrintGrid(DataGridView grid, CapturedGridPager pager, string title, string summary)
+    /// <summary>What the report is, for paper. The lines of the other reports hold totals, which are not printed.</summary>
+    private string ReportNote() => _cmb.SelectedIndex switch
     {
-        var subtitle = $"الفترة {SelectedPeriod().Describe()} - {_services.CurrentSettings.PharmacyName}";
+        2 or 3 or 6 or 10 => "",
+        5 => "دفتر أستاذ الصندوق",
+        _ => _reportSummaryLine
+    };
+
+    private void PrintGrid(DataGridView grid, CapturedGridPager pager, string title, string note = "")
+    {
+        var subtitle = $"الفترة {SelectedPeriod().Describe()}{(note.Length > 0 ? " · " + note : "")} - {_services.CurrentSettings.PharmacyName}";
         pager.ShowAll();
-        try { ReportExportHelper.PrintGridPreview(grid, title, subtitle, summary, _services.PrintContext, FindForm()); }
+        try { ReportExportHelper.PrintGridPreview(grid, title, subtitle, _services.PrintContext, FindForm()); }
         finally { pager.ShowPage(); }
     }
 

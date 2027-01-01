@@ -31,6 +31,10 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         public int PriceUnitFactor { get; set; }
         public string PriceUnitName { get; set; } = "";
         public IReadOnlyList<PackagingBreakdownPart>? Breakdown { get; set; }
+        /// <summary>Given free by the supplier on top of <see cref="Quantity"/>, counted in <see cref="FreeUnitFactor"/>.</summary>
+        public int FreeQuantity { get; set; }
+        public int FreeUnitFactor { get; set; } = 1;
+        public string BaseUnitName { get; set; } = "حبة";
 
         public PurchaseCreateItemRequest ToRequest() => new()
         {
@@ -38,6 +42,8 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
             BatchNumber = BatchNumber,
             ExpiryDate = ExpiryDate,
             Quantity = Quantity,
+            FreeQuantity = FreeQuantity,
+            FreeUnitFactor = FreeUnitFactor,
             UnitCostMinor = UnitCostMinor,
             UnitSalePriceMinor = UnitSalePriceMinor,
             PackagingUnitNameAr = PackagingUnitNameAr,
@@ -78,6 +84,10 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
     private readonly KryptonTextBox _txtBatchNumber;
     private readonly WesternDateField _dtExpiry;
     private readonly KryptonNumericUpDown _numQty;
+    /// <summary>Free goods from the supplier, counted in the unit chosen in «العبوة».</summary>
+    private readonly KryptonNumericUpDown _numFree;
+    /// <summary>Free quantity in base units when the line being edited holds one the chosen unit cannot express.</summary>
+    private int? _exactFreeBase;
     /// <summary>Trailing RLM keeps the ellipsis after the word (visual left) inside the button's LTR layout.</summary>
     private const string CompositePickText = "\u200Fتحديد…\u200F";
     private readonly KryptonButton _btnComposite = new() { Text = CompositePickText };
@@ -212,8 +222,11 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         _rateCell.Visible = false;
         headerGrid.Controls.Add(_rateCell, 3, 0);
 
-        _numQty = new KryptonNumericUpDown { Width = 90, Minimum = 1, Maximum = 100_000, Value = 10 };
+        // Zero is for a line of free goods alone.
+        _numQty = new KryptonNumericUpDown { Width = 90, Minimum = 0, Maximum = 100_000, Value = 10 };
         AppTheme.StyleNumeric(_numQty);
+        _numFree = new KryptonNumericUpDown { Width = 90, Minimum = 0, Maximum = 100_000 };
+        AppTheme.StyleNumeric(_numFree);
         _numUnitCost = new KryptonNumericUpDown { Width = 120, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
         AppTheme.StyleNumeric(_numUnitCost);
         _numSalePrice = new KryptonNumericUpDown { Width = 110, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
@@ -268,27 +281,31 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         }
         _btnComposite.Click += (_, _) => EditComposite();
 
-        // Five input columns (the last also holds the wider date picker), then a fixed one (leftmost in RTL) for the add button.
+        // Six input columns (the last also holds the wider date picker), then a fixed one (leftmost in RTL) for the add button.
         var itemGrid = CreateFieldGrid(3,
-            new ColumnStyle(SizeType.Percent, 20f),
-            new ColumnStyle(SizeType.Percent, 18f),
-            new ColumnStyle(SizeType.Percent, 19f),
-            new ColumnStyle(SizeType.Percent, 20f),
-            new ColumnStyle(SizeType.Percent, 23f),
+            new ColumnStyle(SizeType.Percent, 16f),
+            new ColumnStyle(SizeType.Percent, 15f),
+            new ColumnStyle(SizeType.Percent, 16f),
+            new ColumnStyle(SizeType.Percent, 15f),
+            new ColumnStyle(SizeType.Percent, 16f),
+            new ColumnStyle(SizeType.Percent, 22f),
             new ColumnStyle(SizeType.Absolute, _btnAddLine.MinimumSize.Width + 8));
         var medicineCell = FieldCell("الدواء", _cmbMedicine, btnQuickMedicine);
         itemGrid.Controls.Add(medicineCell, 0, 0);
         itemGrid.SetColumnSpan(medicineCell, 3);
-        itemGrid.Controls.Add(FieldCell("رقم التشغيلة", _txtBatchNumber), 3, 0);
-        itemGrid.Controls.Add(FieldCell("تاريخ الصلاحية", _dtExpiry), 4, 0);
+        var batchCell = FieldCell("رقم التشغيلة", _txtBatchNumber);
+        itemGrid.Controls.Add(batchCell, 3, 0);
+        itemGrid.SetColumnSpan(batchCell, 2);
+        itemGrid.Controls.Add(FieldCell("تاريخ الصلاحية", _dtExpiry), 5, 0);
         itemGrid.Controls.Add(FieldCell("العبوة", _cmbPackUnit), 0, 1);
-        itemGrid.Controls.Add(FieldCell("الكمية", _numQty), 1, 1);
+        itemGrid.Controls.Add(FieldCell("الكمية المشتراة", _numQty), 1, 1);
         itemGrid.Controls.Add(FieldCell("الكمية المركّبة", _btnComposite), 2, 1);
-        itemGrid.Controls.Add(CurrencyCell("تكلفة الوحدة", _numUnitCost), 3, 1);
+        itemGrid.Controls.Add(FieldCell("الكمية المجانية", _numFree), 3, 1);
+        itemGrid.Controls.Add(CurrencyCell("تكلفة الوحدة", _numUnitCost), 4, 1);
         var salePriceCell = FieldCell("سعر البيع", _numSalePrice);
         _lblSalePrice = salePriceCell.Controls.OfType<Label>().First();
-        itemGrid.Controls.Add(salePriceCell, 4, 1);
-        itemGrid.Controls.Add(FieldCell("", _btnAddLine), 5, 1);
+        itemGrid.Controls.Add(salePriceCell, 5, 1);
+        itemGrid.Controls.Add(FieldCell("", _btnAddLine), 6, 1);
         _lblEntryStatus = new Label
         {
             Dock = DockStyle.Fill,
@@ -303,8 +320,13 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
             Margin = new Padding(6, 0, 6, 0)
         };
         itemGrid.Controls.Add(_lblEntryStatus, 0, 2);
-        itemGrid.SetColumnSpan(_lblEntryStatus, 6);
+        itemGrid.SetColumnSpan(_lblEntryStatus, 7);
         _numQty.ValueChanged += (_, _) => OnEntryInputChanged();
+        _numFree.ValueChanged += (_, _) =>
+        {
+            _exactFreeBase = null;
+            OnEntryInputChanged();
+        };
         _numUnitCost.ValueChanged += (_, _) => OnEntryInputChanged();
 
         _numDiscount = new KryptonNumericUpDown { Width = 120, DecimalPlaces = 2, Minimum = 0, Maximum = 1_000_000m };
@@ -407,6 +429,8 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         _gridDraft.Columns.Add("Expiry", "الصلاحية");
         _gridDraft.Columns.Add("Qty", "الكمية");
         _gridDraft.Columns.Add("Unit", "العبوة");
+        _gridDraft.Columns.Add("Free", "المجاني");
+        _gridDraft.Columns.Add("Received", "إجمالي المستلم");
         _gridDraft.Columns.Add("UnitCost", "تكلفة الوحدة");
         _gridDraft.Columns.Add("SalePrice", "سعر البيع");
         _gridDraft.Columns.Add("LineTotal", "الإجمالي");
@@ -857,15 +881,35 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
 
     public void ShowTab(int index) => _tabs.SelectPage(index);
 
-    public void OpenPurchase(string purchaseId)
+    public void OpenPurchase(string purchaseId) => OpenPurchase(purchaseId, mark: false);
+
+    /// <summary>Opens the invoice with its figures marked, over its row in the log. False when it no longer exists.</summary>
+    /// <param name="batchId">Marks the line of this batch instead of the figures.</param>
+    public bool ShowPurchase(string purchaseId, string? batchId = null)
+    {
+        if (_services.Purchases.GetById(purchaseId) is null)
+            return false;
+        OpenPurchase(purchaseId, mark: true, batchId);
+        return true;
+    }
+
+    private void OpenPurchase(string purchaseId, bool mark, string? batchId = null)
     {
         _tabs.SelectPage(1);
+        if (mark)
+            _log.ShowPurchase(purchaseId);
         using var detail = new PurchaseDetailForm(_services, purchaseId, allowCorrection: true);
+        if (batchId is not null)
+            detail.HighlightLine(batchId);
+        else if (mark)
+            detail.HighlightHeader();
         AppTheme.PolishText(detail);
         detail.ShowDialog(FindForm());
         RefreshData();
         if (detail.CorrectionRequested)
             StartCorrection(purchaseId);
+        else if (mark)
+            _log.ShowPurchase(purchaseId);
     }
 
     private void ReloadMedicineSelector(string? preserveSelectedId)
@@ -1035,9 +1079,57 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
             return;
         }
 
+        if (EntryPurchasedBase() == 0 && EntryFreeBase() == 0)
+        {
+            AppTheme.ShowRtlMessage(this, "أدخل الكمية المشتراة أو الكمية المجانية.", "تنبيه",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            _numQty.Focus();
+            return;
+        }
+
+        var item = EntryItem(med);
+        var editedAt = _editingLine is null ? -1 : _draftItems.IndexOf(_editingLine);
+        if (editedAt >= 0)
+            _draftItems[editedAt] = item;
+        else
+            _draftItems.Add(item);
+        EndLineEdit();
+        ClearComposite();
+        _lastAddWarning = AddWarning(item);
+        UpdateEntryStatus();
+
+        RenderDraft();
+    }
+
+    /// <summary>Not blocking: these lines are legitimate, but they are usually a slip.</summary>
+    private string? AddWarning(DraftPurchaseItem item)
+    {
+        if (item.Quantity > 0)
+            return item.UnitCostMinor == 0
+                ? $"تنبيه: أُضيف «{item.MedicineName}» بتكلفة 0.00. راجع تكلفة الوحدة في جدول الأصناف قبل الحفظ إن لم يكن بلا مقابل."
+                : null;
+        var bought = _draftItems.Where(d => d.MedicineId == item.MedicineId && d.Quantity > 0).ToList();
+        if (bought.Count == 0)
+            return $"تنبيه: «{item.MedicineName}» مجاني بلا كمية مشتراة منه في الفاتورة، فيدخل المخزون بتكلفة 0.00.";
+        return bought.Any(d => d.BatchNumber == item.BatchNumber && d.ExpiryDate == item.ExpiryDate)
+            ? $"تنبيه: «{item.MedicineName}» له سطر بنفس التشغيلة. اكتب المجاني في السطر نفسه، وإلا تعذّر إرجاعه للمورد لاحقاً."
+            : null;
+    }
+
+    private int EntryPurchasedBase() =>
+        _composite is { Count: > 0 } && _compositeBaseQty > 0 ? _compositeBaseQty : (int)_numQty.Value * SelectedPackUnit().Factor;
+
+    private int EntryFreeBase() => _exactFreeBase ?? (int)_numFree.Value * SelectedPackUnit().Factor;
+
+    /// <summary>The line as «إضافة» would add it now.</summary>
+    private DraftPurchaseItem EntryItem(Medicine med)
+    {
         var (unitName, factor) = SelectedPackUnit();
         var item = new DraftPurchaseItem
         {
+            FreeQuantity = _exactFreeBase ?? (int)_numFree.Value,
+            FreeUnitFactor = _exactFreeBase is null ? factor : 1,
+            BaseUnitName = BaseUnitName(),
             MedicineId = med.Id,
             MedicineName = med.ArabicName,
             BatchNumber = string.IsNullOrWhiteSpace(_txtBatchNumber.Text) ? $"B-{DateTime.Today:yyyyMM}" : _txtBatchNumber.Text.Trim(),
@@ -1058,20 +1150,10 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
             item.PriceUnitName = unitName;
             item.Breakdown = parts;
         }
-        var editedAt = _editingLine is null ? -1 : _draftItems.IndexOf(_editingLine);
-        if (editedAt >= 0)
-            _draftItems[editedAt] = item;
-        else
-            _draftItems.Add(item);
-        EndLineEdit();
-        ClearComposite();
-        // Not blocking: a free/bonus line is legitimate, but it is usually a forgotten price.
-        _lastAddWarning = item.UnitCostMinor == 0
-            ? $"تنبيه: أُضيف «{item.MedicineName}» بتكلفة 0.00. راجع تكلفة الوحدة في جدول الأصناف قبل الحفظ إن لم يكن بلا مقابل."
-            : null;
-        UpdateEntryStatus();
-
-        RenderDraft();
+        // Nothing is bought on a line of free goods alone, so a price on it would only mislead.
+        if (item.Quantity == 0)
+            item.UnitCostMinor = 0;
+        return item;
     }
 
     private void OnEntryInputChanged()
@@ -1090,7 +1172,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
             return;
         }
 
-        if (SelectedMedicine() is null)
+        if (SelectedMedicine() is not { } med)
         {
             var searching = _cmbMedicine.Text.Trim().Length > 0 && _medicines.Count > 0;
             _lblEntryStatus.Text = searching ? RtlLine("اختر الدواء من نتائج البحث ليُفعَّل الإدخال.") : "";
@@ -1100,7 +1182,14 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
 
         var (unitName, factor) = SelectedPackUnit();
         var baseName = BaseUnitName();
+        var free = EntryFreeBase();
         string text;
+        if (free > 0 && EntryPurchasedBase() == 0)
+        {
+            _lblEntryStatus.Text = RtlLine($"سيُعتمد عند الإضافة: {QuantityText(free, unitName, factor, baseName)} مجاناً دون كمية مشتراة، ولا تُضاف إلى دين المورد.");
+            _lblEntryStatus.ForeColor = AppTheme.TextMuted;
+            return;
+        }
         if (_composite is { Count: > 0 } parts && _compositeBaseQty > 0)
         {
             text = $"سيُعتمد عند الإضافة: الكمية المركّبة {CompositeSummary(parts, _compositeBaseQty, baseName)}، والتكلفة والسعر لكل {unitName}.";
@@ -1109,8 +1198,14 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         {
             var qty = (int)_numQty.Value;
             var inBase = factor > 1 ? $" = {(long)qty * factor} {baseName}" : "";
-            text = $"سيُعتمد عند الإضافة: الكمية {qty} {unitName}{inBase}. لأكثر من وحدة معاً استخدم «الكمية المركّبة».";
+            text = $"سيُعتمد عند الإضافة: الكمية {qty} {unitName}{inBase}." +
+                (free > 0 ? "" : " لأكثر من وحدة معاً استخدم «الكمية المركّبة».");
         }
+        if (free > 0)
+            text += $" ومعها {QuantityText(free, unitName, factor, baseName)} مجاناً، فيدخل المخزون {QuantityText((long)EntryPurchasedBase() + free, unitName, factor, baseName)}"
+                + (EffectiveUnitCost(EntryItem(med), factor) is { } effective
+                    ? $" بتكلفة فعلية \u200E{Money.FormatPlain(effective, InvoiceSymbol).Replace(' ', '\u00A0')}\u200F لكل {unitName}."
+                    : ".");
 
         var zeroCost = _numUnitCost.Value == 0;
         if (zeroCost)
@@ -1119,6 +1214,27 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
             text = $"تكلفة الوحدة = \u200E{Money.FormatPlain(inBaseCurrency, _services.CurrentSettings.CurrencySymbol).Replace(' ', '\u00A0')}\u200F. {text}";
         _lblEntryStatus.Text = RtlLine(text);
         _lblEntryStatus.ForeColor = zeroCost ? AppTheme.Danger : AppTheme.TextMuted;
+    }
+
+    /// <summary>Whole packs when the quantity allows it, else base units.</summary>
+    private static string QuantityText(long baseQuantity, string unitName, int factor, string baseName) =>
+        factor > 1 && baseQuantity % factor == 0 ? $"{baseQuantity / factor} {unitName}"
+        : factor > 1 ? $"{baseQuantity} {baseName}"
+        : $"{baseQuantity} {unitName}";
+
+    /// <summary>Cost of a pack once the free units share the line's price, in the invoice currency.</summary>
+    private static long? EffectiveUnitCost(DraftPurchaseItem item, int factor)
+    {
+        try
+        {
+            var request = item.ToRequest();
+            return (long)Math.Round((decimal)PurchaseReceivingRules.LineTotalOf(request) * factor
+                / PurchaseReceivingRules.ReceivedQuantityOf(request), MidpointRounding.AwayFromZero);
+        }
+        catch (Exception ex) when (ex is ArgumentException or DivideByZeroException or OverflowException)
+        {
+            return null;
+        }
     }
 
     /// <summary>The entered cost in the currency of the sale price; null when the invoice is in it already or has no rate yet.</summary>
@@ -1174,7 +1290,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         _compositeBaseQty = 0;
         _btnComposite.Values.Text = CompositePickText;
         _compositeTip.SetToolTip(_btnComposite,
-            "\u200Fأدخل كمية من أكثر من وحدة، مثل 2 كرتون + 3 باكت. عند تحديدها تُعتمد بدل حقل «الكمية».");
+            "\u200Fأدخل كمية من أكثر من وحدة، مثل 2 كرتون + 3 باكت. عند تحديدها تُعتمد بدل حقل «الكمية المشتراة».");
         _numQty.Enabled = true;
         UpdateEntryStatus();
     }
@@ -1203,6 +1319,17 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         _cmbPackUnit.SelectedIndex = _packUnits.FindIndex(u => u.UnitNameAr == unitName);
 
     public void SetUnitCostForTests(decimal cost) => _numUnitCost.Value = cost;
+
+    public void SetQuantitiesForTests(int purchased, int free)
+    {
+        _numQty.Value = purchased;
+        _numFree.Value = free;
+    }
+
+    public void SetBatchForTests(string batchNumber) => _txtBatchNumber.Text = batchNumber;
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public decimal FreeQuantityForTests => _numFree.Value;
 
     /// <summary>Applies a mixed quantity as the composite dialog would; an empty list clears it.</summary>
     public void SetCompositeForTests(IReadOnlyList<(string Unit, int Quantity)> parts)
@@ -1375,6 +1502,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
             ClearComposite();
         }
 
+        _exactFreeBase = null;
         var (_, factor) = SelectedPackUnit();
         var unit = SelectedPackUnitRow();
         // Prices in UI are per chosen packaging unit: the unit's own price when set, else catalog per-base × factor.
@@ -1429,9 +1557,15 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         // The costs already entered are in this currency.
         _cmbCurrency.Enabled = _draftItems.Count == 0;
         _gridDraft.Rows.Clear();
+        var hasFree = _draftItems.Any(d => d.FreeQuantity > 0);
+        _gridDraft.Columns["Free"]!.Visible = _gridDraft.Columns["Received"]!.Visible = hasFree;
+        _gridDraft.Columns["Qty"]!.HeaderText = hasFree ? "الكمية المشتراة" : "الكمية";
         foreach (var item in _draftItems)
         {
             var mixed = item.Breakdown is { Count: > 0 };
+            var (packName, pack) = mixed ? (item.PriceUnitName, item.PriceUnitFactor) : (item.PackagingUnitNameAr, item.PackagingFactor);
+            var free = item.FreeQuantity * item.FreeUnitFactor;
+            var received = (long)item.Quantity * item.PackagingFactor + free;
             var index = _gridDraft.Rows.Add(
                 _gridDraft.Rows.Count + 1,
                 item.MedicineName,
@@ -1439,6 +1573,8 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
                 item.ExpiryDate,
                 mixed ? "\u200F" + CompositeSummary(item.Breakdown!, item.Quantity, item.PackagingUnitNameAr) : item.Quantity,
                 mixed ? "\u200Fمركّبة" : item.PackagingUnitNameAr,
+                free == 0 ? "—" : "\u200F" + QuantityText(free, packName, pack, item.BaseUnitName),
+                "\u200F" + QuantityText(received, packName, pack, item.BaseUnitName),
                 mixed ? $"\u200F{Money.Format(item.UnitCostMinor, own)} / {item.PriceUnitName}" : Money.Format(item.UnitCostMinor, own),
                 mixed ? $"\u200F{Money.Format(item.UnitSalePriceMinor, cur)} / {item.PriceUnitName}" : Money.Format(item.UnitSalePriceMinor, cur),
                 Money.Format(item.LineTotalMinor, own));
@@ -1635,6 +1771,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
             _services.SyncCoordinator.NotifyLocalChange();
 
             var cur = InvoiceSymbol;
+            var freeUnits = purchase.Items.Sum(i => i.FreeQuantity);
             AppTheme.ShowRtlMessage(this,
                 $"تم حفظ فاتورة المشتريات رقم {purchase.InvoiceNumber}.\n" +
                 (correctedNumber is null ? "" : $"وأُرجعت كميات الفاتورة القديمة {correctedNumber}.\n") +
@@ -1643,6 +1780,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
                 (creditUsed > 0 ? $"منه من رصيدك عند المورد: {Money.Format(creditUsed, cur)}\n" : "") +
                 $"المتبقي: {Money.Format(purchase.NativeRemainingMinor, cur)} ({PurchaseReceivingRules.DescribePaymentStatus(purchase.PaymentStatus)})\n" +
                 (purchase.DueDate is { } due ? $"موعد السداد: \u200E{due.Replace('-', '/')}\u200E\n" : "") +
+                (freeUnits > 0 ? $"دخلت المخزون {purchase.Items.Sum(i => i.Quantity)} وحدة، منها {freeUnits} مجانية لم تُحسب في المبلغ.\n" : "") +
                 "تم تحديث أرصدة المخزون بنجاح.",
                 "تم الحفظ", MessageBoxButtons.OK, MessageBoxIcon.Information);
 

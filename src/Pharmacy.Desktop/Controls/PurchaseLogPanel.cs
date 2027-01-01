@@ -24,6 +24,8 @@ public sealed class PurchaseLogPanel : UserControl
     private readonly GridSorter<Purchase> _sorter;
     private readonly KryptonComboBox _cmbShow = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
     private bool _settingPeriod;
+    /// <summary>The invoices of the list in its order, over all pages.</summary>
+    private readonly List<string> _ids = [];
 
     public event Action<string>? OpenRequested;
     public event Action? Reloaded;
@@ -177,6 +179,7 @@ public sealed class PurchaseLogPanel : UserControl
             .Where(p => !ReturnedOnly || p.NativeReturnedMinor > 0));
         Count = purchases.Count;
         _grid.Rows.Clear();
+        _ids.Clear();
         foreach (var p in purchases)
         {
             var own = p.CurrencyCode ?? cur;
@@ -191,6 +194,7 @@ public sealed class PurchaseLogPanel : UserControl
                 Money.Format(p.NativeRemainingMinor, own),
                 PurchaseReceivingRules.DescribeStatus(p));
             _grid.Rows[index].Tag = p.Id;
+            _ids.Add(p.Id);
             if (p.IsCancelled)
                 _grid.Rows[index].DefaultCellStyle.ForeColor = AppTheme.TextMuted;
         }
@@ -218,7 +222,7 @@ public sealed class PurchaseLogPanel : UserControl
         var search = string.IsNullOrWhiteSpace(_txtSearch.Text) ? "" : " · بحث: " + _txtSearch.Text.Trim();
         ReportExportHelper.PrintLog(this, _grid, _pager, ReturnedOnly ? "فواتير المشتريات المرتجعة" : "سجل المشتريات",
             $"الفترة {ReportPeriod.Days(_dtFrom.Value, _dtTo.Value).Describe()}{search} · فرز: {_sorter.Current.Label} - {_services.CurrentSettings.PharmacyName}",
-            PopupStyle.Plain(_lblSummary.Text), _services.PrintContext);
+            _services.PrintContext);
     }
 
     /// <summary>Amounts of different currencies are never added together.</summary>
@@ -251,6 +255,19 @@ public sealed class PurchaseLogPanel : UserControl
     public string? SelectedPurchaseId => _grid.SelectedRows.Count == 0 ? null : _grid.SelectedRows[0].Tag as string;
 
     public string? FirstPurchaseId => _grid.Rows.Count == 0 ? null : _grid.Rows[0].Tag as string;
+
+    /// <summary>Marks the row of one invoice, dropping the filters that hide it.</summary>
+    public bool ShowPurchase(string purchaseId)
+    {
+        if (!_ids.Contains(purchaseId))
+        {
+            _txtSearch.Text = "";
+            _cmbShow.SelectedIndex = 0;
+        }
+        if (!_ids.Contains(purchaseId))
+            ShowAllPeriods();
+        return AttentionFlash.Row(_grid, _pager, _ids.IndexOf(purchaseId));
+    }
 
     /// <summary>From the oldest invoice to the newest, so none is hidden.</summary>
     public void ShowAllPeriods()

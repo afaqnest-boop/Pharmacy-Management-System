@@ -147,6 +147,9 @@ public sealed partial class MainForm
             case ReportsControl reports when result.Kind == SearchKinds.Report:
                 reports.ShowReport(section);
                 return true;
+            case InventoryReportsControl reports when result.Kind == SearchKinds.Report:
+                reports.ShowReport(section);
+                return true;
             case SettingsControl settings when section >= 0:
                 settings.ShowTab(section);
                 return true;

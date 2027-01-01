@@ -62,6 +62,7 @@ public static class UserActivityLabels
         (UserActivityActions.FinancialAccountCreated, "إضافة حساب مالي"),
         (UserActivityActions.FinancialAccountUpdated, "تعديل حساب مالي"),
         (UserActivityActions.FinancialAccountDeactivated, "إيقاف حساب مالي"),
+        (UserActivityActions.FinancialAccountActivated, "تفعيل حساب مالي"),
         (UserActivityActions.FinancialTransferRecorded, "تحويل بين الحسابات"),
         (UserActivityActions.FinancialTransferReversed, "عكس تحويل بين الحسابات"),
         (UserActivityActions.UserCreated, "إضافة مستخدم"),

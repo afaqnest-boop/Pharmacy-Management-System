@@ -10,10 +10,14 @@ namespace Pharmacy.Core.Purchases;
 public sealed class PurchaseReturnLineState
 {
     public string PurchaseItemId { get; init; } = string.Empty;
+    /// <summary>Units paid for. The line's value belongs to these alone.</summary>
     public int PurchasedQuantity { get; init; }
+    /// <summary>Units received free on the same line. They leave the stock on return but are worth nothing to the supplier.</summary>
+    public int FreeQuantity { get; init; }
     public long LineTotalMinor { get; init; }
     public long UnitCostMinor { get; init; }
     public int PreviouslyReturnedQuantity { get; init; }
+    public int PreviouslyReturnedFreeQuantity { get; init; }
     public long PreviouslyReturnedValueMinor { get; init; }
     public bool ProvenanceEstablished { get; init; }
     /// <summary>Physical quantity still on the batch. Used only when provenance is established.</summary>
@@ -23,7 +27,10 @@ public sealed class PurchaseReturnLineState
 public sealed class PurchaseReturnQuantityRequest
 {
     public string PurchaseItemId { get; init; } = string.Empty;
+    /// <summary>Purchased units given back; the supplier credits them at the invoice price.</summary>
     public int Quantity { get; init; }
+    /// <summary>Free units given back on top of <see cref="Quantity"/>; they change no money.</summary>
+    public int FreeQuantity { get; init; }
 }
 
 public sealed class PurchaseReturnInvoiceState
@@ -39,6 +46,7 @@ public sealed class PurchaseReturnPortion
 {
     public string PurchaseItemId { get; init; } = string.Empty;
     public int Quantity { get; init; }
+    public int FreeQuantity { get; init; }
     public long ValueMinor { get; init; }
     public long UnitCostMinor { get; init; }
 }
@@ -61,6 +69,7 @@ public static class PurchaseReturnRules
 {
     public const string NegativeQuantityMessage = "الكمية المرتجعة لا يمكن أن تكون سالبة.";
     public const string QuantityRequiredMessage = "أدخل كمية مرتجعة أكبر من صفر.";
+    public const string FreeExceedsReturnableMessage = "الكمية المجانية المرتجعة تتجاوز الكمية المجانية المتبقية من هذا البند.";
     public const string ExceedsReturnableMessage = "الكمية المرتجعة تتجاوز الكمية التي يمكن إرجاعها من هذا البند.";
     public const string ProvenanceBlockedMessage =
         "لا يمكن إرجاع هذه التشغيلة للمورد لأن المخزون لا يُنسب إلى بند المشتريات هذا وحده.";
@@ -93,22 +102,25 @@ public static class PurchaseReturnRules
                 throw new ArgumentException("بند فاتورة المشتريات مكرر في الطلب نفسه.");
             if (!lines.TryGetValue(request.PurchaseItemId, out var line))
                 throw new ArgumentException("بند فاتورة المشتريات غير موجود.");
-            if (request.Quantity < 0)
+            if (request.Quantity < 0 || request.FreeQuantity < 0)
                 throw new ArgumentException(NegativeQuantityMessage);
-            if (request.Quantity == 0)
+            if (request.Quantity == 0 && request.FreeQuantity == 0)
                 continue;
             if (!line.ProvenanceEstablished)
                 throw new ArgumentException(ProvenanceBlockedMessage);
 
             var remainingOnLine = line.PurchasedQuantity - line.PreviouslyReturnedQuantity;
-            if (request.Quantity > remainingOnLine || request.Quantity > line.BatchQuantityRemaining)
+            if (request.FreeQuantity > line.FreeQuantity - line.PreviouslyReturnedFreeQuantity)
+                throw new ArgumentException(FreeExceedsReturnableMessage);
+            if (request.Quantity > remainingOnLine || (long)request.Quantity + request.FreeQuantity > line.BatchQuantityRemaining)
                 throw new ArgumentException(ExceedsReturnableMessage);
 
-            var value = ValueForQuantity(line, nets[line.PurchaseItemId], request.Quantity);
+            var value = request.Quantity == 0 ? 0 : ValueForQuantity(line, nets[line.PurchaseItemId], request.Quantity);
             portions.Add(new PurchaseReturnPortion
             {
                 PurchaseItemId = line.PurchaseItemId,
                 Quantity = request.Quantity,
+                FreeQuantity = request.FreeQuantity,
                 ValueMinor = value,
                 UnitCostMinor = line.UnitCostMinor
             });
@@ -197,15 +209,19 @@ public static class PurchaseReturnRules
             return nets;
         }
 
+        // The rounding remainder goes to the last line that has a value; free goods alone could never give it back.
+        var last = lines.Last(line => line.PurchasedQuantity > 0);
         long allocated = 0;
-        for (var i = 0; i < lines.Count - 1; i++)
+        foreach (var line in lines)
         {
-            var share = MultiplyThenDivide(netTotalMinor, lines[i].LineTotalMinor, subtotal);
+            if (ReferenceEquals(line, last))
+                continue;
+            var share = MultiplyThenDivide(netTotalMinor, line.LineTotalMinor, subtotal);
             allocated = Add(allocated, share);
-            nets[lines[i].PurchaseItemId] = share;
+            nets[line.PurchaseItemId] = share;
         }
 
-        nets[lines[^1].PurchaseItemId] = Subtract(netTotalMinor, allocated);
+        nets[last.PurchaseItemId] = Subtract(netTotalMinor, allocated);
         return nets;
     }
 
@@ -230,12 +246,13 @@ public static class PurchaseReturnRules
                 throw new ArgumentException("بند فاتورة المشتريات مطلوب.");
             if (!map.TryAdd(line.PurchaseItemId, line))
                 throw new ArgumentException("بند فاتورة المشتريات مكرر.");
-            if (line.PurchasedQuantity <= 0)
+            if (line.PurchasedQuantity < 0 || line.FreeQuantity < 0 || line.PurchasedQuantity + line.FreeQuantity <= 0)
                 throw new ArgumentException("كمية البند الأصلي يجب أن تكون أكبر من صفر.");
-            if (line.LineTotalMinor < 0 || line.UnitCostMinor < 0)
+            if (line.LineTotalMinor < 0 || line.UnitCostMinor < 0 || line.PurchasedQuantity == 0 && line.LineTotalMinor > 0)
                 throw new ArgumentException("قيمة البند أو تكلفته غير صالحة.");
             if (line.PreviouslyReturnedQuantity < 0 || line.PreviouslyReturnedValueMinor < 0
                 || line.PreviouslyReturnedQuantity > line.PurchasedQuantity
+                || line.PreviouslyReturnedFreeQuantity < 0 || line.PreviouslyReturnedFreeQuantity > line.FreeQuantity
                 || line.BatchQuantityRemaining < 0)
                 throw new ArgumentException("بيانات المرتجعات السابقة غير صالحة.");
         }

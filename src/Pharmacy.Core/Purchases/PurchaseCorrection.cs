@@ -67,7 +67,7 @@ public static class PurchaseCorrectionRules
     {
         if (workspace.Purchase.IsCancelled)
             throw new InvalidOperationException(AlreadyCancelledMessage);
-        if (workspace.Lines.Count == 0 || workspace.Lines.Any(l => l.ReturnableQuantity != l.PurchasedQuantity))
+        if (workspace.Lines.Count == 0 || workspace.Lines.Any(l => l.ReturnableQuantity != l.ReceivedQuantity))
             throw new InvalidOperationException(CannotCancelMessage);
         return ReturnLines(workspace);
     }
@@ -94,7 +94,7 @@ public static class PurchaseCorrectionRules
         var subtotal = purchase.Items.Sum(GrossOf);
         var discount = Math.Max(0, subtotal - purchase.NativeTotalMinor);
         var copied = PurchaseReceivingRules.ComputeSubtotal(lines.Select(l => l.Item));
-        var whole = workspace.Lines.All(l => l.ReturnableQuantity == l.PurchasedQuantity);
+        var whole = workspace.Lines.All(l => l.ReturnableQuantity == l.ReceivedQuantity);
         var copiedDiscount = Math.Min(copied, whole || subtotal == 0
             ? discount
             : (long)Math.Round((decimal)discount * copied / subtotal, MidpointRounding.AwayFromZero));
@@ -122,7 +122,7 @@ public static class PurchaseCorrectionRules
             Lines = lines,
             ReturnLines = returnLines,
             KeptMedicines = workspace.Lines
-                .Where(l => l.ReturnableQuantity < l.PurchasedQuantity - l.PreviouslyReturnedQuantity)
+                .Where(l => l.ReturnableQuantity < l.ReceivedQuantity - l.PreviouslyReturnedQuantity - l.PreviouslyReturnedFreeQuantity)
                 .Select(l => l.MedicineArabicName).Distinct().ToList()
         };
     }
@@ -150,9 +150,11 @@ public static class PurchaseCorrectionRules
                 {
                     PurchaseItemId = line.PurchaseItemId,
                     PurchasedQuantity = line.PurchasedQuantity,
+                    FreeQuantity = line.FreeQuantity,
                     LineTotalMinor = line.LineTotalMinor,
                     UnitCostMinor = line.UnitCostMinor,
                     PreviouslyReturnedQuantity = line.PreviouslyReturnedQuantity,
+                    PreviouslyReturnedFreeQuantity = line.PreviouslyReturnedFreeQuantity,
                     PreviouslyReturnedValueMinor = line.PreviouslyReturnedValueMinor,
                     ProvenanceEstablished = line.ProvenanceEstablished,
                     BatchQuantityRemaining = line.ReturnableQuantity
@@ -163,32 +165,71 @@ public static class PurchaseCorrectionRules
 
     private static List<PurchaseReturnQuantityRequest> ReturnLines(PurchaseReturnWorkspace workspace) =>
         workspace.Lines.Where(l => l.ReturnableQuantity > 0)
-            .Select(l => new PurchaseReturnQuantityRequest { PurchaseItemId = l.PurchaseItemId, Quantity = l.ReturnableQuantity })
+            .Select(l =>
+            {
+                var free = FreePartOf(l, PriceFactorOf(workspace.Purchase.Items.Single(i => i.Id == l.PurchaseItemId)));
+                return new PurchaseReturnQuantityRequest
+                {
+                    PurchaseItemId = l.PurchaseItemId,
+                    Quantity = l.ReturnableQuantity - free,
+                    FreeQuantity = free
+                };
+            })
             .ToList();
+
+    /// <summary>
+    /// Free units among those still in stock. Sold units are not marked as purchased or free, so what is left is split in the
+    /// proportion the line was received in, which keeps its cost per unit; in whole packs where that is possible.
+    /// </summary>
+    private static int FreePartOf(PurchaseReturnLineOption line, int factor)
+    {
+        var free = line.FreeQuantity - line.PreviouslyReturnedFreeQuantity;
+        var purchased = line.PurchasedQuantity - line.PreviouslyReturnedQuantity;
+        if (free == 0 || line.ReturnableQuantity == free + purchased)
+            return free;
+        int Nearest(int step) => (int)Math.Round(
+            (decimal)line.ReturnableQuantity * free / (free + purchased) / step, MidpointRounding.AwayFromZero) * step;
+        var least = Math.Max(0, line.ReturnableQuantity - purchased);
+        var most = Math.Min(free, line.ReturnableQuantity);
+        var packs = Nearest(factor);
+        return packs >= least && packs <= most ? packs : Math.Clamp(Nearest(1), least, most);
+    }
+
+    /// <summary>
+    /// Factor of the unit the line was priced in. For a mixed line it is not stored; its largest unit gives the same line total.
+    /// </summary>
+    private static int PriceFactorOf(PurchaseItem item) => Math.Max(1,
+        (string.IsNullOrWhiteSpace(item.PackagingBreakdown)
+            ? null
+            : PackagingUnitRules.BreakdownFromJson(item.PackagingBreakdown).MaxBy(p => p.FactorToBase))?.FactorToBase ?? item.PackagingFactor);
 
     private static long GrossOf(PurchaseItem item) => item.ForeignLineTotalMinor ?? item.LineTotalMinor;
 
     private static PurchaseCorrectionLine CopyLine(PurchaseItem item, PurchaseReturnLineOption option, PurchaseCorrectionMedicine medicine)
     {
-        var quantity = option.ReturnableQuantity;
-        var whole = quantity == item.Quantity;
+        var free = FreePartOf(option, PriceFactorOf(item));
+        var quantity = option.ReturnableQuantity - free;
+        var whole = quantity == item.PurchasedQuantity;
         var mixed = string.IsNullOrWhiteSpace(item.PackagingBreakdown)
             ? null
             : PackagingUnitRules.BreakdownFromJson(item.PackagingBreakdown);
 
-        // The unit a mixed line was priced in is not stored; its largest unit gives the same line total.
         var largest = mixed?.MaxBy(p => p.FactorToBase);
-        var factor = Math.Max(1, largest?.FactorToBase ?? item.PackagingFactor);
+        var factor = PriceFactorOf(item);
         var unitName = largest?.UnitNameAr ?? item.PackagingUnitNameAr ?? medicine.BaseUnitName;
         if (mixed is null && item.PackagingQty is null)
             (factor, unitName) = (1, medicine.BaseUnitName);
 
-        var cost = (long)Math.Round((decimal)GrossOf(item) * factor / item.Quantity, MidpointRounding.AwayFromZero);
+        var cost = item.PurchasedQuantity == 0
+            ? 0
+            : (long)Math.Round((decimal)GrossOf(item) * factor / item.PurchasedQuantity, MidpointRounding.AwayFromZero);
         var request = new PurchaseCreateItemRequest
         {
             MedicineId = item.MedicineId,
             BatchNumber = item.BatchNumber,
             ExpiryDate = item.ExpiryDate,
+            FreeQuantity = free % factor == 0 ? free / factor : free,
+            FreeUnitFactor = free % factor == 0 ? factor : 1,
             UnitCostMinor = cost,
             // The price sold at today, so a price changed after the invoice is not put back.
             UnitSalePriceMinor = checked(medicine.SalePriceMinor * factor)

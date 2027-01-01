@@ -226,7 +226,6 @@ public sealed class NotificationCenterForm : KryptonForm
         {
             Title = "سجل الإشعارات",
             Subtitle = $"{period} · {filters} - {_services.CurrentSettings.PharmacyName}",
-            SummaryLine = $"عدد الإشعارات: {items.Count}",
             Landscape = true,
             Columns = [new("المستوى", 0.7f), new("العنوان", 1.6f), new("التفاصيل", 3f), new("الوقت", 1.1f), new("القراءة", 0.8f), new("الحالة", 1f)],
             Rows = items.Select(i => (IReadOnlyList<string>)Cells(i)).ToList()

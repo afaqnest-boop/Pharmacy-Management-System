@@ -72,6 +72,17 @@ public static class CashierCustody
     public static bool IsBox(SqliteConnection conn, SqliteTransaction? tx, string financialAccountId) =>
         Text(conn, tx, "SELECT 1 FROM CashierBoxes WHERE FinancialAccountId = @Id;", financialAccountId) is not null;
 
+    /// <summary>A box that is stopped is empty and belongs to no cashier.</summary>
+    public static bool IsActiveBox(SqliteConnection conn, SqliteTransaction? tx, string financialAccountId) =>
+        Text(conn, tx, "SELECT 1 FROM CashierBoxes WHERE FinancialAccountId = @Id AND IsActive = 1;", financialAccountId) is not null;
+
+    /// <summary>The account of the box, or the one it hands over to, was stopped.</summary>
+    public static bool HasStoppedAccount(SqliteConnection conn, SqliteTransaction? tx, string boxId) =>
+        Text(conn, tx, """
+            SELECT 1 FROM CashierBoxes b INNER JOIN FinancialAccounts f ON f.Id IN (b.FinancialAccountId, b.MainFinancialAccountId)
+            WHERE b.Id = @Id AND f.IsActive = 0 LIMIT 1;
+            """, boxId) is not null;
+
     public static bool ReceivesHandovers(SqliteConnection conn, SqliteTransaction? tx, string financialAccountId) =>
         Text(conn, tx, "SELECT 1 FROM CashierBoxes WHERE MainFinancialAccountId = @Id AND IsActive = 1 LIMIT 1;", financialAccountId) is not null;
 

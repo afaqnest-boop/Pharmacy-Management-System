@@ -39,6 +39,8 @@ public sealed class Purchase
     public bool IsCancelled { get; set; }
     /// <summary>Everything on the invoice went back to the supplier, so nothing of it is left to pay.</summary>
     public bool IsFullyReturned => TotalCostMinor > 0 && ReturnedValueMinor >= TotalCostMinor;
+    /// <summary>Some of the free goods on the invoice were not returned to the supplier.</summary>
+    public bool KeepsFreeGoods { get; set; }
     public long NativeTotalMinor => IsForeign ? ForeignTotalMinor : TotalCostMinor;
     public long NativePaidMinor => IsForeign ? ForeignPaidMinor : PaidAmountMinor;
     public long NativeDebtCancelledMinor => IsForeign ? ForeignDebtCancelledMinor : ReturnDebtCancelledMinor;
@@ -71,8 +73,12 @@ public sealed class PurchaseItem
     public string BatchId { get; set; } = string.Empty;
     public string BatchNumber { get; set; } = string.Empty;
     public string ExpiryDate { get; set; } = string.Empty; // yyyy-MM-dd
-    /// <summary>Received quantity in base units (حبة).</summary>
+    /// <summary>Everything received in base units (حبة): purchased and free together.</summary>
     public int Quantity { get; set; }
+    /// <summary>Part of <see cref="Quantity"/> the supplier gave free. It is stocked but never owed.</summary>
+    public int FreeQuantity { get; set; }
+    public int PurchasedQuantity => Quantity - FreeQuantity;
+    /// <summary>Stock cost per base unit. With free goods it is the line's cost spread over all units received.</summary>
     public long UnitCostMinor { get; set; }
     public long UnitSalePriceMinor { get; set; }
     public long LineTotalMinor { get; set; }
@@ -129,8 +135,12 @@ public sealed class PurchaseCreateItemRequest
     public string MedicineId { get; set; } = string.Empty;
     public string BatchNumber { get; set; } = string.Empty;
     public string ExpiryDate { get; set; } = string.Empty; // yyyy-MM-dd
-    /// <summary>Entered quantity in the chosen packaging unit.</summary>
+    /// <summary>Entered purchased quantity in the chosen packaging unit. 0 only when the line is free goods alone.</summary>
     public int Quantity { get; set; }
+    /// <summary>Units the supplier gave free on top of <see cref="Quantity"/>, counted in <see cref="FreeUnitFactor"/>.</summary>
+    public int FreeQuantity { get; set; }
+    /// <summary>Factor of the unit the free quantity is counted in. 0 means the unit the cost is quoted in.</summary>
+    public int FreeUnitFactor { get; set; }
     /// <summary>Cost per chosen packaging unit; normalized to per-base on receive.</summary>
     public long UnitCostMinor { get; set; }
     /// <summary>When &gt; 0, sale price per packaging unit → normalized to per-base on Medicines.</summary>

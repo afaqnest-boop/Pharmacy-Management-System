@@ -1,6 +1,7 @@
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Notifications;
 using Pharmacy.Core.Search;
+using Pharmacy.Core.Security;
 using Pharmacy.Desktop.Controls;
 
 namespace Pharmacy.Desktop.Forms;
@@ -8,7 +9,6 @@ namespace Pharmacy.Desktop.Forms;
 /// <summary>From a notification to the exact record it is about.</summary>
 public sealed partial class MainForm
 {
-    private const int BackupTab = 2;
 
     private void OpenNotification(Notification item)
     {
@@ -16,8 +16,17 @@ public sealed partial class MainForm
             _ = MarkNotificationsReadAsync(item);
         if (NotificationRules.TargetScreen(item.Type, item.EntityId) is not { } screen)
             return;
+        // The list may be older than the user's permissions; without a word the click would seem to do nothing.
+        if (!_services.CanOpenScreen(screen)
+            || NotificationRules.Find(item.Type) is { } definition && !NotificationRules.CanSee(_services.CurrentUser, definition))
+        {
+            ShowSearchMessage(AccessPolicy.DeniedMessage, "الإشعارات");
+            return;
+        }
         if (_activeKey != screen)
             NavigateTo(screen);
+        else if (_screens[screen] is InventoryControl open)
+            open.RefreshData();
         // Refused, or the user chose to stay with unsaved settings.
         if (_activeKey != screen)
             return;
@@ -56,7 +65,7 @@ public sealed partial class MainForm
             case NotificationTypes.SupplierBalanceOverdue when screen is SuppliersControl suppliers:
                 return suppliers.OpenSupplier(id, showDue: true);
             case NotificationTypes.SupplierCreditOld when screen is SuppliersControl suppliers:
-                return suppliers.OpenSupplier(id);
+                return suppliers.OpenSupplier(id, showCredit: true);
             case NotificationTypes.SupplierBalancesTotal when screen is SuppliersControl suppliers:
                 suppliers.HighlightList();
                 return true;
@@ -78,16 +87,14 @@ public sealed partial class MainForm
 
             case NotificationTypes.PurchaseReceived or NotificationTypes.PurchaseWithoutSupplier
                 or NotificationTypes.PurchaseDueTomorrow or NotificationTypes.PurchaseDue when screen is PurchasesControl purchases:
-                purchases.OpenPurchase(id);
-                return true;
+                return purchases.ShowPurchase(id);
             case NotificationTypes.PurchaseReturned when screen is ReturnsLogControl returns:
-                returns.OpenReturn(id);
-                return true;
+                return returns.ShowPurchaseReturn(id);
             case NotificationTypes.SyncFailed when screen is SettingsControl settings:
-                settings.ShowSyncTab();
+                settings.HighlightSync();
                 return true;
             case NotificationTypes.BackupOverdue when screen is SettingsControl settings:
-                settings.ShowTab(BackupTab);
+                settings.HighlightBackup();
                 return true;
             default:
                 return true;

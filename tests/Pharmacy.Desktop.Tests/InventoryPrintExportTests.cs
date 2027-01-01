@@ -54,7 +54,7 @@ public sealed class InventoryPrintExportTests
             Assert.Equal("2.00 ر.ي", table.Rows[0][3]);
             Assert.Equal("20.00 ر.ي", table.Rows[0][4]);
             Assert.Equal("20.00 ر.ي", table.TotalsRow![4]);
-            Assert.EndsWith("20.00 ر.ي", table.SummaryLine);
+            Assert.EndsWith("20.00 ر.ي", table.TotalsRow![^1]);
             AssertNoRawMinor(table);
 
             var csv = ReportExportHelper.BuildCsv(table);
@@ -184,9 +184,7 @@ public sealed class InventoryPrintExportTests
             Assert.Equal("4.00 ر.ي", surplusRow[6]);
             Assert.Equal("12.00 ر.ي", surplusRow[7]);
 
-            Assert.Contains("الزيادة: 3", variances.SummaryLine);
-            Assert.Contains("النقص: 3", variances.SummaryLine);
-            Assert.Contains("صافي الأثر المالي: -18.00 ر.ي", variances.SummaryLine);
+            Assert.Equal("زيادة 3 / نقص 3", variances.TotalsRow![5]);
             Assert.Equal("-18.00 ر.ي", variances.TotalsRow![7]);
 
             var csv = ReportExportHelper.BuildCsv(variances);
@@ -206,7 +204,7 @@ public sealed class InventoryPrintExportTests
         grid.Columns.Add("A", "عمود أ");
         grid.Columns.Add("B", "عمود ب");
         grid.Rows.Add("1", "قيمة,فاصلة");
-        var table = ReportExportHelper.FromGrid(grid, "تقرير", "فرعي", "ملخص");
+        var table = ReportExportHelper.FromGrid(grid, "تقرير", "فرعي");
         Assert.Equal(["عمود أ", "عمود ب"], table.Columns.Select(c => c.Header).ToArray());
         var csv = ReportExportHelper.BuildCsv(table);
         Assert.Contains("عمود أ,عمود ب", csv);
@@ -238,7 +236,7 @@ public sealed class InventoryPrintExportTests
     private static void AssertNoRawMinor(ReportTable table)
     {
         var texts = table.Columns.Select(c => c.Header).Concat(table.HeaderLines).Concat(table.FooterLines)
-            .Append(table.Title).Append(table.Subtitle).Append(table.SummaryLine);
+            .Append(table.Title).Append(table.Subtitle);
         Assert.DoesNotContain(texts, t => t.Contains("Minor", StringComparison.OrdinalIgnoreCase));
     }
 

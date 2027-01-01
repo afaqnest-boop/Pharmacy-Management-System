@@ -168,10 +168,9 @@ public sealed class CustomerDebtReportsForm : KryptonForm
         var grid = aging ? _agingGrid : _collectionGrid;
         var pager = aging ? _agingPager : _collectionPager;
         var title = aging ? "أعمار ديون العملاء" : "سجل تحصيل ديون العملاء";
-        var summary = aging ? PopupStyle.Plain(_agingSummary.Text) : PopupStyle.Plain(_collectionSummary.Text);
         var subtitle = $"من {_dtFrom.Value:yyyy/MM/dd} إلى {_dtTo.Value:yyyy/MM/dd} - {_services.CurrentSettings.PharmacyName}";
         pager.ShowAll();
-        try { ReportExportHelper.PrintGridPreview(grid, title, subtitle, summary, _services.PrintContext, this); }
+        try { ReportExportHelper.PrintGridPreview(grid, title, subtitle, _services.PrintContext, this); }
         finally { pager.ShowPage(); }
     }
 

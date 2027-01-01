@@ -22,7 +22,8 @@ public sealed class AccessPolicyTests
             var stored = AppNavKeys.Parse(UserRepository.NormalizeAllowedTabs(role, everything));
             foreach (var (key, _) in AppNavKeys.Permissions)
             {
-                var allowed = !AdminOnly.Contains(key) && (key != AppNavKeys.Reports || role == UserRoles.AssistantManager);
+                var allowed = !AdminOnly.Contains(key)
+                    && (key is not (AppNavKeys.Reports or AppNavKeys.InventoryReports) || role == UserRoles.AssistantManager);
                 Assert.True(allowed == stored.Contains(key), $"{role} {key}");
                 if (key != AppNavKeys.Notifications)
                     Assert.True(allowed == AccessPolicy.CanOpen(Of(role, key), key), $"{role} opens {key}");

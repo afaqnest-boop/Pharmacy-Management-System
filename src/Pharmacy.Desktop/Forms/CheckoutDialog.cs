@@ -111,6 +111,10 @@ public sealed class CheckoutDialog : KryptonForm
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public Func<string, DialogResult>? CreditConfirmHandlerForTests { get; set; }
 
+    /// <summary>Answers the yes/no sale confirmation in tests instead of showing a message box.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public Func<string, DialogResult>? SaleConfirmHandlerForTests { get; set; }
+
     public bool CreditWarningVisible => _lblCreditWarning.Visible;
 
     public string CreditWarningText => _lblCreditWarning.Text.TrimStart('\u200F');
@@ -839,8 +843,26 @@ public sealed class CheckoutDialog : KryptonForm
                 return;
             }
         }
+        // The over-limit question above already asks whether to complete the sale.
+        else if (!AskToCompleteSale())
+        {
+            return;
+        }
 
         DialogResult = DialogResult.OK;
         Close();
+    }
+
+    private bool AskToCompleteSale()
+    {
+        var received = Money.Format(Money.FromDecimal(_numPaid.Value), _tender.Currency ?? _currency);
+        var question = "هل تريد إتمام البيع وحفظ الفاتورة؟\n\n"
+            + $"صافي الفاتورة: {Money.Format(_netTotalMinor, _currency)}\n"
+            + $"طريقة الدفع: {SalePaymentRules.DescribePaymentMethod(PaymentMethod)}\n"
+            + $"المبلغ المستلم: {received}\n"
+            + _lblBalanceVal.Text;
+        var answer = SaleConfirmHandlerForTests?.Invoke(question)
+            ?? AppTheme.ShowRtlMessage(this, question, "تأكيد البيع", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        return answer == DialogResult.Yes;
     }
 }

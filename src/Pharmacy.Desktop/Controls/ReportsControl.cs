@@ -2,6 +2,10 @@ using Krypton.Toolkit;
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Purchases;
+using Pharmacy.Core.Reports;
+using Pharmacy.Core.Sales;
+using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
 using Pharmacy.Desktop.Theme;
@@ -37,7 +41,6 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
     private readonly Panel _filterCard;
     private readonly TableLayoutPanel _kpiRow;
     private readonly Panel _tableCard;
-    private string _currentSummaryLine = "";
     private CapturedGridPager _pager = null!;
 
     public ReportsControl(AppServices services)
@@ -259,7 +262,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
             var (fromPrint, toPrint) = GetSelectedRange();
             var sub = $"الفترة من {FormatRange(fromPrint)} إلى {FormatRange(toPrint)} - {_services.CurrentSettings.PharmacyName}";
             _pager.ShowAll();
-            try { ReportExportHelper.PrintGridPreview(_gridMain, title, sub, _currentSummaryLine, _services.PrintContext, FindForm()); }
+            try { ReportExportHelper.PrintGridPreview(_gridMain, title, sub, _services.PrintContext, FindForm()); }
             finally { _pager.ShowPage(); }
         };
 
@@ -830,19 +833,6 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
             ? $"{financial.PurchaseInvoiceCount} شراء | خصم موردين: {Money.Format(financial.TotalPurchaseDiscountsMinor, cur)}"
             : $"{financial.PurchaseInvoiceCount} فاتورة شراء");
 
-        var refundMethods = financial.RefundsByMethod.Count == 0
-            ? ""
-            : " | خروج نقدي: " + string.Join(" · ", financial.RefundsByMethod.Select(row =>
-                $"{DescribePaymentMethod(row.Method)} {Money.Format(row.AmountMinor, cur)}"));
-        _currentSummaryLine =
-            $"المبيعات: {Money.Format(financial.TotalSalesMinor, cur)}  |  الخصومات: {Money.Format(financial.TotalSalesDiscountsMinor, cur)}  |  المشتريات: {Money.Format(financial.TotalPurchasesMinor, cur)}  |  الأرباح: {Money.Format(financial.GrossProfitMinor, cur)}" +
-            (financial.ReturnCount > 0
-                ? $"  |  قيمة المرتجعات: {Money.Format(financial.MerchandiseCreditMinor, cur)}  |  إلغاء الدين: {Money.Format(financial.DebtCancelledMinor, cur)}  |  المبالغ المرتجعة: {Money.Format(financial.RefundMinor, cur)}{refundMethods}"
-                : "") +
-            (financial.PurchaseReturnCount > 0
-                ? $"  |  مرتجعات المشتريات: {Money.Format(financial.PurchaseReturnCreditMinor, cur)}"
-                : "");
-
         _gridMain.Columns.Clear();
         _gridMain.Rows.Clear();
 
@@ -1039,13 +1029,15 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                 var purRep = _services.Reports.GetPurchasesReport(from, to);
                 _lblTableTitle.Text =
                     $"\u200Fتقرير المشتريات التفصيلي ({purRep.InvoiceCount} فاتورة | خصومات: {Money.Format(purRep.TotalDiscountsMinor, cur)}" +
+                    (purRep.TotalFreeUnits > 0 ? $" | وحدات مشتراة: {purRep.TotalUnitsPurchased - purRep.TotalFreeUnits} | مجانية: {purRep.TotalFreeUnits}" : "") +
                     (purRep.ReturnCount > 0 ? $" | مرتجعات المشتريات: {Money.Format(purRep.MerchandiseCreditMinor, cur)}" : "") + ")";
                 _gridMain.Columns.Add("Inv", "رقم الفاتورة");
                 _gridMain.Columns.Add("Date", "التاريخ والوقت");
                 _gridMain.Columns.Add("Supplier", "المورد");
                 _gridMain.Columns.Add("Ref", "مرجع المورد");
                 _gridMain.Columns.Add("User", "المسجل");
-                _gridMain.Columns.Add("Units", "عدد الوحدات");
+                _gridMain.Columns.Add("Units", "الوحدات المشتراة");
+                _gridMain.Columns.Add("Free", "الوحدات المجانية");
                 _gridMain.Columns.Add("Subtotal", "قبل الخصم");
                 _gridMain.Columns.Add("Discount", "الخصم");
                 _gridMain.Columns.Add("Total", "صافي التكلفة");
@@ -1057,7 +1049,8 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                         HumanIdRules.FormatNameWithCode(r.SupplierName, r.SupplierCode),
                         r.SupplierInvoiceRef,
                         HumanIdRules.FormatNameWithCode(r.RecordedByName, r.RecordedByCode),
-                        r.TotalUnits,
+                        r.PurchasedUnits,
+                        r.FreeUnits,
                         Money.Format(r.SubtotalMinor, cur),
                         Money.Format(r.DiscountMinor, cur),
                         Money.Format(r.TotalCostMinor, cur));
@@ -1113,8 +1106,6 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                 var aging = _services.PartyStatements.GetCustomerAging(to.Date);
                 _lblTableTitle.Text =
                     $"\u200Fأعمار ديون العملاء حتى {aging.AsOfLocalDate:yyyy/MM/dd} ({aging.Rows.Count} عميل | الإجمالي: {Money.Format(aging.TotalMinor, cur)})";
-                _currentSummaryLine =
-                    $"0-30: {Money.Format(aging.TotalCurrentMinor, cur)}  |  31-60: {Money.Format(aging.TotalDays31To60Minor, cur)}  |  61-90: {Money.Format(aging.TotalDays61To90Minor, cur)}  |  +90: {Money.Format(aging.TotalOver90Minor, cur)}  |  الإجمالي: {Money.Format(aging.TotalMinor, cur)}";
                 _gridMain.Columns.Add("Code", "الرمز");
                 _gridMain.Columns.Add("Customer", "العميل");
                 _gridMain.Columns.Add("Phone", "الهاتف");
@@ -1143,7 +1134,6 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                 var log = _services.PartyStatements.GetCustomerCollectionLog(from, to);
                 _lblTableTitle.Text =
                     $"\u200Fسجل تحصيل ديون العملاء ({log.PaymentCount} تحصيل | الإجمالي: {Money.Format(log.TotalMinor, cur)})";
-                _currentSummaryLine = $"عدد التحصيلات: {log.PaymentCount}  |  الإجمالي: {Money.Format(log.TotalMinor, cur)}";
                 _gridMain.Columns.Add("Inv", "رقم السند");
                 _gridMain.Columns.Add("Date", "التاريخ");
                 _gridMain.Columns.Add("Customer", "العميل");
@@ -1167,10 +1157,119 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                 }
                 break;
             }
+            case 9 or 10 or 11:
+                ShowBonuses(_services.Reports.GetSupplierBonusReport(from, to), _reportType.SelectedIndex, cur);
+                break;
+            case 12:
+                ShowQuickReturns(_services.Reports.GetQuickReturnsReport(from, to), cur);
+                break;
+            case 13:
+                ShowSupplierReturns(_services.Reports.GetSupplierReturnsReport(from, to), cur);
+                break;
         }
 
         FinalizeReportGrid();
         _pager.Capture(resetPage: true);
+    }
+
+    /// <summary>For titles: Money.Format isolates its text, which turns the order of a title with several amounts around.</summary>
+    private static string PlainMoney(long minor, string cur) =>
+        "\u200E" + Money.FormatPlain(minor, cur).Replace(' ', '\u00A0') + "\u200F";
+
+    private void ShowQuickReturns(ReturnItemsReport report, string cur)
+    {
+        _lblTableTitle.Text =
+            $"\u202B{ReportTypeChooser.Titles[12]} ({report.ReturnCount} مرتجع | الوحدات: {report.Units} | القيمة: {PlainMoney(report.ValueMinor, cur)} | المردود للعملاء: {PlainMoney(report.PaidBackMinor, cur)})\u202C";
+        AddReportColumns(("Inv", "رقم المرتجع"), ("Date", "التاريخ والوقت"), ("Med", "اسم الدواء"), ("Batch", "التشغيلة"), ("Expiry", "الصلاحية"),
+            ("Qty", "الكمية"), ("Value", "القيمة"), ("State", "حالة البضاعة"), ("Settled", "التسوية"), ("Customer", "العميل"),
+            ("Reason", "سبب المرتجع"), ("Emp", "الموظف"));
+        foreach (var row in report.Rows)
+            _gridMain.Rows.Add(row.ReturnNumber, UtcClock.FormatLocalDateTime(row.ReturnDateUtc), row.MedicineName,
+                OrDash(row.BatchNumber), OrDash(row.ExpiryDate), row.Quantity, Money.Format(row.ValueMinor, cur),
+                ReturnsLogDetailForm.DispositionLabel(row.Disposition)
+                    + (row.Disposition == SaleReturnDispositions.Resellable ? "" : " · " + ReturnsLogDetailForm.WriteOffLabel(row.WriteOffReason)),
+                SettlementText(row),
+                row.PartyName is null ? "—" : HumanIdRules.FormatNameWithCode(row.PartyName, row.PartyCode),
+                row.Reason, HumanIdRules.FormatNameWithCode(row.EmployeeName, row.EmployeeCode));
+    }
+
+    private void ShowSupplierReturns(ReturnItemsReport report, string cur)
+    {
+        var cancelled = report.CancellationCount > 0 ? $"، منها {report.CancellationCount} إلغاء فاتورة" : "";
+        _lblTableTitle.Text =
+            $"\u202B{ReportTypeChooser.Titles[13]} ({report.ReturnCount} مرتجع{cancelled} | الوحدات: {report.Units} | القيمة: {PlainMoney(report.ValueMinor, cur)})\u202C";
+        AddReportColumns(("Inv", "رقم المرتجع"), ("Date", "التاريخ والوقت"), ("Supplier", "المورد"), ("Med", "اسم الدواء"), ("Qty", "الكمية"),
+            ("Free", "منها مجاني"), ("Value", "القيمة"), ("Settled", "التسوية"), ("Kind", "النوع"), ("Invoice", "فاتورة الشراء"),
+            ("Batch", "التشغيلة"), ("Expiry", "الصلاحية"), ("Reason", "سبب المرتجع"), ("Emp", "الموظف"));
+        foreach (var row in report.Rows)
+            _gridMain.Rows.Add(row.ReturnNumber, UtcClock.FormatLocalDateTime(row.ReturnDateUtc),
+                HumanIdRules.FormatNameWithCode(row.PartyName ?? "", row.PartyCode), row.MedicineName,
+                row.Quantity, row.FreeQuantity, Money.Format(row.ValueMinor, cur), SettlementText(row),
+                row.IsInvoiceCancellation ? "إلغاء فاتورة" : "مرتجع", OrDash(row.InvoiceNumber), OrDash(row.BatchNumber), OrDash(row.ExpiryDate),
+                row.Reason, HumanIdRules.FormatNameWithCode(row.EmployeeName, row.EmployeeCode));
+    }
+
+    /// <summary>How the whole document was settled. No amounts: they would repeat on each of its lines.</summary>
+    private static string SettlementText(ReturnItemRow row)
+    {
+        var parts = new List<string>();
+        if (row.DebtCancelledMinor > 0)
+            parts.Add("خصم من الدين");
+        if (row.SupplierCreditMinor > 0)
+            parts.Add(SupplierCreditRules.AccountLabel);
+        if (row.RefundMinor > row.SupplierCreditMinor)
+            parts.Add(FinancialAccountDisplay.AccountColumn(row.FinancialAccountId, row.FinancialAccountNameAr, row.FinancialAccountIsActive));
+        return parts.Count == 0 ? "—" : string.Join(" + ", parts);
+    }
+
+    private static string OrDash(string? text) => string.IsNullOrWhiteSpace(text) ? "—" : text;
+
+    private void AddReportColumns(params (string Name, string Header)[] columns)
+    {
+        foreach (var (name, header) in columns)
+            _gridMain.Columns.Add(name, header);
+    }
+
+    /// <summary>Free goods from suppliers by medicine, by supplier or line by line; the totals are the same in all three.</summary>
+    private void ShowBonuses(SupplierBonusReport report, int index, string cur)
+    {
+        string Plain(long minor) => PlainMoney(minor, cur);
+        _lblTableTitle.Text =
+            $"\u202B{ReportTypeChooser.Titles[index]} (المشترى: {report.PurchasedUnits} | المجاني: {report.FreeUnits} | قيمة المجاني: {Plain(report.BonusValueMinor)} | المدفوع للموردين: {Plain(report.PaidToSuppliersMinor)})\u202C";
+
+        void Columns(params (string Name, string Header)[] columns) => AddReportColumns(columns);
+
+        switch (index)
+        {
+            case 9:
+                Columns(("Code", "الرمز"), ("Med", "اسم الدواء"), ("Purchased", "المشترى"), ("Free", "المجاني"), ("Received", "إجمالي المستلم"),
+                    ("Value", "قيمة المشتريات"), ("Price", "سعر شراء الوحدة"), ("Cost", "التكلفة الفعلية للوحدة"), ("Bonus", "قيمة المجاني"),
+                    ("Sold", "الكمية المباعة"), ("Rev", "المبيعات"), ("SoldCost", "تكلفة المباع"), ("Profit", "الربح الإجمالي"));
+                foreach (var row in report.Medicines)
+                    _gridMain.Rows.Add(string.IsNullOrWhiteSpace(row.Code) ? "—" : row.Code, row.ArabicName,
+                        row.PurchasedUnits, row.FreeUnits, row.ReceivedUnits,
+                        Money.Format(row.PurchaseValueMinor, cur), Money.Format(row.PurchasePriceMinor, cur),
+                        Money.Format(row.EffectiveCostMinor, cur), Money.Format(row.BonusValueMinor, cur),
+                        row.SoldUnits, Money.Format(row.RevenueMinor, cur), Money.Format(row.CostOfSoldMinor, cur), Money.Format(row.ProfitMinor, cur));
+                break;
+            case 10:
+                Columns(("Supplier", "المورد"), ("Invoices", "فواتير فيها مجاني"), ("Purchased", "المشترى"), ("Free", "المجاني"),
+                    ("Received", "إجمالي المستلم"), ("Value", "قيمة المشتريات"), ("Bonus", "قيمة المجاني"));
+                foreach (var row in report.Suppliers)
+                    _gridMain.Rows.Add(HumanIdRules.FormatNameWithCode(row.SupplierName, row.SupplierCode), row.BonusInvoiceCount,
+                        row.PurchasedUnits, row.FreeUnits, row.ReceivedUnits,
+                        Money.Format(row.PurchaseValueMinor, cur), Money.Format(row.BonusValueMinor, cur));
+                break;
+            default:
+                Columns(("Inv", "رقم الفاتورة"), ("Date", "التاريخ والوقت"), ("Supplier", "المورد"), ("Med", "اسم الدواء"), ("Batch", "التشغيلة"),
+                    ("Purchased", "المشترى"), ("Free", "المجاني"), ("Received", "إجمالي المستلم"), ("Value", "قيمة المشترى"), ("Bonus", "قيمة المجاني"));
+                foreach (var row in report.Lines)
+                    _gridMain.Rows.Add(row.InvoiceNumber, UtcClock.FormatLocalDateTime(row.PurchaseDateUtc),
+                        HumanIdRules.FormatNameWithCode(row.SupplierName, row.SupplierCode), row.MedicineName, row.BatchNumber,
+                        row.PurchasedUnits, row.FreeUnits, row.ReceivedUnits,
+                        Money.Format(row.PurchaseValueMinor, cur), Money.Format(row.BonusValueMinor, cur));
+                break;
+        }
     }
 
     private void FinalizeReportGrid()

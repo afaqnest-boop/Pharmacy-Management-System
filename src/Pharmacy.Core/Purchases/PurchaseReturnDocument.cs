@@ -54,7 +54,11 @@ public sealed class PurchaseReturnRecordItem
     public string Id { get; set; } = string.Empty;
     public string PurchaseReturnId { get; set; } = string.Empty;
     public string PurchaseItemId { get; set; } = string.Empty;
+    /// <summary>Everything that left the stock: purchased and free units together.</summary>
     public int Quantity { get; set; }
+    /// <summary>Free part of <see cref="Quantity"/>, returned without value.</summary>
+    public int FreeQuantity { get; set; }
+    public int PurchasedQuantity => Quantity - FreeQuantity;
     public long ValueMinor { get; set; }
     public string MedicineId { get; set; } = string.Empty;
     public string MedicineArabicName { get; set; } = string.Empty;
@@ -71,10 +75,18 @@ public sealed class PurchaseReturnLineOption
     public string? BatchId { get; set; }
     public string? BatchNumber { get; set; }
     public string? ExpiryDate { get; set; }
+    /// <summary>Units paid for; <see cref="FreeQuantity"/> came on top of them.</summary>
     public int PurchasedQuantity { get; set; }
+    public int FreeQuantity { get; set; }
+    public int ReceivedQuantity => PurchasedQuantity + FreeQuantity;
     public int PreviouslyReturnedQuantity { get; set; }
+    public int PreviouslyReturnedFreeQuantity { get; set; }
     public long PreviouslyReturnedValueMinor { get; set; }
+    /// <summary>Units of the line that can still leave the stock, purchased and free together.</summary>
     public int ReturnableQuantity { get; set; }
+    /// <summary>Free units not returned yet, as far as the stock still covers them.</summary>
+    public int ReturnableFreeQuantity => Math.Min(FreeQuantity - PreviouslyReturnedFreeQuantity, ReturnableQuantity);
+    public int ReturnablePurchasedQuantity => Math.Min(PurchasedQuantity - PreviouslyReturnedQuantity, ReturnableQuantity);
     public bool ProvenanceEstablished { get; set; }
     public long UnitCostMinor { get; set; }
     public long LineTotalMinor { get; set; }

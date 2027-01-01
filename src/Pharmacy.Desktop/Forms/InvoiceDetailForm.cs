@@ -280,6 +280,10 @@ public sealed class InvoiceDetailForm : KryptonForm
         Reload();
     }
 
+    /// <summary>Call before showing the window: it points at the line of one medicine.</summary>
+    public void HighlightLine(string medicineId) => Shown += (_, _) =>
+        AttentionFlash.Row(_grid, _linesPager, _sale?.Items.ToList().FindIndex(i => i.MedicineId == medicineId) ?? -1);
+
     private void Reload()
     {
         var workspace = _services.SalesCheckout.GetSaleReturnWorkspace(_saleId);

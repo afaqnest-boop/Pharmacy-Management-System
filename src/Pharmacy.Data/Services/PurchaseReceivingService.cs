@@ -32,7 +32,7 @@ public sealed class PurchaseReceivingService
         // Recompute through shared rules so callers cannot bypass validation by calling the repository alone
         // from outside this service. Repository also validates defensively.
         PurchaseReceivingRules.ValidateItems(request.Items.Select(i =>
-            (i.MedicineId, i.Quantity, i.UnitCostMinor, i.UnitSalePriceMinor, i.ExpiryDate)).ToList());
+            (i.MedicineId, i.Quantity > 0 ? i.Quantity : i.Quantity < 0 ? -1 : i.FreeQuantity, i.UnitCostMinor, i.UnitSalePriceMinor, i.ExpiryDate)).ToList());
 
         var subtotal = PurchaseReceivingRules.ComputeSubtotal(request.Items);
         var paidMinor = PurchaseReceivingRules.ResolvePaidAmount(

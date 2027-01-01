@@ -19,19 +19,34 @@ public sealed class ReportTypeChooser : Panel
         "أكثر الأدوية مبيعاً خلال الفترة",
         "تقرير النواقص وتنبيهات الصلاحية",
         "أعمار ديون العملاء",
-        "سجل تحصيل ديون العملاء"
+        "سجل تحصيل ديون العملاء",
+        "البضاعة المجانية والربح حسب الدواء",
+        "البضاعة المجانية حسب المورد",
+        "تفاصيل البضاعة المجانية المستلمة",
+        "تقرير المرتجع السريع",
+        "تقرير المرتجع إلى الموردين"
     ];
 
     private const int CardPad = 10;
     private const int TileGap = 8;
     private const int TwoColumnMinWidth = 640;
 
+
     private readonly List<ReportTypeTile> _tiles = [];
+    private readonly int _maxColumns;
+    private readonly int _tileMinWidth;
     private int _selectedIndex;
     private bool _layingOut;
 
-    public ReportTypeChooser()
+    public ReportTypeChooser() : this(Titles, 2)
     {
+    }
+
+    /// <param name="columns">Most options in one row; fewer when the card is narrow.</param>
+    public ReportTypeChooser(IReadOnlyList<string> titles, int columns, int tileMinWidth = 300)
+    {
+        _maxColumns = columns;
+        _tileMinWidth = tileMinWidth;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
             | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         BackColor = Color.White;
@@ -41,24 +56,45 @@ public sealed class ReportTypeChooser : Panel
         AccessibleName = "نوع التقرير";
         Name = "reportTypeChooser";
 
-        for (var i = 0; i < Titles.Length; i++)
+        AddTiles(titles);
+        ApplySelectionVisuals();
+        Height = 120;
+    }
+
+    private void AddTiles(IReadOnlyList<string> titles)
+    {
+        for (var i = 0; i < titles.Count; i++)
         {
-            var tile = new ReportTypeTile(i, Titles[i]);
+            var tile = new ReportTypeTile(i, titles[i]);
             tile.Click += (_, _) => SelectIndex(tile.Index, raise: true);
             tile.KeyDown += OnTileKeyDown;
             _tiles.Add(tile);
             Controls.Add(tile);
         }
+    }
 
+    /// <summary>Other options in place of the current ones, with one of them chosen. Raises nothing.</summary>
+    public void SetTitles(IReadOnlyList<string> titles, int selected)
+    {
+        SuspendLayout();
+        if (!_tiles.Select(t => t.Caption).SequenceEqual(titles))
+        {
+            foreach (var tile in _tiles)
+                tile.Dispose();
+            _tiles.Clear();
+            AddTiles(titles);
+        }
+        _selectedIndex = selected;
         ApplySelectionVisuals();
-        Height = 120;
+        ResumeLayout();
+        LayoutTiles();
     }
 
     public event EventHandler? SelectedIndexChanged;
 
     public int SelectedIndex => _selectedIndex;
 
-    public string SelectedText => Titles[_selectedIndex];
+    public string SelectedText => _tiles[_selectedIndex].Caption;
 
     public int OptionCount => _tiles.Count;
 
@@ -128,7 +164,11 @@ public sealed class ReportTypeChooser : Panel
         _layingOut = true;
         try
         {
-            var columns = Width >= TwoColumnMinWidth ? 2 : 1;
+            var columns = _maxColumns == 2 ? (Width >= TwoColumnMinWidth ? 2 : 1)
+                : Math.Clamp(Width / _tileMinWidth, 1, Math.Min(_maxColumns, _tiles.Count));
+            // Six options on two full rows look better than four and two.
+            if (_tiles.Count > columns && _tiles.Count % columns != 0 && columns > 3)
+                columns = 3;
             var innerW = Math.Max(80, Width - CardPad * 2);
             var colW = Math.Max(80, (innerW - TileGap * (columns - 1)) / columns);
             using var font = AppTheme.FontBold(10.5f);

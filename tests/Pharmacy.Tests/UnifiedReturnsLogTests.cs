@@ -91,6 +91,65 @@ public sealed class UnifiedReturnsLogTests
         Assert.Contains(unspecified.Rows, r => r.Id == posted.Invoice.Id || r.Id == posted.Purchase.Id);
     }
 
+    [Fact]
+    public void Reports_ListQuickAndSupplierReturns_Apart_ByMedicine()
+    {
+        using var fx = new TestDatabaseFixture();
+        var posted = SeedThreeKinds(fx);
+        var today = DateTime.Today;
+
+        var quick = fx.Reports.GetQuickReturnsReport(today, today);
+        Assert.All(quick.Rows, r => Assert.Equal(("دواء المرتجع السريع", posted.Quick.ReturnNumber), (r.MedicineName, r.ReturnNumber)));
+        Assert.Equal((1, 2, 1_000L, 1_000L, 0L, 0),
+            (quick.ReturnCount, quick.Units, quick.ValueMinor, quick.PaidBackMinor, quick.DebtCancelledMinor, quick.UnsellableUnits));
+
+        // One document with a sellable and a spoiled line: its refund is counted once.
+        var medicine = Stock(fx, "دواء تالف", "BC-BAD", 5, 70, 500);
+        fx.Sales.CompleteSale(PaidSale(fx, medicine.Id, 3, 500));
+        fx.Sales.PostQuickSaleReturn(new QuickSaleReturnRequest
+        {
+            ActingUserId = fx.Admin.Id, ClientRequestId = "mixed", Reason = "تالف", RefundMethod = PaymentMethods.Cash,
+            Lines =
+            [
+                new QuickSaleReturnMedicineRequest
+                {
+                    MedicineId = medicine.Id, ResellableQuantity = 1, WriteOffQuantity = 2, WriteOffReason = SaleReturnWriteOffReasons.Damaged
+                }
+            ]
+        });
+        quick = fx.Reports.GetQuickReturnsReport(today, today);
+        Assert.Equal((2, 5, 2_500L, 2_500L, 2, 140L),
+            (quick.ReturnCount, quick.Units, quick.ValueMinor, quick.PaidBackMinor, quick.UnsellableUnits, quick.UnsellableCostMinor));
+
+        var supplier = fx.Reports.GetSupplierReturnsReport(today, today);
+        var line = Assert.Single(supplier.Rows);
+        Assert.Equal((posted.Purchase.ReturnNumber, "مورد السجل", "دواء مرتجع المشتريات", "PB1", 2, 200L, false),
+            (line.ReturnNumber, line.PartyName, line.MedicineName, line.BatchNumber, line.Quantity, line.ValueMinor, line.IsInvoiceCancellation));
+        Assert.Equal((200L, 0L, 0L), (supplier.DebtCancelledMinor, supplier.PaidBackMinor, supplier.SupplierCreditMinor));
+
+        // A cancelled purchase invoice is listed, and marked.
+        var wrong = fx.Purchases.CreatePurchase(new PurchaseCreateRequest
+        {
+            SupplierId = fx.SaveSupplier(new Supplier { Name = "مورد آخر" }).Id, RecordedByUserId = fx.Admin.Id, PaidAmountMinor = 500,
+            Items =
+            [
+                new PurchaseCreateItemRequest
+                {
+                    MedicineId = medicine.Id, BatchNumber = "WRONG", ExpiryDate = today.AddMonths(6).ToString("yyyy-MM-dd"), Quantity = 5, UnitCostMinor = 100
+                }
+            ]
+        });
+        fx.Purchases.CancelPurchase(wrong.Id, "فاتورة خاطئة", fx.Admin.Id);
+        supplier = fx.Reports.GetSupplierReturnsReport(today, today);
+        Assert.Equal((2, 1, 7, 700L, 500L),
+            (supplier.ReturnCount, supplier.CancellationCount, supplier.Units, supplier.ValueMinor, supplier.PaidBackMinor));
+        Assert.Equal("WRONG", Assert.Single(supplier.Rows, r => r.IsInvoiceCancellation).BatchNumber);
+
+        Backdate(fx, "PurchaseReturns", posted.Purchase.Id, today.AddDays(-3));
+        Assert.Equal(1, fx.Reports.GetSupplierReturnsReport(today, today).ReturnCount);
+        Assert.Equal(2, fx.Reports.GetSupplierReturnsReport(today.AddDays(-3), today).ReturnCount);
+    }
+
     private static ReturnsLogQuery Period(
         string? kind = null,
         string? account = null,

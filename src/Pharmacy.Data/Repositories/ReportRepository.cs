@@ -7,7 +7,7 @@ using Pharmacy.Data.Database;
 
 namespace Pharmacy.Data.Repositories;
 
-public sealed class ReportRepository
+public sealed partial class ReportRepository
 {
     private readonly SqliteConnectionFactory _factory;
 
@@ -111,11 +111,11 @@ public sealed class ReportRepository
 
         using (var lowCmd = conn.CreateCommand())
         {
-            lowCmd.CommandText = """
+            lowCmd.CommandText = $"""
                 SELECT COUNT(*)
                 FROM Medicines m
                 WHERE m.DeletedAtUtc IS NULL AND m.IsActive = 1
-                  AND COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0 AND b.ExpiryDate >= @Today), 0) <= m.ReorderLevel;
+                  AND {SellableQuantitySql} <= m.ReorderLevel;
                 """;
             lowCmd.Parameters.AddWithValue("@Today", today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
             summary.LowStockCount = Convert.ToInt32(lowCmd.ExecuteScalar());
@@ -372,7 +372,8 @@ public sealed class ReportRepository
                 p.TotalCostMinor + COALESCE(p.DiscountMinor, 0) AS SubtotalMinor,
                 p.TotalCostMinor,
                 s.Code,
-                u.Code
+                u.Code,
+                COALESCE((SELECT SUM(pi.FreeQuantity) FROM PurchaseItems pi WHERE pi.PurchaseId = p.Id), 0)
             FROM Purchases p
             LEFT JOIN Suppliers s ON s.Id = p.SupplierId
             INNER JOIN Users u ON u.Id = p.RecordedByUserId
@@ -399,11 +400,13 @@ public sealed class ReportRepository
                 SubtotalMinor = r.GetInt64(8),
                 TotalCostMinor = r.GetInt64(9),
                 SupplierCode = r.FieldCount > 10 && !r.IsDBNull(10) ? r.GetString(10) : null,
-                RecordedByCode = r.FieldCount > 11 && !r.IsDBNull(11) ? r.GetString(11) : null
+                RecordedByCode = r.FieldCount > 11 && !r.IsDBNull(11) ? r.GetString(11) : null,
+                FreeUnits = r.GetInt32(12)
             };
             report.Rows.Add(row);
             report.InvoiceCount++;
             report.TotalUnitsPurchased += row.TotalUnits;
+            report.TotalFreeUnits += row.FreeUnits;
             report.TotalPurchasesMinor += row.TotalCostMinor;
             report.TotalDiscountsMinor += row.DiscountMinor;
         }
@@ -516,7 +519,24 @@ public sealed class ReportRepository
         return summary;
     }
 
-    private List<TopSellingMedicineRow> LoadTopMedicines(string fromIso, string toIso, ReturnAdjustment returns)
+    private List<TopSellingMedicineRow> LoadTopMedicines(string fromIso, string toIso, ReturnAdjustment returns) =>
+        LoadMedicineSales(fromIso, toIso, returns).Values
+            .Select(row => new TopSellingMedicineRow
+            {
+                MedicineId = row.MedicineId,
+                Code = row.Code,
+                ArabicName = row.Name,
+                TotalQuantitySold = row.Quantity,
+                TotalRevenueMinor = row.Revenue,
+                TotalProfitMinor = row.Revenue - row.Cost
+            })
+            .Where(row => row.TotalQuantitySold != 0 || row.TotalRevenueMinor != 0 || row.TotalProfitMinor != 0)
+            .OrderByDescending(row => row.TotalQuantitySold)
+            .ThenByDescending(row => row.TotalRevenueMinor)
+            .Take(15)
+            .ToList();
+
+    private Dictionary<string, MedicineAccumulator> LoadMedicineSales(string fromIso, string toIso, ReturnAdjustment returns)
     {
         var byId = new Dictionary<string, MedicineAccumulator>(StringComparer.Ordinal);
         using (var conn = _factory.OpenConnection())
@@ -570,21 +590,7 @@ public sealed class ReportRepository
             row.Cost -= med.CogsReversed;
         }
 
-        return byId.Values
-            .Select(row => new TopSellingMedicineRow
-            {
-                MedicineId = row.MedicineId,
-                Code = row.Code,
-                ArabicName = row.Name,
-                TotalQuantitySold = row.Quantity,
-                TotalRevenueMinor = row.Revenue,
-                TotalProfitMinor = row.Revenue - row.Cost
-            })
-            .Where(row => row.TotalQuantitySold != 0 || row.TotalRevenueMinor != 0 || row.TotalProfitMinor != 0)
-            .OrderByDescending(row => row.TotalQuantitySold)
-            .ThenByDescending(row => row.TotalRevenueMinor)
-            .Take(15)
-            .ToList();
+        return byId;
     }
 
     /// <summary>Only units that can still be sold count, so a medicine whose whole stock has expired is a shortage.</summary>
@@ -592,15 +598,15 @@ public sealed class ReportRepository
     {
         using var conn = _factory.OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
+        cmd.CommandText = $"""
             SELECT
                 m.Id, m.Barcode, m.ArabicName, m.Category,
-                COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0 AND b.ExpiryDate >= @Today), 0) AS CurrentQty,
+                {SellableQuantitySql} AS CurrentQty,
                 m.ReorderLevel,
                 m.Code
             FROM Medicines m
             WHERE m.DeletedAtUtc IS NULL AND m.IsActive = 1
-              AND COALESCE((SELECT SUM(b.QuantityRemaining) FROM MedicineBatches b WHERE b.MedicineId = m.Id AND b.QuantityRemaining > 0 AND b.ExpiryDate >= @Today), 0) <= m.ReorderLevel
+              AND {SellableQuantitySql} <= m.ReorderLevel
             ORDER BY CurrentQty ASC, m.ArabicName ASC;
             """;
 

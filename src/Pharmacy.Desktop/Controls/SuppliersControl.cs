@@ -1,6 +1,7 @@
 using Krypton.Toolkit;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Purchases;
 using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Printing;
 using Pharmacy.Desktop.Services;
@@ -345,22 +346,18 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
                 _grid,
                 "قائمة الموردين",
                 ListSubtitle(),
-                ListSummary(),
                 _services.PrintContext,
                 FindForm());
         }
         finally { _pager.ShowPage(); }
     }
 
-    private string ListSubtitle() =>
-        $"{_services.CurrentSettings.PharmacyName} · القائمة الحالية بعد البحث والفرز";
-
-    private string ListSummary()
+    private string ListSubtitle()
     {
         var query = (_txtSearch.Text ?? "").Trim();
         var sort = _sorter.Current.Label;
         var search = string.IsNullOrWhiteSpace(query) ? "بدون بحث" : "بحث: " + query;
-        return $"{search}  ·  فرز: {sort}  ·  العدد: {_suppliers.Count}";
+        return $"{_services.CurrentSettings.PharmacyName} · القائمة الحالية بعد البحث والفرز · {search} · فرز: {sort}";
     }
 
     public void SearchForTests(string query) => _txtSearch.Text = query;
@@ -532,21 +529,24 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
 
     /// <param name="paymentId">One payment to the supplier to point at.</param>
     /// <param name="showDue">Points at the unpaid invoices instead.</param>
-    public bool OpenSupplier(string supplierId, string? paymentId = null, bool showDue = false)
+    /// <param name="showCredit">Points at the figures of the account, which hold the pharmacy's credit.</param>
+    public bool OpenSupplier(string supplierId, string? paymentId = null, bool showDue = false, bool showCredit = false)
     {
         if (_services.Suppliers.GetById(supplierId) is not { DeletedAtUtc: null } supplier)
             return false;
-        OpenDetails(supplier, paymentId, showDue);
+        OpenDetails(supplier, paymentId, showDue, showCredit);
         return true;
     }
 
-    private void OpenDetails(Supplier supplier, string? paymentId = null, bool showDue = false)
+    private void OpenDetails(Supplier supplier, string? paymentId = null, bool showDue = false, bool showCredit = false)
     {
         using var dlg = new SupplierAccountForm(_services, supplier.Id);
         if (paymentId is not null)
             dlg.HighlightPayment(paymentId);
         else if (showDue)
             dlg.HighlightDue();
+        else if (showCredit)
+            dlg.HighlightSummary();
         AppTheme.PolishText(dlg);
         dlg.ShowDialog(FindForm());
         RefreshData();
