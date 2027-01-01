@@ -74,6 +74,29 @@ public sealed class SalesControlsUiTests
     }
 
     [Fact]
+    public void Checkout_AsksYesOrNo_BeforeCompletingTheSale()
+    {
+        Run(services =>
+        {
+            using var dialog = ShowCheckout(services, 5_000);
+            dialog.SetPaidForTests(60m);
+
+            string? asked = null;
+            dialog.SaleConfirmHandlerForTests = question => { asked = question; return DialogResult.No; };
+            dialog.ConfirmForTests();
+            Assert.Contains("هل تريد إتمام البيع", asked);
+            Assert.Contains("الباقي للعميل", asked);
+            Assert.NotEqual(DialogResult.OK, dialog.DialogResult);
+            Assert.True(dialog.Visible);
+            Assert.Equal(60m, dialog.PaidValueForTests);
+
+            dialog.SaleConfirmHandlerForTests = _ => DialogResult.Yes;
+            dialog.ConfirmForTests();
+            Assert.Equal(DialogResult.OK, dialog.DialogResult);
+        });
+    }
+
+    [Fact]
     public void Checkout_WarnMode_ShowsTheCreditWarning_AndAsksBeforeCompleting()
     {
         Run(services =>

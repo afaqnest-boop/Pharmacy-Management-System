@@ -40,7 +40,8 @@ public sealed partial class PurchaseRepository
         var baseItems = invoiceCurrency is null ? request.Items : PurchaseReceivingRules.ToBaseCurrency(request.Items, rate);
 
         // Normalize packaging → base before validation / stock math.
-        var normalized = baseItems.Select(i =>
+        var stockCosts = PurchaseReceivingRules.StockCostsOf(baseItems);
+        var normalized = baseItems.Select((i, index) =>
         {
             var factor = i.PackagingFactor < 1 ? 1 : i.PackagingFactor;
             var packName = string.IsNullOrWhiteSpace(i.PackagingUnitNameAr)
@@ -48,18 +49,21 @@ public sealed partial class PurchaseRepository
                 : i.PackagingUnitNameAr.Trim();
             var packQty = i.Quantity;
             var baseQty = PurchaseReceivingRules.BaseQuantityOf(i);
-            var baseCost = PurchaseReceivingRules.BaseCostOf(i);
+            var freeQty = PurchaseReceivingRules.FreeQuantityOf(i);
+            var received = PurchaseReceivingRules.ReceivedQuantityOf(i);
+            var basePrice = PurchaseReceivingRules.BaseCostOf(i);
             var baseSale = PurchaseReceivingRules.BaseSalePriceOf(i);
             // Audit note only: it must describe exactly the quantity received, which stays the single source of truth.
             string? breakdown = null;
             if (!string.IsNullOrWhiteSpace(i.PackagingBreakdown))
                 breakdown = PackagingUnitRules.BreakdownToJson(PackagingUnitRules.ValidateBreakdown(i.PackagingBreakdown, baseQty));
             return (Item: i, Factor: factor, PackName: packName, PackQty: packQty,
-                BaseQty: baseQty, BaseCost: baseCost, BaseSale: baseSale, Breakdown: breakdown);
+                BaseQty: baseQty, FreeQty: freeQty, Received: received, BasePrice: basePrice, StockCost: stockCosts[index],
+                BaseSale: baseSale, Breakdown: breakdown);
         }).ToList();
 
         PurchaseReceivingRules.ValidateItems(normalized.Select(n =>
-            (n.Item.MedicineId, n.BaseQty, n.BaseCost, n.BaseSale, n.Item.ExpiryDate)).ToList());
+            (n.Item.MedicineId, n.Received, n.StockCost, n.BaseSale, n.Item.ExpiryDate)).ToList());
 
         var subtotal = PurchaseReceivingRules.ComputeSubtotal(baseItems);
         var costRounding = PurchaseReceivingRules.CostRounding(baseItems);
@@ -175,7 +179,8 @@ public sealed partial class PurchaseRepository
                     ? $"B-{DateTime.UtcNow:yyyyMMdd}"
                     : reqItem.BatchNumber.Trim();
 
-                var batch = UpsertBatch(conn, tx, reqItem.MedicineId, batchNumber, reqItem.ExpiryDate.Trim(), norm.BaseQty, norm.BaseCost, now);
+                var batch = UpsertBatch(conn, tx, reqItem.MedicineId, batchNumber, reqItem.ExpiryDate.Trim(), norm.Received, norm.StockCost,
+                    withFreeGoods: norm.FreeQty > 0 || norm.StockCost != norm.BasePrice, now);
                 touchedBatches.Add(batch);
 
                 // Entered unit cost × entered quantity: the invoice keeps its full value even when the cost per حبة rounds down.
@@ -188,8 +193,9 @@ public sealed partial class PurchaseRepository
                     BatchId = batch.Id,
                     BatchNumber = batch.BatchNumber,
                     ExpiryDate = batch.ExpiryDate,
-                    Quantity = norm.BaseQty,
-                    UnitCostMinor = norm.BaseCost,
+                    Quantity = norm.Received,
+                    FreeQuantity = norm.FreeQty,
+                    UnitCostMinor = norm.StockCost,
                     UnitSalePriceMinor = norm.BaseSale,
                     LineTotalMinor = lineTotal,
                     ForeignLineTotalMinor = invoiceCurrency is null ? null : PurchaseReceivingRules.LineTotalOf(request.Items[index]),
@@ -207,13 +213,14 @@ public sealed partial class PurchaseRepository
                         INSERT INTO PurchaseItems (
                             Id, PurchaseId, MedicineId, BatchId, BatchNumber,
                             ExpiryDate, Quantity, UnitCostMinor, UnitSalePriceMinor, LineTotalMinor,
-                            PackagingUnitNameAr, PackagingQty, PackagingFactor, PackagingBreakdown, ForeignLineTotalMinor
+                            PackagingUnitNameAr, PackagingQty, PackagingFactor, PackagingBreakdown, ForeignLineTotalMinor, FreeQuantity
                         ) VALUES (
                             @Id, @PurchaseId, @MedicineId, @BatchId, @BatchNumber,
                             @ExpiryDate, @Quantity, @UnitCostMinor, @UnitSalePriceMinor, @LineTotalMinor,
-                            @PackagingUnitNameAr, @PackagingQty, @PackagingFactor, @PackagingBreakdown, @ForeignLineTotal
+                            @PackagingUnitNameAr, @PackagingQty, @PackagingFactor, @PackagingBreakdown, @ForeignLineTotal, @FreeQuantity
                         );
                         """;
+                    insItem.Parameters.AddWithValue("@FreeQuantity", purchaseItem.FreeQuantity);
                     insItem.Parameters.AddWithValue("@ForeignLineTotal", (object?)purchaseItem.ForeignLineTotalMinor ?? DBNull.Value);
                     insItem.Parameters.AddWithValue("@PackagingBreakdown", (object?)purchaseItem.PackagingBreakdown ?? DBNull.Value);
                     insItem.Parameters.AddWithValue("@Id", purchaseItem.Id);
@@ -235,11 +242,12 @@ public sealed partial class PurchaseRepository
                 using (var updMed = conn.CreateCommand())
                 {
                     updMed.Transaction = tx;
+                    // The catalog keeps the price paid per purchased unit, which seeds the next invoice. Free goods alone have none.
                     if (norm.BaseSale > 0)
                     {
                         updMed.CommandText = """
                             UPDATE Medicines
-                            SET DefaultPurchasePriceMinor = @Cost,
+                            SET DefaultPurchasePriceMinor = COALESCE(@Cost, DefaultPurchasePriceMinor),
                                 SalePriceMinor = @SalePrice,
                                 UpdatedAtUtc = @Now,
                                 RowVersion = RowVersion + 1
@@ -251,11 +259,11 @@ public sealed partial class PurchaseRepository
                     {
                         updMed.CommandText = """
                             UPDATE Medicines
-                            SET DefaultPurchasePriceMinor = @Cost, UpdatedAtUtc = @Now, RowVersion = RowVersion + 1
+                            SET DefaultPurchasePriceMinor = COALESCE(@Cost, DefaultPurchasePriceMinor), UpdatedAtUtc = @Now, RowVersion = RowVersion + 1
                             WHERE Id = @MedicineId;
                             """;
                     }
-                    updMed.Parameters.AddWithValue("@Cost", norm.BaseCost);
+                    updMed.Parameters.AddWithValue("@Cost", norm.BaseQty > 0 ? norm.BasePrice : DBNull.Value);
                     updMed.Parameters.AddWithValue("@Now", now);
                     updMed.Parameters.AddWithValue("@MedicineId", reqItem.MedicineId);
                     var updated = updMed.ExecuteNonQuery();
@@ -263,24 +271,33 @@ public sealed partial class PurchaseRepository
                         throw new ArgumentException("أحد الأدوية المحددة غير موجود في المخزون.");
                 }
 
-                var movement = new StockMovement
+                // Purchased and free units enter as separate movements, so the history shows which is which.
+                foreach (var (type, quantity, note) in new[]
+                         {
+                             (StockMovementTypes.PurchaseIn, norm.BaseQty, $"فاتورة مشتريات {invoiceNumber}"),
+                             (StockMovementTypes.PurchaseBonusIn, norm.FreeQty, $"بضاعة مجانية من المورد - فاتورة مشتريات {invoiceNumber}")
+                         })
                 {
-                    Id = Guid.NewGuid().ToString("D"),
-                    PharmacyId = pharmacyId,
-                    DeviceId = deviceId,
-                    MedicineId = reqItem.MedicineId,
-                    BatchId = batch.Id,
-                    MovementType = StockMovementTypes.PurchaseIn,
-                    QuantityDelta = norm.BaseQty,
-                    UnitCostMinor = norm.BaseCost,
-                    ReferenceType = "Purchase",
-                    ReferenceId = purchase.Id,
-                    Notes = $"فاتورة مشتريات {invoiceNumber}",
-                    OccurredAtUtc = purchaseDateUtc
-                };
-                movements.Add(movement);
-
-                StockLedger.Insert(conn, tx, movement);
+                    if (quantity == 0)
+                        continue;
+                    var movement = new StockMovement
+                    {
+                        Id = Guid.NewGuid().ToString("D"),
+                        PharmacyId = pharmacyId,
+                        DeviceId = deviceId,
+                        MedicineId = reqItem.MedicineId,
+                        BatchId = batch.Id,
+                        MovementType = type,
+                        QuantityDelta = quantity,
+                        UnitCostMinor = norm.StockCost,
+                        ReferenceType = "Purchase",
+                        ReferenceId = purchase.Id,
+                        Notes = note,
+                        OccurredAtUtc = purchaseDateUtc
+                    };
+                    movements.Add(movement);
+                    StockLedger.Insert(conn, tx, movement);
+                }
             }
 
             if (purchase.SupplierId is not null && totals.RemainingMinor > 0)
@@ -387,7 +404,9 @@ public sealed partial class PurchaseRepository
         (SELECT COALESCE(SUM(fr.ForeignDebtCancelledMinor), 0) FROM PurchaseReturns fr WHERE fr.PurchaseId = p.Id),
         (SELECT COALESCE(SUM(rv.MerchandiseValueMinor), 0) FROM PurchaseReturns rv WHERE rv.PurchaseId = p.Id),
         EXISTS (SELECT 1 FROM PurchaseReturns rc WHERE rc.ClientRequestId = 'purchase-cancel:' || p.Id),
-        p.DueDate
+        p.DueDate,
+        EXISTS (SELECT 1 FROM PurchaseItems fi WHERE fi.PurchaseId = p.Id AND fi.FreeQuantity >
+            (SELECT COALESCE(SUM(fri.FreeQuantity), 0) FROM PurchaseReturnItems fri WHERE fri.PurchaseItemId = fi.Id))
         """;
 
     private static Purchase WithForeign(Purchase purchase, SqliteDataReader r, int at)
@@ -400,6 +419,7 @@ public sealed partial class PurchaseRepository
         purchase.ReturnedValueMinor = r.GetInt64(at + 5);
         purchase.IsCancelled = r.GetInt64(at + 6) != 0;
         purchase.DueDate = r.IsDBNull(at + 7) ? null : r.GetString(at + 7);
+        purchase.KeepsFreeGoods = r.GetInt64(at + 8) != 0;
         return purchase;
     }
 
@@ -1250,7 +1270,7 @@ public sealed partial class PurchaseRepository
         cmd.CommandText = """
             SELECT Id, PurchaseId, MedicineId, BatchId, BatchNumber, ExpiryDate,
                    Quantity, UnitCostMinor, UnitSalePriceMinor, LineTotalMinor,
-                   PackagingUnitNameAr, PackagingQty, PackagingFactor, PackagingBreakdown, ForeignLineTotalMinor
+                   PackagingUnitNameAr, PackagingQty, PackagingFactor, PackagingBreakdown, ForeignLineTotalMinor, FreeQuantity
             FROM PurchaseItems
             WHERE PurchaseId = @PurchaseId
             ORDER BY rowid ASC;
@@ -1276,12 +1296,17 @@ public sealed partial class PurchaseRepository
                 PackagingQty = r.IsDBNull(11) ? null : r.GetInt32(11),
                 PackagingFactor = r.IsDBNull(12) ? 1 : r.GetInt32(12),
                 PackagingBreakdown = r.IsDBNull(13) ? null : r.GetString(13),
-                ForeignLineTotalMinor = r.IsDBNull(14) ? null : r.GetInt64(14)
+                ForeignLineTotalMinor = r.IsDBNull(14) ? null : r.GetInt64(14),
+                FreeQuantity = r.GetInt32(15)
             });
         }
         return items;
     }
 
+    /// <summary>
+    /// Adds to a batch. One that still has stock keeps the cost it has, except where free goods are involved: keeping the
+    /// old cost would hide them, so the batch then carries the average of what is left and what came in.
+    /// </summary>
     private static MedicineBatch UpsertBatch(
         SqliteConnection conn,
         SqliteTransaction tx,
@@ -1290,6 +1315,7 @@ public sealed partial class PurchaseRepository
         string expiryDate,
         int quantityToAdd,
         long unitCostMinor,
+        bool withFreeGoods,
         string now)
     {
         using var upsert = conn.CreateCommand();
@@ -1305,8 +1331,14 @@ public sealed partial class PurchaseRepository
             ON CONFLICT(MedicineId, BatchNumber, ExpiryDate) DO UPDATE SET
                 QuantityRemaining = MedicineBatches.QuantityRemaining + excluded.QuantityRemaining,
                 UnitCostMinor = CASE
-                    WHEN MedicineBatches.QuantityRemaining > 0 THEN MedicineBatches.UnitCostMinor
-                    ELSE excluded.UnitCostMinor
+                    WHEN MedicineBatches.QuantityRemaining <= 0 THEN excluded.UnitCostMinor
+                    WHEN @WithFree = 1 OR EXISTS (
+                        SELECT 1 FROM PurchaseItems pi WHERE pi.BatchId = MedicineBatches.Id AND pi.FreeQuantity > 0)
+                    THEN CAST(ROUND(
+                        (1.0 * MedicineBatches.QuantityRemaining * MedicineBatches.UnitCostMinor
+                            + 1.0 * excluded.QuantityRemaining * excluded.UnitCostMinor)
+                        / (MedicineBatches.QuantityRemaining + excluded.QuantityRemaining)) AS INTEGER)
+                    ELSE MedicineBatches.UnitCostMinor
                 END,
                 RowVersion = MedicineBatches.RowVersion + 1,
                 UpdatedAtUtc = excluded.UpdatedAtUtc
@@ -1320,6 +1352,7 @@ public sealed partial class PurchaseRepository
         upsert.Parameters.AddWithValue("@ExpiryDate", expiryDate);
         upsert.Parameters.AddWithValue("@Qty", quantityToAdd);
         upsert.Parameters.AddWithValue("@Cost", unitCostMinor);
+        upsert.Parameters.AddWithValue("@WithFree", withFreeGoods ? 1 : 0);
         upsert.Parameters.AddWithValue("@Now", now);
 
         using var r = upsert.ExecuteReader();

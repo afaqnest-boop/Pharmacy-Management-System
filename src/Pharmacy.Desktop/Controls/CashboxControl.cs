@@ -425,7 +425,7 @@ public sealed class CashboxControl : UserControl, IRefreshableScreen
     {
         var title = ForeignBox is { } box ? "كشف " + PaymentAccountUi.Label(box) : "كشف الصندوق";
         var subtitle = $"الفترة {_period.Period.Describe()} - {_services.CurrentSettings.PharmacyName}";
-        ReportExportHelper.PrintLog(this, _grid, _pager, title, subtitle, _statementSummary, _services.PrintContext);
+        ReportExportHelper.PrintLog(this, _grid, _pager, title, subtitle, _services.PrintContext);
     }
 
     private void OpenWizard()

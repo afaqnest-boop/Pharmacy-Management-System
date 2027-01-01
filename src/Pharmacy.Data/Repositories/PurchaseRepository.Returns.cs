@@ -81,7 +81,8 @@ public sealed partial class PurchaseRepository
                     Id = Guid.NewGuid().ToString("D"),
                     PurchaseReturnId = returnId,
                     PurchaseItemId = portion.PurchaseItemId,
-                    Quantity = portion.Quantity,
+                    Quantity = portion.Quantity + portion.FreeQuantity,
+                    FreeQuantity = portion.FreeQuantity,
                     ValueMinor = portion.ValueMinor,
                     MedicineId = line.MedicineId,
                     MedicineArabicName = line.MedicineArabicName,
@@ -200,11 +201,14 @@ public sealed partial class PurchaseRepository
                 BatchNumber = line.BatchNumber,
                 ExpiryDate = line.ExpiryDate,
                 PurchasedQuantity = line.State.PurchasedQuantity,
+                FreeQuantity = line.State.FreeQuantity,
                 PreviouslyReturnedQuantity = line.State.PreviouslyReturnedQuantity,
+                PreviouslyReturnedFreeQuantity = line.State.PreviouslyReturnedFreeQuantity,
                 PreviouslyReturnedValueMinor = line.State.PreviouslyReturnedValueMinor,
                 ReturnableQuantity = line.State.ProvenanceEstablished
                     ? Math.Min(
-                        line.State.PurchasedQuantity - line.State.PreviouslyReturnedQuantity,
+                        line.State.PurchasedQuantity - line.State.PreviouslyReturnedQuantity
+                            + line.State.FreeQuantity - line.State.PreviouslyReturnedFreeQuantity,
                         line.State.BatchQuantityRemaining)
                     : 0,
                 ProvenanceEstablished = line.State.ProvenanceEstablished,
@@ -249,21 +253,29 @@ public sealed partial class PurchaseRepository
         if (upd.ExecuteNonQuery() != 1)
             throw new InvalidOperationException(PurchaseReturnRules.ExceedsReturnableMessage);
 
-        StockLedger.Insert(conn, tx, new StockMovement
+        foreach (var (type, quantity, note) in new[]
+                 {
+                     (StockMovementTypes.PurchaseReturnOut, item.PurchasedQuantity, $"مرتجع مشتريات {record.ReturnNumber}"),
+                     (StockMovementTypes.PurchaseBonusReturnOut, item.FreeQuantity, $"بضاعة مجانية - مرتجع مشتريات {record.ReturnNumber}")
+                 })
         {
-            Id = Guid.NewGuid().ToString("D"),
-            PharmacyId = pharmacyId,
-            DeviceId = deviceId,
-            MedicineId = item.MedicineId,
-            BatchId = item.BatchId,
-            MovementType = StockMovementTypes.PurchaseReturnOut,
-            QuantityDelta = -item.Quantity,
-            UnitCostMinor = item.UnitCostMinor,
-            ReferenceType = "PurchaseReturn",
-            ReferenceId = record.Id,
-            Notes = $"مرتجع مشتريات {record.ReturnNumber}",
-            OccurredAtUtc = now
-        });
+            // A zero quantity writes no row.
+            StockLedger.Insert(conn, tx, new StockMovement
+            {
+                Id = Guid.NewGuid().ToString("D"),
+                PharmacyId = pharmacyId,
+                DeviceId = deviceId,
+                MedicineId = item.MedicineId,
+                BatchId = item.BatchId,
+                MovementType = type,
+                QuantityDelta = -quantity,
+                UnitCostMinor = item.UnitCostMinor,
+                ReferenceType = "PurchaseReturn",
+                ReferenceId = record.Id,
+                Notes = note,
+                OccurredAtUtc = now
+            });
+        }
     }
 
     private sealed class ReturnLineRow
@@ -278,12 +290,13 @@ public sealed partial class PurchaseRepository
 
     private static List<ReturnLineRow> LoadReturnLines(SqliteConnection conn, SqliteTransaction tx, string purchaseId)
     {
-        var prior = new Dictionary<string, (int Qty, long Value)>(StringComparer.Ordinal);
+        var prior = new Dictionary<string, (int Qty, int Free, long Value)>(StringComparer.Ordinal);
         using (var priorCmd = conn.CreateCommand())
         {
             priorCmd.Transaction = tx;
             priorCmd.CommandText = """
-                SELECT i.PurchaseItemId, COALESCE(SUM(i.Quantity), 0), COALESCE(SUM(i.ValueMinor), 0)
+                SELECT i.PurchaseItemId, COALESCE(SUM(i.Quantity - i.FreeQuantity), 0), COALESCE(SUM(i.ValueMinor), 0),
+                       COALESCE(SUM(i.FreeQuantity), 0)
                 FROM PurchaseReturnItems i
                 INNER JOIN PurchaseReturns r ON r.Id = i.PurchaseReturnId
                 WHERE r.PurchaseId = @PurchaseId
@@ -292,17 +305,17 @@ public sealed partial class PurchaseRepository
             priorCmd.Parameters.AddWithValue("@PurchaseId", purchaseId);
             using var reader = priorCmd.ExecuteReader();
             while (reader.Read())
-                prior[reader.GetString(0)] = (reader.GetInt32(1), reader.GetInt64(2));
+                prior[reader.GetString(0)] = (reader.GetInt32(1), reader.GetInt32(3), reader.GetInt64(2));
         }
 
-        var pending = new List<(string Id, string MedicineId, string Name, string? BatchId, string? BatchNumber, string? Expiry, int Qty, long Cost, long LineTotal, int BatchQty, int ReturnedQty, long ReturnedValue)>();
+        var pending = new List<(string Id, string MedicineId, string Name, string? BatchId, string? BatchNumber, string? Expiry, int Qty, long Cost, long LineTotal, int BatchQty, int ReturnedQty, long ReturnedValue, int Free, int ReturnedFree)>();
         using (var cmd = conn.CreateCommand())
         {
             cmd.Transaction = tx;
             cmd.CommandText = """
                 SELECT pi.Id, pi.MedicineId, m.ArabicName, pi.BatchId, pi.BatchNumber, pi.ExpiryDate,
-                       pi.Quantity, pi.UnitCostMinor, pi.LineTotalMinor,
-                       b.QuantityRemaining
+                       pi.Quantity - pi.FreeQuantity, pi.UnitCostMinor, pi.LineTotalMinor,
+                       b.QuantityRemaining, pi.FreeQuantity
                 FROM PurchaseItems pi
                 INNER JOIN Medicines m ON m.Id = pi.MedicineId
                 LEFT JOIN MedicineBatches b ON b.Id = pi.BatchId
@@ -327,7 +340,9 @@ public sealed partial class PurchaseRepository
                     lineReader.GetInt64(8),
                     lineReader.IsDBNull(9) ? 0 : lineReader.GetInt32(9),
                     returned.Qty,
-                    returned.Value));
+                    returned.Value,
+                    lineReader.GetInt32(10),
+                    returned.Free));
             }
         }
 
@@ -348,6 +363,8 @@ public sealed partial class PurchaseRepository
                     PurchasedQuantity = line.Qty,
                     UnitCostMinor = line.Cost,
                     LineTotalMinor = line.LineTotal,
+                    FreeQuantity = line.Free,
+                    PreviouslyReturnedFreeQuantity = line.ReturnedFree,
                     PreviouslyReturnedQuantity = line.ReturnedQty,
                     PreviouslyReturnedValueMinor = line.ReturnedValue,
                     ProvenanceEstablished = provenance,
@@ -387,8 +404,9 @@ public sealed partial class PurchaseRepository
             FROM StockMovements
             WHERE BatchId = @BatchId
               AND QuantityDelta > 0
-              AND MovementType NOT IN (@PurchaseIn, @SaleReturnIn);
+              AND MovementType NOT IN (@PurchaseIn, @PurchaseBonusIn, @SaleReturnIn);
             """;
+        inflow.Parameters.AddWithValue("@PurchaseBonusIn", StockMovementTypes.PurchaseBonusIn);
         inflow.Parameters.AddWithValue("@BatchId", batchId);
         inflow.Parameters.AddWithValue("@PurchaseIn", StockMovementTypes.PurchaseIn);
         inflow.Parameters.AddWithValue("@SaleReturnIn", StockMovementTypes.SaleReturnIn);
@@ -464,12 +482,13 @@ public sealed partial class PurchaseRepository
             row.CommandText = """
                 INSERT INTO PurchaseReturnItems (
                     Id, PurchaseReturnId, PurchaseItemId, Quantity, ValueMinor,
-                    MedicineId, MedicineArabicName, BatchId, BatchNumber, ExpiryDate, UnitCostMinor
+                    MedicineId, MedicineArabicName, BatchId, BatchNumber, ExpiryDate, UnitCostMinor, FreeQuantity
                 ) VALUES (
                     @Id, @PurchaseReturnId, @PurchaseItemId, @Quantity, @ValueMinor,
-                    @MedicineId, @MedicineArabicName, @BatchId, @BatchNumber, @ExpiryDate, @UnitCostMinor
+                    @MedicineId, @MedicineArabicName, @BatchId, @BatchNumber, @ExpiryDate, @UnitCostMinor, @FreeQuantity
                 );
                 """;
+            row.Parameters.AddWithValue("@FreeQuantity", item.FreeQuantity);
             row.Parameters.AddWithValue("@Id", item.Id);
             row.Parameters.AddWithValue("@PurchaseReturnId", record.Id);
             row.Parameters.AddWithValue("@PurchaseItemId", item.PurchaseItemId);
@@ -538,7 +557,7 @@ public sealed partial class PurchaseRepository
         cmd.Transaction = tx;
         cmd.CommandText = """
             SELECT Id, PurchaseReturnId, PurchaseItemId, Quantity, ValueMinor,
-                   MedicineId, MedicineArabicName, BatchId, BatchNumber, ExpiryDate, UnitCostMinor
+                   MedicineId, MedicineArabicName, BatchId, BatchNumber, ExpiryDate, UnitCostMinor, FreeQuantity
             FROM PurchaseReturnItems
             WHERE PurchaseReturnId = @Id
             ORDER BY rowid ASC;
@@ -560,7 +579,8 @@ public sealed partial class PurchaseRepository
                 BatchId = reader.IsDBNull(7) ? null : reader.GetString(7),
                 BatchNumber = reader.IsDBNull(8) ? null : reader.GetString(8),
                 ExpiryDate = reader.IsDBNull(9) ? null : reader.GetString(9),
-                UnitCostMinor = reader.GetInt64(10)
+                UnitCostMinor = reader.GetInt64(10),
+                FreeQuantity = reader.GetInt32(11)
             });
         }
 

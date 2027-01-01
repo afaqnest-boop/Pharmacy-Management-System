@@ -63,6 +63,7 @@ public static partial class PrintDocuments
     {
         var cur = purchase.CurrencyCode ?? context.Settings.CurrencySymbol;
         var lines = purchase.Items.Select(i => (Item: i, Total: purchase.IsForeign ? i.ForeignLineTotalMinor ?? 0 : i.LineTotalMinor)).ToList();
+        var hasFree = purchase.Items.Any(i => i.FreeQuantity > 0);
         return Receipt("فاتورة مشتريات", "رقم الفاتورة", purchase.InvoiceNumber, context) with
         {
             Blocks =
@@ -76,11 +77,17 @@ public static partial class PrintDocuments
                     new("سعر الصرف", purchase.IsForeign ? ExchangeRules.RateText(purchase.ExchangeRate ?? 0) : null)
                 ]),
                 new PrintTable(
-                    [new("الصنف", 3), new("التشغيلة", 1.1f), new("الصلاحية", 1.2f), new("الكمية", 1), new("الإجمالي", 1.2f, Strong: true)],
+                    [
+                        new("الصنف", 3), new("التشغيلة", 1.1f), new("الصلاحية", 1.2f), new(hasFree ? "المشترى" : "الكمية", 1),
+                        .. hasFree ? [new("المجاني", 1)] : Array.Empty<PrintColumn>(),
+                        new("الإجمالي", 1.2f, Strong: true)
+                    ],
                     lines.Select(l => (IReadOnlyList<string>)
                     [
                         l.Item.MedicineArabicName, Text(l.Item.BatchNumber), Text(l.Item.ExpiryDate),
-                        Quantity(l.Item.Quantity, l.Item.PackagingQty ?? 0, l.Item.PackagingFactor, l.Item.PackagingUnitNameAr).Text,
+                        l.Item.PurchasedQuantity == 0 ? "—"
+                            : Quantity(l.Item.PurchasedQuantity, l.Item.PackagingQty ?? 0, l.Item.PackagingFactor, l.Item.PackagingUnitNameAr).Text,
+                        .. hasFree ? [FreeQuantity(l.Item)] : Array.Empty<string>(),
                         Money.FormatPlain(l.Total, null)
                     ]).ToList()),
                 new PrintSplit(
@@ -107,6 +114,9 @@ public static partial class PrintDocuments
             ]
         };
     }
+
+    private static string FreeQuantity(PurchaseItem item) => item.FreeQuantity == 0 ? "—"
+        : Quantity(item.FreeQuantity, item.FreeQuantity / Math.Max(1, item.PackagingFactor), item.PackagingFactor, item.PackagingUnitNameAr).Text;
 
     // ── Returns ─────────────────────────────────────────────────────────────
 
@@ -165,7 +175,7 @@ public static partial class PrintDocuments
                 new PrintTable(
                     [new("الصنف", 3), new("التشغيلة", 1.2f), new("الصلاحية", 1.2f), new("الكمية", 1, Strong: true)],
                     document.Lines.Select(l => (IReadOnlyList<string>)
-                        [l.MedicineName, Text(l.BatchNumber), Text(l.ExpiryDate), $"{l.Quantity} حبة"]).ToList()),
+                        [l.MedicineName, Text(l.BatchNumber), Text(l.ExpiryDate), l.QuantityText]).ToList()),
                 new PrintSplit(
                     new PrintFields([.. Payment("طريقة الرد", document.RefundMinor, document.RefundMethod, document.FinancialAccountId,
                         document.FinancialAccountCode, document.FinancialAccountNameAr, document.FinancialAccountIsActive)]),
@@ -301,24 +311,7 @@ public static partial class PrintDocuments
         var name = context.Settings.PharmacyName;
         // The pharmacy already heads the page.
         var subtitle = Clean(table.Subtitle).Replace($" - {name}", "").Replace($"{name} · ", "");
-        var figures = new List<PrintField>();
         var notes = new List<string>();
-        foreach (var group in SummaryGroups().Split(Clean(table.SummaryLine)))
-        {
-            // "Paid out: bank 960.00 · cash 892.25": each amount keeps the name of the group.
-            var parts = SummaryParts().Split(group);
-            string? groupName = null;
-            if (parts[0].Split(": ", 2) is [var groupLabel, var first] && NamedMoney().IsMatch(first))
-            {
-                groupName = groupLabel;
-                parts[0] = first;
-            }
-            foreach (var part in parts.Select(p => p.Trim()).Where(p => p.Length > 0))
-            {
-                if (Figure(part) is not { } figure) notes.Add(part);
-                else figures.Add(groupName is null ? figure : figure with { Label = $"{groupName} ({figure.Label})" });
-            }
-        }
         var fields = new List<PrintField>();
         foreach (var part in table.HeaderLines.SelectMany(l => Columns().Split(Clean(l))).Where(p => p.Length > 0))
         {
@@ -335,19 +328,17 @@ public static partial class PrintDocuments
         var (rows, totals, currency) = Amounts(table);
         if (currency is not null)
             notes.Add($"المبالغ بعملة: {currency}");
-        if (table.Rows.Count > 0)
-            notes.Add($"عدد السجلات: {table.Rows.Count.ToString("N0", CultureInfo.InvariantCulture)}");
 
         var blocks = new List<PrintBlock>();
         if (subtitle.Length > 0) blocks.Add(new PrintNote(subtitle, ""));
         if (fields.Count > 0) blocks.Add(new PrintFields(fields));
-        if (figures.Count > 0) blocks.Add(new PrintFigures(figures));
+
         if (notes.Count > 0) blocks.Add(new PrintNote(string.Join("  ·  ", notes.Distinct())));
         blocks.Add(new PrintTable(
             table.Columns.Select(c => new PrintColumn(Clean(c.Header), c.WidthWeight, IsBalance(c.Header))).ToList(),
             rows, totals, table.RowHeight > ReportTable.DefaultRowHeight ? table.RowHeight : 0));
         if (signatures.Count > 0) blocks.Add(new PrintSignatures(signatures));
-        return new PrintSheet(Clean(table.Title), table.Landscape || table.Columns.Count > 6 ? PrintPaper.A4Landscape : PrintPaper.A4, context) { Blocks = blocks };
+        return new PrintSheet(Clean(table.Title), table.Landscape || table.Columns.Count > 6 ? PrintPaper.A4Landscape : PrintPaper.A4, context) { Blocks = blocks, IsReport = true };
     }
 
     /// <summary>A currency shared by every amount is said once above the table instead of in every cell.</summary>
@@ -377,17 +368,6 @@ public static partial class PrintDocuments
         return (rows.ConvertAll(r => (IReadOnlyList<string>)r), totals, currency);
     }
 
-    private static PrintField? Figure(string text)
-    {
-        if (text.Split(": ", 2) is [var label, var value] && value.Length is > 0 and < 40)
-            return new(label, value, IsImportant(label));
-        return AmountAtEnd().Match(text) is { Success: true } match
-            ? new(match.Groups[1].Value, match.Groups[2].Value, IsImportant(match.Groups[1].Value))
-            : null;
-    }
-
-    private static bool IsImportant(string label) =>
-        label is "ختامي" or "الإجمالي" or "القيمة" or "المستحق" or "رصيد آخر المدة" || label.StartsWith("صافي", StringComparison.Ordinal);
 
     private static bool IsBalance(string header) => Clean(header) is "الرصيد" or "الرصيد الجاري" or "ختامي" or "الإجمالي" or "الصافي";
 
@@ -396,18 +376,11 @@ public static partial class PrintDocuments
     // Some stored descriptions end with the record's internal id, which means nothing on paper.
     [GeneratedRegex(@"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")]
     private static partial Regex InternalId();
-    [GeneratedRegex(@"\s+\|\s+|\n")]
-    private static partial Regex SummaryGroups();
-    [GeneratedRegex(@"\s+·\s+")]
-    private static partial Regex SummaryParts();
-    [GeneratedRegex(@"^\D+ -?[\d,]+\.\d{2} \S+$")]
-    private static partial Regex NamedMoney();
+
     [GeneratedRegex(@"\s{3,}|\n")]
     private static partial Regex Columns();
     [GeneratedRegex(@"^(-?[\d,]+\.\d{2}) (\S.{0,9})$")]
     private static partial Regex MoneyCell();
-    [GeneratedRegex(@"^(\D+?) (-?[\d,]+(?:\.\d+)?(?: \S{1,6})?)$")]
-    private static partial Regex AmountAtEnd();
 
     // ── Shared pieces ───────────────────────────────────────────────────────
 

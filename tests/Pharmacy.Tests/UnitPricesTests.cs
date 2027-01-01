@@ -20,7 +20,7 @@ public sealed class UnitPricesTests
         fx.Initializer.Initialize();
 
         using var conn = fx.Factory.OpenConnection();
-        Assert.Equal(43L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(46L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 32 AND Name = 'MedicineUnitPrices';"));
         foreach (var column in new[] { "PurchasePriceMinor", "SalePriceMinor" })
         {
@@ -51,7 +51,7 @@ public sealed class UnitPricesTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(43L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(46L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(unitsBefore, Scalar(after, "SELECT COUNT(*) FROM MedicineUnits;"));
         Assert.Equal(0L, Scalar(after,
             "SELECT COUNT(*) FROM MedicineUnits WHERE PurchasePriceMinor IS NOT NULL OR SalePriceMinor IS NOT NULL;"));

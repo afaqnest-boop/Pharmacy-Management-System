@@ -176,7 +176,7 @@ public sealed class PartyStatementPanel : UserControl
         var subtitle =
             $"{HumanIdRules.FormatNameWithCode(_statement.PartyName, _statement.PartyCode)} · من {_dtFrom.Value:yyyy/MM/dd} إلى {_dtTo.Value:yyyy/MM/dd} - {_services.CurrentSettings.PharmacyName}";
         _pager.ShowAll();
-        try { ReportExportHelper.PrintGridPreview(_grid, title, subtitle, SummaryText, _services.PrintContext, FindForm(), PrintTotals()); }
+        try { ReportExportHelper.PrintGridPreview(_grid, title, subtitle, _services.PrintContext, FindForm(), PrintTotals()); }
         finally { _pager.ShowPage(); }
     }
 }

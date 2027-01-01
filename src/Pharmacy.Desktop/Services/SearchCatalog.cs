@@ -28,6 +28,7 @@ public static class SearchCatalog
         AppNavKeys.Inventory => "الأدوية،الأصناف،التشغيلات،الصلاحية،inventory،stock",
         AppNavKeys.InventoryCount => "تسوية المخزون،count",
         AppNavKeys.SaleShortages => "بيع بالسالب،نقص المخزون،shortage",
+        AppNavKeys.InventoryReports => "تقارير الأدوية،رصيد المخزون،حركة الأصناف،stock reports",
         AppNavKeys.Purchases => "فواتير الشراء،توريد،purchases",
         AppNavKeys.PurchaseReturn => "مرتجع مشتريات",
         AppNavKeys.Suppliers => "شركات،suppliers",
@@ -100,6 +101,7 @@ public static class SearchCatalog
         Add(SearchKinds.Screen, AppNavKeys.Accounting, "تبويب في المحاسبة", AccountingControl.TabTitles, adminOnly: true, first: 1);
         Add(SearchKinds.Screen, AppNavKeys.Settings, "تبويب في الإعدادات", SettingsControl.TabTitles, adminOnly: true);
         Add(SearchKinds.Report, AppNavKeys.Reports, "تقرير", ReportTypeChooser.Titles, adminOnly: true);
+        Add(SearchKinds.Report, AppNavKeys.InventoryReports, "تقرير مخزون", InventoryReportCatalog.Titles, adminOnly: true);
         Add(SearchKinds.Report, AppNavKeys.Accounting, "تقرير محاسبي", AccountingControl.ReportTitles, adminOnly: true);
         // Its first tab is what the operation «فاتورة مشتريات جديدة» opens.
         list.Add(new SearchDestination(SearchKinds.Screen, $"{AppNavKeys.Purchases}/{SearchKinds.Screen}/1", "سجل المشتريات", "تبويب في المشتريات",

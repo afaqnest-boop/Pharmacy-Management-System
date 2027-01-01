@@ -11,7 +11,14 @@ public sealed class PurchaseReturnReceiptLine
     public string MedicineName { get; init; } = string.Empty;
     public string? BatchNumber { get; init; }
     public string? ExpiryDate { get; init; }
+    /// <summary>Everything returned, free units included.</summary>
     public int Quantity { get; init; }
+    public int FreeQuantity { get; init; }
+
+    public string QuantityText => FreeQuantity == 0
+        ? $"{Quantity} حبة"
+        : Quantity == FreeQuantity ? $"{FreeQuantity} حبة مجانية"
+        : $"{Quantity - FreeQuantity} حبة + {FreeQuantity} مجانية";
 }
 
 public sealed class PurchaseReturnReceiptDocument
@@ -60,7 +67,8 @@ public sealed class PurchaseReturnReceiptDocument
                 MedicineName = item.MedicineArabicName,
                 BatchNumber = item.BatchNumber,
                 ExpiryDate = item.ExpiryDate,
-                Quantity = item.Quantity
+                Quantity = item.Quantity,
+                FreeQuantity = item.FreeQuantity
             }).ToList()
         };
 }

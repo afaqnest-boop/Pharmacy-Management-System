@@ -172,6 +172,35 @@ public sealed class ForeignCurrencyUiTests
         Assert.Equal(30_000, Reload(services, bank).ForeignBalanceMinor);
     });
 
+    [Fact]
+    public void AccountsPage_ActivatesAStoppedAccount_WithTheSameButton() => Run(services =>
+    {
+        var user = services.RequireUserId();
+        var account = services.FinancialAccounts.Create(new FinancialAccountCreateRequest
+        {
+            NameAr = "محفظة موقوفة", Kind = FinancialAccountKinds.Wallet, ClientRequestId = Guid.NewGuid().ToString("D"), ActingUserId = user
+        });
+        services.FinancialAccounts.Deactivate(new FinancialAccountDeactivateRequest { Id = account.Id, ExpectedRowVersion = account.RowVersion, ActingUserId = user });
+        using var form = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-6000, 0), Size = new Size(1587, 760), ShowInTaskbar = false };
+        var panel = new FinancialAccountsPanel(services) { Dock = DockStyle.Fill };
+        form.Controls.Add(panel);
+        form.Show();
+        Assert.True(panel.ShowAccount(account.Id));
+        Application.DoEvents();
+        Assert.Equal(("تفعيل", true), (panel.ToggleButtonForTests.Text, panel.ToggleButtonForTests.Enabled));
+        if (Environment.GetEnvironmentVariable("PHARMACY_UI_SNAPSHOTS") is { Length: > 0 } folder)
+        {
+            using var bitmap = new Bitmap(form.Width, form.Height);
+            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
+            bitmap.Save(Path.Combine(folder, "account-stopped.png"));
+        }
+
+        panel.ToggleButtonForTests.PerformClick();
+        Assert.True(services.FinancialAccounts.List(services.CurrentUser!).Single(a => a.Id == account.Id).IsActive);
+        Assert.Equal(account.Id, panel.SelectedAccountIdForTests);
+        Assert.Equal(("إيقاف", true), (panel.ToggleButtonForTests.Text, panel.ToggleButtonForTests.Enabled));
+    });
+
     [Theory]
     [InlineData(560)]
     [InlineData(640)]

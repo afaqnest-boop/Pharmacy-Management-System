@@ -382,7 +382,6 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
             {
                 Title = "سجل جلسات الجرد",
                 Subtitle = $"الفترة {_sessionsPeriod.Period.Describe()} - {_services.CurrentSettings.PharmacyName}",
-                SummaryLine = $"عدد الجلسات: {_sessions.Count}",
                 Columns = [new("الجلسة", 2f), new("التاريخ"), new("الحالة")],
                 Rows = _sessions.Select(s => (IReadOnlyList<string>)
                 [
@@ -1033,6 +1032,24 @@ public sealed class InventoryCountControl : UserControl, IRefreshableScreen
     }
 
     public string? ActiveSessionIdForTests => _active?.Id;
+
+    /// <summary>Selects one session, on whichever page of the list it is.</summary>
+    /// <param name="batchId">Marks the line of this batch.</param>
+    public bool ShowSession(string sessionId, string? batchId)
+    {
+        if (!ShowSession(sessionId))
+            return false;
+        if (batchId is null)
+            return true;
+        _txtSearch.Text = "";
+        var index = _visibleLines.FindIndex(l => l.BatchId == batchId);
+        if (index < 0)
+            return true;
+        _linesPager.JumpToIndex(index);
+        RenderLines();
+        AttentionFlash.Rows(_gridLines, [index - _linesPager.Offset]);
+        return true;
+    }
 
     /// <summary>Selects one session, on whichever page of the list it is.</summary>
     public bool ShowSession(string sessionId)

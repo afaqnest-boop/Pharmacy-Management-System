@@ -156,8 +156,7 @@ public sealed class UserActivityForm : KryptonForm
         return new ReportTable
         {
             Title = "سجل النشاط",
-            Subtitle = $"الفترة من {from:yyyy-MM-dd} إلى {to:yyyy-MM-dd} - {_services.CurrentSettings.PharmacyName}",
-            SummaryLine = $"{_cmbUser.SelectedItem}  ·  {_cmbAction.SelectedItem}  ·  {search}  ·  العدد: {entries.Count}",
+            Subtitle = $"الفترة من {from:yyyy-MM-dd} إلى {to:yyyy-MM-dd} · {_cmbUser.SelectedItem} · {_cmbAction.SelectedItem} · {search} - {_services.CurrentSettings.PharmacyName}",
             Landscape = true,
             Columns =
             [

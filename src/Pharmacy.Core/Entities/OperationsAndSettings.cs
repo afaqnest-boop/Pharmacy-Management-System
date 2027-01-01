@@ -5,11 +5,14 @@ namespace Pharmacy.Core.Entities;
 public static class StockMovementTypes
 {
     public const string PurchaseIn = "PurchaseIn";
+    /// <summary>Units the supplier gave free with a purchase. Stock like any other; kept apart only in the history.</summary>
+    public const string PurchaseBonusIn = "PurchaseBonusIn";
     public const string SaleOut = "SaleOut";
     public const string SaleVoidIn = "SaleVoidIn";
     public const string SaleReturnIn = "SaleReturnIn";
     public const string SaleReturnWriteOff = "SaleReturnWriteOff";
     public const string PurchaseReturnOut = "PurchaseReturnOut";
+    public const string PurchaseBonusReturnOut = "PurchaseBonusReturnOut";
     public const string Adjustment = "Adjustment";
     public const string ExpiredWriteOff = "ExpiredWriteOff";
     public const string DamagedWriteOff = "DamagedWriteOff";
@@ -76,6 +79,8 @@ public static class AppNavKeys
     public const string InventoryCount = "inventory-count";
     /// <summary>Sales beyond the book stock. Granted by the manager only; no other role has it by default.</summary>
     public const string SaleShortages = "sale-shortages";
+    /// <summary>Shows purchase costs, so it follows the permission of the reports screen.</summary>
+    public const string InventoryReports = "inventory-reports";
     public const string Customers = "customers";
     public const string Purchases = "purchases";
     public const string PurchaseReturn = "purchase-return";
@@ -110,6 +115,7 @@ public static class AppNavKeys
         (Inventory, "المخزون"),
         (InventoryCount, "الجرد"),
         (SaleShortages, "تسوية النقص"),
+        (InventoryReports, "تقارير المخزون"),
         (Purchases, "المشتريات"),
         (PurchaseReturn, "مرتجع للموردين"),
         (Suppliers, "الموردون"),
@@ -127,7 +133,7 @@ public static class AppNavKeys
     public static readonly string[] PinnedKeys = [Dashboard, Pos];
     public static readonly string[] SalesKeys = [SalesLog, QuickReturn, ReturnsLog];
     public static readonly string[] CustomersCashKeys = [Customers, DebtCollection, Cashbox, MyShift, CashierBoxes];
-    public static readonly string[] InventoryKeys = [Inventory, InventoryCount, SaleShortages];
+    public static readonly string[] InventoryKeys = [Inventory, InventoryCount, SaleShortages, InventoryReports];
     public static readonly string[] PurchasingKeys = [Purchases, PurchaseReturn, Suppliers];
     public static readonly string[] AdminKeys = [Reports, Accounting, Users, Settings];
 

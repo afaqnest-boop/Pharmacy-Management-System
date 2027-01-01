@@ -1,5 +1,6 @@
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Notifications;
+using Pharmacy.Core.Purchases;
 using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Services;
@@ -373,7 +374,130 @@ public sealed class NotificationUiTests
     }
 
     [Fact]
-    public void Flash_BlinksOverTheRow_ThenLeavesItSelected()
+    public void InvoiceNotifications_MarkTheInvoice_AndItsRowInTheLog()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!.Id;
+            var supplier = services.Suppliers.Save(new Supplier { Name = "مورد" }, admin);
+            var medicine = services.Medicines.Save(new Medicine { ArabicName = "صنف", SalePriceMinor = 1000 }, admin);
+            Purchase Buy(int daysAgo) => services.Purchases.CreatePurchase(new PurchaseCreateRequest
+            {
+                SupplierId = supplier.Id, RecordedByUserId = admin,
+                PurchaseDateUtcOverride = daysAgo == 0 ? null : DateTime.UtcNow.AddDays(-daysAgo),
+                Items = [new PurchaseCreateItemRequest { MedicineId = medicine.Id, BatchNumber = NewId()[..8], ExpiryDate = DateTime.Today.AddYears(1).ToString("yyyy-MM-dd"), Quantity = 2, UnitCostMinor = 500 }]
+            });
+            var old = Buy(200);
+            var recent = Enumerable.Range(0, 12).Select(_ => Buy(0)).ToList();
+            var returned = services.SupplierAccounts.PostReturn(new PurchaseReturnRequest
+            {
+                PurchaseId = recent[0].Id, ActingUserId = admin, ClientRequestId = NewId(), Reason = "تالف",
+                Lines = [new PurchaseReturnQuantityRequest { PurchaseItemId = recent[0].Items[0].Id, Quantity = 1 }]
+            });
+
+            using var main = new MainForm(services) { Size = new Size(1300, 760) };
+            main.Show();
+            var messages = new List<string>();
+            main.SearchMessageForTests = messages.Add;
+
+            // The oldest one is outside the period of the log, and the others are on two pages.
+            foreach (var (type, purchase) in new[]
+                     {
+                         (NotificationTypes.PurchaseReceived, recent[0]), (NotificationTypes.PurchaseDue, old),
+                         (NotificationTypes.PurchaseDueTomorrow, recent[11])
+                     })
+            {
+                Assert.IsType<PurchaseDetailForm>(OpenDialog(main, type, purchase.Id, dialog =>
+                {
+                    AssertFigure(purchase.InvoiceNumber);
+                    Snap(dialog, "notice-invoice");
+                }));
+                AssertMarked(purchase.InvoiceNumber);
+            }
+            Snap(main, "notice-invoice-row");
+
+            // A search left in the log does not hide the invoice of the next notification.
+            var log = ((PurchasesControl)main.ScreenForTests).LogForTests;
+            log.SearchForTests("لا شيء");
+            Assert.IsType<PurchaseDetailForm>(OpenDialog(main, NotificationTypes.PurchaseReceived, recent[3].Id, _ => { }));
+            AssertMarked(recent[3].InvoiceNumber);
+
+            Assert.IsType<ReturnsLogDetailForm>(OpenDialog(main, NotificationTypes.PurchaseReturned, returned.Id, _ => AssertFigure(returned.ReturnNumber)));
+            Assert.IsType<ReturnsLogControl>(main.ScreenForTests);
+            AssertMarked(returned.ReturnNumber);
+            ((ReturnsLogControl)main.ScreenForTests).SearchForTests("لا شيء");
+            OpenDialog(main, NotificationTypes.PurchaseReturned, returned.Id, _ => { });
+            AssertMarked(returned.ReturnNumber);
+
+            Assert.IsType<SupplierAccountForm>(OpenDialog(main, NotificationTypes.SupplierCreditOld, supplier.Id, _ => AssertFigure("")));
+            Assert.Empty(messages);
+            main.Close();
+        });
+    }
+
+    [Fact]
+    public void GoneRecords_AndLostPermissions_AreExplained_AndNothingElseIsMarked()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            var deleted = Stock(services, "بنادول", 3);
+            var similar = Stock(services, "بنادول", 3);
+            var customer = services.Customers.Save(new Customer { Name = "عميل" }, admin.Id);
+            services.Customers.SoftDelete(customer.Id, admin.Id);
+            using var main = new MainForm(services) { Size = new Size(1300, 760) };
+            main.Show();
+            var messages = new List<string>();
+            main.SearchMessageForTests = messages.Add;
+
+            // The same name twice: only the id tells them apart, also while the screen is already open.
+            foreach (var medicine in new[] { similar, deleted, similar })
+            {
+                Open(main, NotificationTypes.LowStock, medicine.Id);
+                Assert.Equal(medicine.Id, ((InventoryControl)main.ScreenForTests).SelectedMedicineIdForTests);
+                Assert.NotNull(AttentionFlash.LastForTests);
+            }
+            Assert.Empty(messages);
+
+            // Deleted behind the open list, for example on another device.
+            services.Medicines.SoftDelete(deleted.Id, admin.Id);
+            foreach (var (type, id) in new[]
+                     {
+                         (NotificationTypes.LowStock, deleted.Id), (NotificationTypes.ExpiredBatch, "gone"),
+                         (NotificationTypes.CustomerDebtOverdue, customer.Id), (NotificationTypes.CustomerPayment, "gone"),
+                         (NotificationTypes.SupplierBalanceOverdue, "gone"), (NotificationTypes.SupplierPayment, "gone"),
+                         (NotificationTypes.PurchaseReceived, "gone"), (NotificationTypes.PurchaseDue, "gone"),
+                         (NotificationTypes.PurchaseReturned, "gone"), (NotificationTypes.CashVoucher, "gone"),
+                         (NotificationTypes.FinancialTransfer, "gone"), (NotificationTypes.AccountNegative, "gone"),
+                         (NotificationTypes.HandoverPending, "gone"), (NotificationTypes.SaleShortage, "gone")
+                     })
+            {
+                messages.Clear();
+                Open(main, type, id);
+                Assert.True(messages.Count == 1, $"{type}: {messages.Count}");
+                Assert.Contains("لم يعد هذا السجل ظاهراً", messages[0]);
+                Assert.True(AttentionFlash.LastForTests is null, type);
+            }
+
+            foreach (var type in new[] { NotificationTypes.SyncFailed, NotificationTypes.BackupOverdue })
+            {
+                Open(main, type, "all");
+                Assert.True(AttentionFlash.LastForTests!.Value.Target is Label { Visible: true }, type);
+            }
+
+            messages.Clear();
+            services.CurrentUser = services.Users.Create("notice-pos", "1234", "كاشير", UserRoles.Cashier,
+                allowedTabs: AppNavKeys.Serialize([AppNavKeys.Pos, AppNavKeys.Notifications]), actingUserId: admin.Id);
+            Open(main, NotificationTypes.LowStock, similar.Id);
+            Assert.Equal(Pharmacy.Core.Security.AccessPolicy.DeniedMessage, Assert.Single(messages));
+            Assert.Null(AttentionFlash.LastForTests);
+            Assert.Equal(AppNavKeys.Settings, main.ActiveScreenForTests);
+            main.Close();
+        });
+    }
+
+    [Fact]
+    public void Flash_IsSteady_ThenFades_AndLeavesTheRowSelected()
     {
         Run(services =>
         {
@@ -392,13 +516,28 @@ public sealed class NotificationUiTests
                 var area = grid.GetRowDisplayRectangle(row, false);
                 return bitmap.GetPixel(area.Left + 6, area.Top + 8).ToArgb();
             }
-            // Watched rather than timed: a busy computer may draw any one moment between two blinks.
             WaitFor(() => Color() != plain);
+            Snap(main, "notice-row");
+            var marked = Color();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 3000)
+            {
+                Assert.Equal(marked, Color());
+                Pump(100);
+            }
             WaitFor(() => Color() == plain);
-            WaitFor(() => Color() != plain);
-            Pump(3000);
+            Pump(1000);
             Assert.Equal(plain, Color());
             Assert.True(grid.Rows[row].Selected);
+
+            // The next notification takes the mark away from the one before it.
+            Open(main, NotificationTypes.LowStock, second.Id);
+            WaitFor(() => Color() != plain);
+            Open(main, NotificationTypes.CashboxNotOpened, "fin-1110");
+            var figure = (Label)AttentionFlash.LastForTests!.Value.Target;
+            Assert.Equal(plain, figure.BackColor.ToArgb());
+            Open(main, NotificationTypes.LowStock, second.Id);
+            Assert.NotEqual(plain, figure.BackColor.ToArgb());
             main.Close();
         });
     }
@@ -431,6 +570,25 @@ public sealed class NotificationUiTests
         Open(main, type, entityId);
         Assert.True(failure is null, failure?.ToString());
         return dialog ?? throw new InvalidOperationException("لم تُفتح نافذة.");
+    }
+
+    /// <summary>The marked text is on show and says this.</summary>
+    private static void AssertFigure(string text)
+    {
+        var label = Assert.IsAssignableFrom<Label>((AttentionFlash.LastForTests ?? throw new InvalidOperationException("لا يوجد تمييز.")).Target);
+        Assert.True(label.Visible);
+        Assert.Contains(text, label.Text);
+        Assert.Equal(Pharmacy.Desktop.Theme.AppTheme.PrimaryLight.ToArgb(), label.BackColor.ToArgb());
+    }
+
+    /// <summary>Pictures for a person to look at; only when a folder is named.</summary>
+    private static void Snap(Control control, string name)
+    {
+        if (Environment.GetEnvironmentVariable("PHARMACY_UI_SNAPSHOTS") is not { Length: > 0 } folder)
+            return;
+        using var bitmap = new Bitmap(control.Width, control.Height);
+        control.DrawToBitmap(bitmap, new Rectangle(Point.Empty, control.Size));
+        bitmap.Save(Path.Combine(folder, name + ".png"));
     }
 
     /// <summary>The marked row is on show, selected, and holds this text.</summary>

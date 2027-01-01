@@ -50,8 +50,7 @@ public static class InventoryExportTables
         return new ReportTable
         {
             Title = "قائمة المخزون",
-            Subtitle = UnexpiredStockNote,
-            SummaryLine = $"العرض: {filterLabel}  |  الأصناف: {medicines.Count}  |  الكمية: {totalQty} حبة  |  القيمة: {Money.FormatPlain(totalValue, currency)}",
+            Subtitle = $"{UnexpiredStockNote} · العرض: {filterLabel}",
             Columns =
             [
                 new("الرمز", 1.1f),
@@ -104,11 +103,11 @@ public static class InventoryExportTables
         {
             Title = "ورقة الجرد (قبل الإدخال)",
             Subtitle = session.Name,
-            SummaryLine = "خانات الرصيد الفعلي والفرق والملاحظات فارغة للعد اليدوي",
             HeaderLines =
             [
                 $"رقم الجلسة: {sessionNo}    التاريخ: {dateText}",
-                $"اسم الجارد: {counter}    التوقيع: ____________________"
+                $"اسم الجارد: {counter}    التوقيع: ____________________",
+                "خانات الرصيد الفعلي والفرق والملاحظات فارغة للعد اليدوي"
             ],
             Landscape = true,
             RowHeight = 32f,
@@ -186,8 +185,7 @@ public static class InventoryExportTables
         {
             Title = "تقرير الجرد (بعد الإدخال)",
             Subtitle = $"{session.Name} — {scope}",
-            SummaryLine =
-                $"الزيادة: {surplusQty}  |  النقص: {shortageQty}  |  صافي الأثر المالي: {Money.FormatPlain(netImpact, currency)}",
+
             HeaderLines =
             [
                 $"رقم الجلسة: {sessionNo}    التاريخ: {dateText}",

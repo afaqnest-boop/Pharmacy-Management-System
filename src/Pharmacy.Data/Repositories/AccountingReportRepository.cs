@@ -276,9 +276,14 @@ public sealed class AccountingReportRepository
         CheckMissing(conn, report, "QuickSaleReturns", "QuickSaleReturn", "SELECT Id FROM QuickSaleReturns WHERE ReturnDateUtc >= @Cutover");
         CheckMissing(conn, report, "CustomerOpeningDebts", "CustomerOpeningDebt", "SELECT Id FROM CustomerOpeningDebts WHERE CreatedAtUtc >= @Cutover");
         CheckMissing(conn, report, "SupplierOpeningBalances", "SupplierOpeningBalance", "SELECT Id FROM SupplierOpeningBalances WHERE CreatedAtUtc >= @Cutover");
-        CheckMissing(conn, report, "Purchases", "Purchase", "SELECT Id FROM Purchases WHERE PurchaseDateUtc >= @Cutover");
+        // An invoice of free goods alone moves no money, so it has no entry to look for; nor does its return.
+        CheckMissing(conn, report, "Purchases", "Purchase",
+            "SELECT Id FROM Purchases WHERE PurchaseDateUtc >= @Cutover AND TotalCostMinor + COALESCE(DiscountMinor, 0) <> 0");
         CheckMissing(conn, report, "PurchasePayments", "PurchasePayment", "SELECT Id FROM PurchasePayments WHERE PaidAtUtc >= @Cutover");
-        CheckMissing(conn, report, "PurchaseReturns", "PurchaseReturn", "SELECT Id FROM PurchaseReturns WHERE ReturnDateUtc >= @Cutover");
+        CheckMissing(conn, report, "PurchaseReturns", "PurchaseReturn", """
+            SELECT r.Id FROM PurchaseReturns r WHERE r.ReturnDateUtc >= @Cutover AND (r.MerchandiseValueMinor <> 0
+                OR EXISTS (SELECT 1 FROM PurchaseReturnItems i WHERE i.PurchaseReturnId = r.Id AND i.UnitCostMinor <> 0))
+            """);
         CheckMissing(conn, report, "SupplierCreditMovements", JournalSourceTypes.SupplierCreditReceipt,
             "SELECT Id FROM SupplierCreditMovements WHERE Kind = 'Receipt' AND OccurredAtUtc >= @Cutover");
         CheckMissingAnyPurpose(conn, report, "Sales", "SaleVoid", "SELECT Id FROM Sales WHERE Status = 'Voided' AND VoidedAtUtc >= @Cutover");

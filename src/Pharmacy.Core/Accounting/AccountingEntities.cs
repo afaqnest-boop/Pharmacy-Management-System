@@ -200,6 +200,13 @@ public sealed class FinancialAccountDeactivateRequest
     public string ActingUserId { get; set; } = string.Empty;
 }
 
+public sealed class FinancialAccountActivateRequest
+{
+    public string Id { get; set; } = string.Empty;
+    public long ExpectedRowVersion { get; set; }
+    public string ActingUserId { get; set; } = string.Empty;
+}
+
 public sealed class JournalLineDraft
 {
     public string AccountCode { get; set; } = string.Empty;

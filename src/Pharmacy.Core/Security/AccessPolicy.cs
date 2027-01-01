@@ -31,6 +31,8 @@ public static class AccessPolicy
         new(AppNavKeys.DebtCollection, null, [AppNavKeys.Customers]),
         new(AppNavKeys.PurchaseReturn, null, [AppNavKeys.Purchases]),
         new(AppNavKeys.Reports, UserRoles.Admin, [], AssistantToo: true),
+        // Whoever already reads the reports gets these with no change to their stored tabs.
+        new(AppNavKeys.InventoryReports, UserRoles.Admin, [AppNavKeys.Reports], AssistantToo: true),
         new(AppNavKeys.CashierBoxes, UserRoles.Admin, []),
         new(AppNavKeys.Accounting, UserRoles.Admin, []),
         new(AppNavKeys.Users, UserRoles.Admin, []),

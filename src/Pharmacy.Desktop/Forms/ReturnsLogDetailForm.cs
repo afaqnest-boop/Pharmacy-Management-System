@@ -12,6 +12,13 @@ namespace Pharmacy.Desktop.Forms;
 public sealed class ReturnsLogDetailForm : KryptonForm
 {
     private readonly Action? _printReceipt;
+    private readonly Label _header;
+    private readonly KryptonDataGridView _grid;
+    private readonly CapturedGridPager _pager;
+
+    /// <summary>The medicine and batch of each line, in the order of the lines.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<(string MedicineId, string? BatchId)> LineRecords { get; init; } = [];
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string SummaryText { get; }
@@ -39,7 +46,7 @@ public sealed class ReturnsLogDetailForm : KryptonForm
         SummaryText = summary;
         LineTexts = lines.Select(line => $"{line.Name} · {line.Qty}").ToList();
 
-        var header = new Label
+        var header = _header = new Label
         {
             Dock = DockStyle.Top,
             Font = AppTheme.FontRegular(10.5f),
@@ -52,7 +59,7 @@ public sealed class ReturnsLogDetailForm : KryptonForm
         };
         PopupStyle.AutoHeight(header);
 
-        var grid = new KryptonDataGridView { Dock = DockStyle.Fill, ReadOnly = true };
+        var grid = _grid = new KryptonDataGridView { Dock = DockStyle.Fill, ReadOnly = true };
         AppTheme.StyleDataGrid(grid);
         grid.RightToLeft = RightToLeft.Yes;
         grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
@@ -104,7 +111,7 @@ public sealed class ReturnsLogDetailForm : KryptonForm
         var host = AppTheme.ClientHost(this);
         var gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 12, 8), BackColor = Color.White };
         gridHost.Controls.Add(grid);
-        var pager = CapturedGridPager.Attach(gridHost, grid, hideWhenSinglePage: true);
+        var pager = _pager = CapturedGridPager.Attach(gridHost, grid, hideWhenSinglePage: true);
         PopupStyle.PrepareGrid(grid, openOnDoubleClick: true);
         PopupStyle.FitColumns(grid, "Name", "Extra");
         pager.Capture(resetPage: true);
@@ -118,6 +125,17 @@ public sealed class ReturnsLogDetailForm : KryptonForm
             bodyScroll.GrowFormToFit(this);
         };
     }
+
+    /// <summary>Call before showing the window: it points at the number and amounts of the return.</summary>
+    public void HighlightHeader() => Shown += (_, _) => AttentionFlash.Figure(_header);
+
+    /// <summary>Call before showing the window: it points at the line of one medicine, from the given batch when it is there.</summary>
+    public void HighlightLine(string medicineId, string? batchId) => Shown += (_, _) =>
+    {
+        var lines = LineRecords.ToList();
+        var index = lines.FindIndex(l => l.MedicineId == medicineId && l.BatchId == batchId);
+        AttentionFlash.Row(_grid, _pager, index >= 0 ? index : lines.FindIndex(l => l.MedicineId == medicineId));
+    };
 
     public static string MoneyLine(
         long merchandise,

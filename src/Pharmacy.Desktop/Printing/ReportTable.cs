@@ -16,12 +16,13 @@ public sealed class ReportTableColumn
 /// <summary>
 /// Custom report grid used by <see cref="ReportExportHelper"/> for inventory lists and count sheets.
 /// Existing <c>PrintGridPreview</c> / <c>ExportGridToCsv</c> keep converting a <see cref="DataGridView"/> into this shape.
+/// Totals shown above a list on screen have no place here: on paper they are only ever the last row of the table.
 /// </summary>
 public sealed record ReportTable
 {
     public string Title { get; init; } = "";
+    /// <summary>The period and whatever limits the rows: search, filters, order.</summary>
     public string Subtitle { get; init; } = "";
-    public string SummaryLine { get; init; } = "";
     public IReadOnlyList<string> HeaderLines { get; init; } = [];
     public IReadOnlyList<string> FooterLines { get; init; } = [];
     public IReadOnlyList<ReportTableColumn> Columns { get; init; } = [];

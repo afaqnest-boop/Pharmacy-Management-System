@@ -22,7 +22,10 @@ public sealed class FinancialAccountsPanel : UserControl
     private readonly Label _historyTitle = new();
     private readonly KryptonButton _btnNew = new() { Text = "حساب جديد" };
     private readonly KryptonButton _btnEdit = new() { Text = "تعديل" };
-    private readonly KryptonButton _btnDeactivate = new() { Text = "إيقاف" };
+    private const string StopText = "إيقاف";
+    private const string ActivateText = "تفعيل";
+    /// <summary>Stops an active account, or puts a stopped one back into use.</summary>
+    private readonly KryptonButton _btnToggle = new() { Text = StopText };
     private readonly KryptonButton _btnTransfer = new() { Text = "تحويل بين الحسابات" };
     private readonly KryptonButton _btnRates = new() { Text = "أسعار الصرف" };
     private readonly KryptonButton _btnPrintHistory = new() { Text = "طباعة الكشف" };
@@ -49,10 +52,12 @@ public sealed class FinancialAccountsPanel : UserControl
             UpdateButtons();
             LoadHistory();
         };
+        // The selection is reported before the current row moves, and the stop button must follow the row.
+        _accountsGrid.CurrentCellChanged += (_, _) => UpdateButtons();
         _accountsGrid.CellFormatting += FormatInactiveRow;
         ConfigureGrid(_historyGrid);
 
-        foreach (var btn in new[] { _btnNew, _btnEdit, _btnDeactivate, _btnTransfer, _btnRates, _btnPrintHistory })
+        foreach (var btn in new[] { _btnNew, _btnEdit, _btnToggle, _btnTransfer, _btnRates, _btnPrintHistory })
             AppTheme.StyleToolbarButton(btn);
         AppTheme.StyleToolbarButton(_btnNew, emphasize: true);
         AppTheme.StyleCheck(_chkInactive, 10f);
@@ -60,7 +65,13 @@ public sealed class FinancialAccountsPanel : UserControl
         _chkInactive.Margin = new Padding(12, 6, 5, 0);
         _btnNew.Click += (_, _) => CreateAccount();
         _btnEdit.Click += (_, _) => EditAccount();
-        _btnDeactivate.Click += (_, _) => DeactivateAccount();
+        _btnToggle.Click += (_, _) =>
+        {
+            if (SelectedAccount() is { IsActive: false })
+                ActivateAccount();
+            else
+                DeactivateAccount();
+        };
         _btnTransfer.Click += (_, _) => TransferFromSelected();
         _btnRates.Click += (_, _) =>
         {
@@ -80,7 +91,7 @@ public sealed class FinancialAccountsPanel : UserControl
             Padding = new Padding(0, 2, 0, 4),
             RightToLeft = RightToLeft.No
         };
-        toolbar.Controls.AddRange([_btnNew, _btnEdit, _btnDeactivate, _btnTransfer, _btnRates, _chkInactive]);
+        toolbar.Controls.AddRange([_btnNew, _btnEdit, _btnToggle, _btnTransfer, _btnRates, _chkInactive]);
 
         var accountsCard = BuildSection(_accountsSummary, _accountsGrid, toolbar);
         var historyBar = new FlowLayoutPanel
@@ -186,13 +197,14 @@ public sealed class FinancialAccountsPanel : UserControl
         var selected = SelectedAccount();
         _btnNew.Enabled = _btnRates.Enabled = canManage;
         _btnEdit.Enabled = canManage && selected is not null;
-        _btnDeactivate.Enabled = canManage && selected is { IsSystem: false, IsActive: true };
+        _btnToggle.Text = selected is { IsActive: false } ? ActivateText : StopText;
+        _btnToggle.Enabled = canManage && (selected is { IsActive: false } or { IsSystem: false });
         _btnTransfer.Enabled = FinancialTransferService.CanTransfer(_services.CurrentUser);
-        _tips.SetToolTip(_btnDeactivate, selected switch
+        _tips.SetToolTip(_btnToggle, selected switch
         {
             null => string.Empty,
+            { IsActive: false } => "يعيد الحساب الموقوف إلى الاستخدام.",
             { IsSystem: true } => "حسابات النظام الأساسية لا يمكن إيقافها.",
-            { IsActive: false } => "الحساب موقوف مسبقاً.",
             _ => "يُشترط أن يكون الرصيد صفراً وألا يكون الحساب افتراضياً أو مرتبطاً بصندوق."
         });
     }
@@ -268,6 +280,29 @@ public sealed class FinancialAccountsPanel : UserControl
         RefreshAndSelect(account.Id);
     }
 
+    private void ActivateAccount()
+    {
+        if (_services.CurrentUser is not { } user || SelectedAccount() is not { } account)
+            return;
+        try
+        {
+            _services.FinancialAccounts.Activate(new FinancialAccountActivateRequest
+            {
+                Id = account.Id,
+                ExpectedRowVersion = account.RowVersion,
+                ActingUserId = user.Id
+            });
+        }
+        catch (InvalidOperationException ex)
+        {
+            AppTheme.ShowRtlMessage(FindForm(), ex.Message, "لا يمكن تفعيل الحساب", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        RefreshAndSelect(account.Id);
+    }
+
+    public KryptonButton ToggleButtonForTests => _btnToggle;
+
     private void TransferFromSelected()
     {
         var source = SelectedAccount();
@@ -282,7 +317,10 @@ public sealed class FinancialAccountsPanel : UserControl
         if (_accounts.All(a => a.Id != accountId))
             _chkInactive.Checked = true;
         RefreshAndSelect(accountId);
-        return AttentionFlash.Row(_accountsGrid, _accountsPager, _accounts.FindIndex(a => a.Id == accountId));
+        var shown = AttentionFlash.Row(_accountsGrid, _accountsPager, _accounts.FindIndex(a => a.Id == accountId));
+        UpdateButtons();
+        LoadHistory();
+        return shown;
     }
 
     public string? SelectedAccountIdForTests => SelectedAccount()?.Id;
@@ -309,7 +347,8 @@ public sealed class FinancialAccountsPanel : UserControl
         if (e.RowIndex < 0 || absolute >= _accounts.Count || _accounts[absolute].IsActive || e.CellStyle is null)
             return;
         e.CellStyle.ForeColor = InactiveText;
-        e.CellStyle.SelectionForeColor = Color.FromArgb(226, 232, 240);
+        // The selected row has a light background too.
+        e.CellStyle.SelectionForeColor = AppTheme.TextMuted;
     }
 
     private void LoadHistory()
@@ -362,7 +401,7 @@ public sealed class FinancialAccountsPanel : UserControl
             return;
         var period = _period is null ? "كل الحركات" : "الفترة " + _period.Describe();
         ReportExportHelper.PrintLog(this, _historyGrid, _historyPager, "كشف حساب: " + account.NameAr,
-            $"{period} - {_services.CurrentSettings.PharmacyName}", $"عدد الحركات: {_historyPager.TotalCount}", _services.PrintContext);
+            $"{period} - {_services.CurrentSettings.PharmacyName}", _services.PrintContext);
     }
 
     private FinancialAccount? SelectedAccount()

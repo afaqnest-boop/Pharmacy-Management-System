@@ -40,6 +40,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     private readonly Label _lblSyncIdentity = new();
     private readonly Label _lblSyncStats = new();
     private readonly Label _lblSyncFeedback = new();
+    private Label _lblBackupHint = null!;
     private readonly KryptonDataGridView _gridOutbox = new();
     private KryptonButton _btnSyncNow = null!;
     private KryptonButton _btnRetryDead = null!;
@@ -92,7 +93,20 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
     public static readonly string[] TabTitles = ["بيانات الصيدلية", "المزامنة", "النسخ الاحتياطي"];
 
     public void ShowTab(int index) => _tabs.SelectPage(index);
+
     public void ShowSyncTab() => ShowTab(1);
+
+    public void HighlightSync()
+    {
+        ShowSyncTab();
+        AttentionFlash.Figure(_lblSyncStats);
+    }
+
+    public void HighlightBackup()
+    {
+        ShowTab(2);
+        AttentionFlash.Figure(_lblBackupHint);
+    }
 
     public CurrencyPicker CurrencyForTests => _currency;
 
@@ -776,6 +790,7 @@ public sealed class SettingsControl : UserControl, IRefreshableScreen
             ContentAlignment.TopRight,
             bodyFont.Height + 12);
         hint.Padding = new Padding(4, 4, 4, 10);
+        _lblBackupHint = hint;
 
         var actionsCaption = MakeBackupLabel(
             "\u200Fالإجراءات",

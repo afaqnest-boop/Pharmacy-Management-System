@@ -117,4 +117,6 @@ public sealed class FinancialAccountService
     public FinancialAccount Update(FinancialAccountUpdateRequest request) => _accounts.Update(request);
 
     public FinancialAccount Deactivate(FinancialAccountDeactivateRequest request) => _accounts.Deactivate(request);
+
+    public FinancialAccount Activate(FinancialAccountActivateRequest request) => _accounts.Activate(request);
 }

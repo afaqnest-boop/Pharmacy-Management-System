@@ -413,23 +413,19 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
                 _grid,
                 "سجل المرتجعات",
                 ListSubtitle(),
-                ListSummary(),
                 _services.PrintContext,
                 FindForm());
         }
         finally { _pager.ShowPage(); }
     }
 
-    private string ListSubtitle() =>
-        $"{_services.CurrentSettings.PharmacyName} · القائمة الحالية بعد التصفية · فرز: {_sorter.Current.Label}";
-
-    private string ListSummary()
+    private string ListSubtitle()
     {
         var query = CurrentQuery();
         var kind = string.IsNullOrWhiteSpace(query.Kind) ? "كل الأنواع" : ReturnsLogKinds.Label(query.Kind);
         var search = string.IsNullOrWhiteSpace(query.Search) ? "بدون بحث" : "بحث: " + query.Search.Trim();
         var account = (_cmbAccount.SelectedItem as AccountComboItem)?.Label ?? "كل الحسابات";
-        return $"{kind}  ·  {query.LocalFrom:yyyy/MM/dd} — {query.LocalTo:yyyy/MM/dd}  ·  {account}  ·  {search}  ·  العدد: {_report.ReturnCount}";
+        return $"{_services.CurrentSettings.PharmacyName} · الفترة من {query.LocalFrom:yyyy/MM/dd} إلى {query.LocalTo:yyyy/MM/dd} · {kind} · {account} · {search} · فرز: {_sorter.Current.Label}";
     }
 
     private void OpenSelected()
@@ -440,15 +436,45 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
     }
 
     /// <summary>Opens one return by its id; the kind of return is found from the stored records.</summary>
-    public void OpenReturn(string returnId)
+    /// <param name="medicineId">Marks the line of this medicine and batch.</param>
+    public void OpenReturn(string returnId, string? medicineId = null, string? batchId = null)
     {
         var kind = _services.SalesCheckout.GetSaleReturn(returnId) is not null ? ReturnsLogKinds.SaleReturn
             : _services.SalesCheckout.GetQuickSaleReturn(returnId) is not null ? ReturnsLogKinds.QuickSaleReturn
             : ReturnsLogKinds.PurchaseReturn;
-        OpenReturn(new ReturnsLogRow { Id = returnId, Kind = kind });
+        OpenReturn(new ReturnsLogRow { Id = returnId, Kind = kind }, line: medicineId is null ? null : (medicineId, batchId));
     }
 
-    private void OpenReturn(ReturnsLogRow row)
+    /// <summary>Opens a purchase return with its figures marked, over its row in the log. False when it no longer exists.</summary>
+    public bool ShowPurchaseReturn(string returnId)
+    {
+        if (_services.SupplierAccounts.GetPurchaseReturn(returnId) is not { } record)
+            return false;
+        bool Listed() => _report.Rows.Any(r => r.Id == returnId && r.Kind == ReturnsLogKinds.PurchaseReturn);
+        Reload();
+        if (!Listed())
+        {
+            // Drops the filters that hide it, and widens the period only as far as its day.
+            _txtSearch.Text = "";
+            _cmbKind.SelectedIndex = 0;
+            _cmbAccount.SelectedIndex = 0;
+            var day = UtcClock.ParseUtc(record.ReturnDateUtc).ToLocalTime().Date;
+            if (day < _dtFrom.Value.Date)
+                _dtFrom.Value = day;
+            if (day > _dtTo.Value.Date)
+                _dtTo.Value = day;
+            Reload();
+        }
+        MarkRow(returnId);
+        OpenReturn(new ReturnsLogRow { Id = returnId, Kind = ReturnsLogKinds.PurchaseReturn }, mark: true);
+        MarkRow(returnId);
+        return true;
+    }
+
+    private void MarkRow(string returnId) => AttentionFlash.Row(_grid, _pager, _sorter.Apply(_report.Rows).ToList()
+        .FindIndex(r => r.Id == returnId && r.Kind == ReturnsLogKinds.PurchaseReturn));
+
+    private void OpenReturn(ReturnsLogRow row, bool mark = false, (string MedicineId, string? BatchId)? line = null)
     {
         using var dialog = BuildDetailForm(row);
         if (dialog is null)
@@ -458,6 +484,10 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
             return;
         }
 
+        if (mark)
+            dialog.HighlightHeader();
+        if (line is { } wanted)
+            dialog.HighlightLine(wanted.MedicineId, wanted.BatchId);
         AppTheme.PolishText(dialog);
         dialog.ShowDialog(FindForm());
     }
@@ -505,7 +535,10 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
             "تفاصيل مرتجع الفاتورة",
             summary,
             lines,
-            () => ReceiptPrinter.PrintOrPreviewReturn(receipt, _services.CurrentSettings, owner: FindForm()));
+            () => ReceiptPrinter.PrintOrPreviewReturn(receipt, _services.CurrentSettings, owner: FindForm()))
+        {
+            LineRecords = record.Items.Select(i => (i.MedicineId, i.BatchId)).ToList()
+        };
     }
 
     private ReturnsLogDetailForm? BuildQuickReturnDetail(ReturnsLogRow row, string? currency)
@@ -550,7 +583,10 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
             "تفاصيل المرتجع السريع",
             summary,
             lines,
-            () => ReceiptPrinter.PrintOrPreviewReturn(receipt, _services.CurrentSettings, owner: FindForm()));
+            () => ReceiptPrinter.PrintOrPreviewReturn(receipt, _services.CurrentSettings, owner: FindForm()))
+        {
+            LineRecords = record.Items.Select(i => (i.MedicineId, i.BatchId)).ToList()
+        };
     }
 
     private ReturnsLogDetailForm? BuildPurchaseReturnDetail(ReturnsLogRow row, string? currency)
@@ -570,18 +606,21 @@ public sealed class ReturnsLogControl : UserControl, IRefreshableScreen
                 record.MerchandiseValueMinor, record.DebtCancelledMinor, record.RefundMinor,
                 record.RefundMethod, record.FinancialAccountId, record.FinancialAccountNameAr,
                 record.FinancialAccountIsActive, currency);
-        var lines = record.Items.Select(item => (
+        var lines = record.Items.Zip(receipt.Lines, (item, printed) => (
             item.MedicineArabicName,
             item.BatchNumber ?? "",
             item.ExpiryDate ?? "",
-            $"{item.Quantity} حبة",
+            printed.QuantityText,
             Money.Format(item.ValueMinor, currency)
         )).ToList();
         return new ReturnsLogDetailForm(
             "تفاصيل مرتجع المشتريات",
             summary,
             lines,
-            () => ReceiptPrinter.PrintOrPreviewPurchaseReturn(receipt, _services.CurrentSettings, owner: FindForm()));
+            () => ReceiptPrinter.PrintOrPreviewPurchaseReturn(receipt, _services.CurrentSettings, owner: FindForm()))
+        {
+            LineRecords = record.Items.Select(i => (i.MedicineId, i.BatchId)).ToList()
+        };
     }
 
     private User? FindUser(string userId) =>

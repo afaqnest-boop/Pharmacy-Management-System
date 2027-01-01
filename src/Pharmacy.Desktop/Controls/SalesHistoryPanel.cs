@@ -447,14 +447,12 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
             if (part.Count < SaleVoidRules.MaxHistoryResults)
                 break;
         }
-        var completed = sales.Where(s => s.Status == SaleStatuses.Completed).ToList();
         var search = string.IsNullOrWhiteSpace(_query.Text) ? "" : " · بحث: " + _query.Text.Trim();
         var status = _query.Status is null ? "" : " · " + SaleStatuses.Describe(_query.Status);
         return new ReportTable
         {
             Title = "سجل المبيعات",
             Subtitle = $"الفترة {ReportPeriod.Days(_query.LocalFrom, _query.LocalTo).Describe()}{status}{search} · فرز: {_sorter.Current.Label} - {_services.CurrentSettings.PharmacyName}",
-            SummaryLine = $"عدد الفواتير: {sales.Count} · إجمالي صافي المكتملة: {Money.Format(completed.Sum(s => s.NetTotalMinor), cur)}",
             Landscape = true,
             Columns = _grid.Columns.Cast<DataGridViewColumn>().Select(c => new ReportTableColumn(c.HeaderText)).ToList(),
             Rows = sales.Select(s => (IReadOnlyList<string>)Cells(s, cur)).ToList()
@@ -649,9 +647,14 @@ public sealed class SalesHistoryPanel : UserControl, IRefreshableScreen
             OpenInvoice(sale.Id);
     }
 
-    public void OpenInvoice(string saleId)
+    public void OpenInvoice(string saleId) => OpenInvoice(saleId, medicineId: null);
+
+    /// <param name="medicineId">Marks the line of this medicine.</param>
+    public void OpenInvoice(string saleId, string? medicineId)
     {
         using var dlg = new InvoiceDetailForm(_services, saleId);
+        if (medicineId is not null)
+            dlg.HighlightLine(medicineId);
         AppTheme.PolishText(dlg);
         dlg.ShowDialog(FindForm());
         if (dlg.Changed)

@@ -80,6 +80,8 @@ public sealed partial class CashierShiftRepository
                 throw new InvalidOperationException(FinancialAccountRules.ConcurrencyMessage);
             if (!isActive && box.IsActive && (box.CashierUserId is not null || box.LedgerMinor != 0))
                 throw new InvalidOperationException("اسحب الصندوق من الكاشير وفرّغه قبل إيقافه.");
+            if (isActive && !box.IsActive && CashierCustody.HasStoppedAccount(conn, tx, boxId))
+                throw new InvalidOperationException("حساب الصندوق أو الحساب الذي يُسلَّم إليه موقوف. فعّله أولاً من «المحاسبة» ثم «الحسابات المالية».");
             Execute(conn, tx, """
                 UPDATE CashierBoxes SET IsActive = @Active, RowVersion = RowVersion + 1, UpdatedAtUtc = @Now WHERE Id = @Id;
                 """, ("@Active", isActive ? 1 : 0), ("@Now", UtcClock.NowIso()), ("@Id", boxId));

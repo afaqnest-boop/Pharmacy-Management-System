@@ -349,22 +349,18 @@ public sealed class CustomersControl : UserControl, IRefreshableScreen
                 _grid,
                 "قائمة العملاء",
                 ListSubtitle(),
-                ListSummary(),
                 _services.PrintContext,
                 FindForm());
         }
         finally { _pager.ShowPage(); }
     }
 
-    private string ListSubtitle() =>
-        $"{_services.CurrentSettings.PharmacyName} · القائمة الحالية بعد البحث والفرز";
-
-    private string ListSummary()
+    private string ListSubtitle()
     {
         var query = (_txtSearch.Text ?? "").Trim();
         var sort = _cmbSort.SelectedItem?.ToString() ?? "الاسم";
         var search = string.IsNullOrWhiteSpace(query) ? "بدون بحث" : "بحث: " + query;
-        return $"{search}  ·  فرز: {sort}  ·  العدد: {_customers.Count}";
+        return $"{_services.CurrentSettings.PharmacyName} · القائمة الحالية بعد البحث والفرز · {search} · فرز: {sort}";
     }
 
     public void SearchForTests(string query) => _txtSearch.Text = query;

@@ -75,8 +75,11 @@ public sealed class PurchaseDetailForm : KryptonForm
         _gridLines.Columns.Add("Batch", "التشغيلة");
         _gridLines.Columns.Add("Expiry", "الصلاحية");
         _gridLines.Columns.Add("Qty", "الكمية");
+        _gridLines.Columns.Add("Free", "المجاني");
+        _gridLines.Columns.Add("Received", "إجمالي المستلم");
         _gridLines.Columns.Add("Returned", "المرتجع");
         _gridLines.Columns.Add("Returnable", "القابل للإرجاع");
+        _gridLines.Columns.Add("Price", "سعر شراء الوحدة");
         _gridLines.Columns.Add("Cost", "تكلفة الوحدة");
 
         _gridReturns = CreateGrid();
@@ -149,6 +152,13 @@ public sealed class PurchaseDetailForm : KryptonForm
         };
         Reload();
     }
+
+    /// <summary>Call before showing the window: it points at the number, supplier and amounts of the invoice.</summary>
+    public void HighlightHeader() => Shown += (_, _) => AttentionFlash.Figure(_lblHeader);
+
+    /// <summary>Call before showing the window: it points at the line of one batch.</summary>
+    public void HighlightLine(string batchId) => Shown += (_, _) =>
+        AttentionFlash.Row(_gridLines, _linesPager, _workspace?.Lines.ToList().FindIndex(l => l.BatchId == batchId) ?? -1);
 
     private void OpenReturn()
     {
@@ -265,6 +275,12 @@ public sealed class PurchaseDetailForm : KryptonForm
                 : ""));
 
         _gridLines.Rows.Clear();
+        // An invoice without free goods looks as it always did.
+        var hasFree = _workspace.Lines.Any(l => l.FreeQuantity > 0);
+        foreach (var name in new[] { "Free", "Received", "Price" })
+            _gridLines.Columns[name]!.Visible = hasFree;
+        _gridLines.Columns["Qty"]!.HeaderText = hasFree ? "الكمية المشتراة" : "الكمية";
+        _gridLines.Columns["Cost"]!.HeaderText = hasFree ? "التكلفة الفعلية" : "تكلفة الوحدة";
         foreach (var line in _workspace.Lines)
         {
             _gridLines.Rows.Add(
@@ -272,8 +288,13 @@ public sealed class PurchaseDetailForm : KryptonForm
                 line.BatchNumber ?? "—",
                 line.ExpiryDate ?? "—",
                 line.PurchasedQuantity.ToString(CultureInfo.InvariantCulture),
-                line.PreviouslyReturnedQuantity.ToString(CultureInfo.InvariantCulture),
+                line.FreeQuantity.ToString(CultureInfo.InvariantCulture),
+                line.ReceivedQuantity.ToString(CultureInfo.InvariantCulture),
+                line.PreviouslyReturnedFreeQuantity > 0
+                    ? $"\u200F{line.PreviouslyReturnedQuantity} + {line.PreviouslyReturnedFreeQuantity} مجاني"
+                    : line.PreviouslyReturnedQuantity.ToString(CultureInfo.InvariantCulture),
                 line.ReturnableQuantity.ToString(CultureInfo.InvariantCulture),
+                line.PurchasedQuantity == 0 ? "—" : Money.Format(line.LineTotalMinor / line.PurchasedQuantity, cur),
                 Money.Format(line.UnitCostMinor, cur));
         }
 

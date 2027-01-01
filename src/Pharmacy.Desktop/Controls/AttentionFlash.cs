@@ -1,19 +1,19 @@
-using System.Runtime.CompilerServices;
 using Pharmacy.Desktop.Theme;
 
 namespace Pharmacy.Desktop.Controls;
 
 /// <summary>
-/// Blinks the row or the figure that a notification or a search result leads to, after scrolling to it. The row stays
-/// selected afterwards. With Windows animations turned off the mark is steady for the same time instead of blinking.
+/// Marks the row or the figure that a notification or a search result leads to, after scrolling to it. The mark is
+/// steady, then fades out, and the row stays selected. With Windows animations turned off it ends without fading.
 /// </summary>
 public static class AttentionFlash
 {
-    private const int StepMilliseconds = 280;
-    /// <summary>On and off in turn, so three blinks.</summary>
-    private const int Steps = 6;
+    private const int StepMilliseconds = 100;
+    private const int HoldSteps = 45;
+    private const int FadeSteps = 8;
 
-    private static readonly ConditionalWeakTable<Control, Flash> Running = new();
+    /// <summary>Only the latest record is marked, so notifications opened one after another are not mixed up.</summary>
+    [ThreadStatic] private static Flash? _running;
 
     /// <summary>What was marked last on this thread, with the first row index or -1.</summary>
     [ThreadStatic] private static (Control Target, int Row)? _last;
@@ -48,9 +48,8 @@ public static class AttentionFlash
 
     private static void Start(Control target, List<DataGridViewRow> rows, int row)
     {
-        if (Running.TryGetValue(target, out var earlier))
-            earlier.Dispose();
-        Running.AddOrUpdate(target, new Flash(target, rows));
+        _running?.Dispose();
+        _running = new Flash(target, rows);
         _last = (target, row);
     }
 
@@ -60,9 +59,10 @@ public static class AttentionFlash
         private readonly List<DataGridViewRow> _rows;
         private readonly Color _back;
         private readonly System.Windows.Forms.Timer _timer = new() { Interval = StepMilliseconds };
-        private readonly bool _steady = !SystemInformation.UIEffectsEnabled;
+        private readonly int _steps = HoldSteps + (SystemInformation.UIEffectsEnabled ? FadeSteps : 0);
         private int _step;
-        private bool _on = true;
+        /// <summary>1 while the mark is steady, down to 0 when it is gone.</summary>
+        private float _strength = 1;
         private bool _ended;
 
         public Flash(Control target, List<DataGridViewRow> rows)
@@ -82,35 +82,43 @@ public static class AttentionFlash
         private void Next()
         {
             // The page may have been laid out again since the start, once its rows had their height.
-            if (_step == 0)
+            if (_step == 2)
                 Reveal();
-            if (++_step >= Steps)
+            if (++_step >= _steps)
             {
                 Dispose();
                 return;
             }
-            _on = _steady || _step % 2 == 0;
+            if (_step <= HoldSteps)
+                return;
+            _strength = 1 - (_step - HoldSteps) / (float)FadeSteps;
             Apply();
         }
 
         private void Apply()
         {
             if (_target is Label)
-                _target.BackColor = _on ? AppTheme.PrimaryLight : _back;
+                _target.BackColor = Mix(_back, AppTheme.PrimaryLight, _strength);
             else
                 _target.Invalidate();
+        }
+
+        private static Color Mix(Color from, Color to, float share)
+        {
+            int Part(int a, int b) => (int)Math.Round(a + (b - a) * share);
+            return share <= 0 ? from : Color.FromArgb(Part(from.R, to.R), Part(from.G, to.G), Part(from.B, to.B));
         }
 
         private void PaintRow(object? sender, DataGridViewRowPostPaintEventArgs e)
         {
             var grid = (DataGridView)sender!;
-            if (!_on || !_rows.Contains(grid.Rows[e.RowIndex]))
+            if (_strength <= 0 || !_rows.Contains(grid.Rows[e.RowIndex]))
                 return;
             var area = Rectangle.Intersect(e.RowBounds, grid.DisplayRectangle);
             if (area.Width < 4 || area.Height < 4)
                 return;
-            using var fill = new SolidBrush(Color.FromArgb(70, AppTheme.Primary));
-            using var edge = new Pen(AppTheme.PrimaryDark, 2);
+            using var fill = new SolidBrush(Color.FromArgb((int)(70 * _strength), AppTheme.Primary));
+            using var edge = new Pen(Color.FromArgb((int)(255 * _strength), AppTheme.PrimaryDark), 2);
             e.Graphics.FillRectangle(fill, area);
             e.Graphics.DrawRectangle(edge, area.X + 1, area.Y + 1, area.Width - 3, area.Height - 3);
         }
@@ -146,7 +154,9 @@ public static class AttentionFlash
             _target.Disposed -= OnTargetDisposed;
             if (_target is DataGridView grid)
                 grid.RowPostPaint -= PaintRow;
-            _on = false;
+            _strength = 0;
+            if (_running == this)
+                _running = null;
             if (!_target.IsDisposed)
                 Apply();
         }

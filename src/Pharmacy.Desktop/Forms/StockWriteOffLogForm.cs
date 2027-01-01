@@ -59,7 +59,7 @@ public sealed class StockWriteOffLogForm : KryptonForm
         PopupStyle.AutoHeight(_lblSummary);
 
         _btnPrint = PopupStyle.Button("طباعة", () => ReportExportHelper.PrintLog(this, _grid, _pager!, "سجل الإتلاف",
-            $"الفترة {_period!.Period.Describe()} - {_services.CurrentSettings.PharmacyName}", PopupStyle.Plain(_lblSummary.Text), _services.PrintContext));
+            $"الفترة {_period!.Period.Describe()} - {_services.CurrentSettings.PharmacyName}", _services.PrintContext));
         _period = new DateRangeFilter("الكل", _btnPrint);
         _period.SetStart(_all.Select(r => r.OccurredAtUtc));
         _period.RangeChanged += (_, _) => ShowRows();

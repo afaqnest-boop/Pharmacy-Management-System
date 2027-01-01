@@ -1,6 +1,7 @@
 using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Notifications;
 using Pharmacy.Desktop.Controls;
 using Pharmacy.Desktop.Forms;
 using Pharmacy.Desktop.Printing;
@@ -176,6 +177,40 @@ public sealed class CashierShiftUiTests
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────
+
+    [Fact]
+    public void HandoverNotification_MarksItsOwnVoucher_UntilItIsDecided()
+    {
+        Run((services, admin, cashier) =>
+        {
+            GiveFloat(services, admin, 200);
+            var shift = services.CashierShifts.OpenShift(cashier, "s");
+            shift = services.CashierShifts.CloseShift(new ShiftCloseRequest
+            {
+                ShiftId = shift.Id, ActingUserId = cashier.Id,
+                Lines = shift.Boxes.Select(b => new ShiftCountLine { BoxId = b.BoxId, CountedMinor = b.ExpectedMinor }).ToList()
+            });
+            using var main = Show(services);
+            var messages = new List<string>();
+            main.SearchMessageForTests = messages.Add;
+            var notice = new Notification { Id = "n", Type = NotificationTypes.HandoverPending, EntityId = shift.Handover!.Id, IsRead = true };
+
+            AttentionFlash.LastForTests = null;
+            main.OpenNotificationForTests(notice);
+            Assert.IsType<CashierBoxesControl>(main.ScreenForTests);
+            var (target, row) = AttentionFlash.LastForTests!.Value;
+            var marked = Assert.IsAssignableFrom<DataGridView>(target).Rows[row];
+            Assert.True(marked.Selected);
+            Assert.Equal(shift.Handover.Id, Assert.IsType<CashierShift>(marked.Tag).Handover!.Id);
+            Assert.Empty(messages);
+
+            services.CashierShifts.Approve(new HandoverApproveRequest { HandoverId = shift.Handover.Id, ActingUserId = admin.Id });
+            AttentionFlash.LastForTests = null;
+            main.OpenNotificationForTests(notice);
+            Assert.Null(AttentionFlash.LastForTests);
+            Assert.Single(messages);
+        });
+    }
 
     private static void GiveFloat(AppServices services, User admin, decimal amount) => services.CashierShifts.MoveFloat(new CashierFloatRequest
     {

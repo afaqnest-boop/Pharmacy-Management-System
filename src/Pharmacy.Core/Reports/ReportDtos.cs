@@ -65,16 +65,96 @@ public sealed class PurchaseReportRow
     public string SupplierInvoiceRef { get; set; } = string.Empty;
     public string? RecordedByCode { get; set; }
     public string RecordedByName { get; set; } = string.Empty;
+    /// <summary>All units received, free ones included.</summary>
     public int TotalUnits { get; set; }
+    public int FreeUnits { get; set; }
+    public int PurchasedUnits => TotalUnits - FreeUnits;
     public long SubtotalMinor { get; set; }
     public long DiscountMinor { get; set; }
     public long TotalCostMinor { get; set; }
 }
 
+/// <summary>
+/// Purchases of a period with the supplier's free goods apart from what was paid for. Lines belong to the day of their
+/// invoice and are net of what was returned since, so a corrected or cancelled invoice is not counted twice.
+/// </summary>
+public sealed class SupplierBonusReport
+{
+    public long PurchasedUnits { get; set; }
+    public long FreeUnits { get; set; }
+    public long PurchaseValueMinor { get; set; }
+    public long BonusValueMinor { get; set; }
+    /// <summary>Money that went to suppliers in the period, whatever invoice it was for, less what they gave back.</summary>
+    public long PaidToSuppliersMinor { get; set; }
+    public List<BonusMedicineRow> Medicines { get; set; } = [];
+    public List<BonusSupplierRow> Suppliers { get; set; } = [];
+    public List<BonusLineRow> Lines { get; set; } = [];
+}
+
+public abstract class BonusQuantities
+{
+    public long PurchasedUnits { get; set; }
+    public long FreeUnits { get; set; }
+    public long ReceivedUnits => PurchasedUnits + FreeUnits;
+    /// <summary>Cost of the purchased units after the invoice discount. The free ones add nothing to it.</summary>
+    public long PurchaseValueMinor { get; set; }
+    /// <summary>What the free units would have cost at the purchase price.</summary>
+    public long BonusValueMinor { get; set; }
+    /// <summary>Price paid per purchased unit.</summary>
+    public long PurchasePriceMinor => PurchasedUnits == 0 ? 0 : PurchaseValueMinor / PurchasedUnits;
+    /// <summary>Real cost per unit once the free units share it.</summary>
+    public long EffectiveCostMinor => ReceivedUnits == 0 ? 0 : PurchaseValueMinor / ReceivedUnits;
+}
+
+public sealed class BonusMedicineRow : BonusQuantities
+{
+    public string MedicineId { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
+    public string ArabicName { get; set; } = string.Empty;
+    /// <summary>Sales of the medicine in the same period, net of returns, at the cost of the batches they came from.</summary>
+    public long SoldUnits { get; set; }
+    public long RevenueMinor { get; set; }
+    public long CostOfSoldMinor { get; set; }
+    public long ProfitMinor => RevenueMinor - CostOfSoldMinor;
+}
+
+public sealed class BonusSupplierRow : BonusQuantities
+{
+    public string? SupplierId { get; set; }
+    public string? SupplierCode { get; set; }
+    public string SupplierName { get; set; } = string.Empty;
+    public int BonusInvoiceCount { get; set; }
+}
+
+public sealed class BonusLineRow : BonusQuantities
+{
+    public string PurchaseId { get; set; } = string.Empty;
+    public string InvoiceNumber { get; set; } = string.Empty;
+    public string PurchaseDateUtc { get; set; } = string.Empty;
+    public string? SupplierId { get; set; }
+    public string? SupplierCode { get; set; }
+    public string SupplierName { get; set; } = string.Empty;
+    public string MedicineId { get; set; } = string.Empty;
+    public string MedicineCode { get; set; } = string.Empty;
+    public string MedicineName { get; set; } = string.Empty;
+    public string? BatchId { get; set; }
+    public string BatchNumber { get; set; } = string.Empty;
+    public string ExpiryDate { get; set; } = string.Empty;
+    /// <summary>Sent back to the supplier since, free units included. The other quantities are what was kept.</summary>
+    public long ReturnedUnits { get; set; }
+    public long ReturnedFreeUnits { get; set; }
+    public long DeliveredUnits => ReceivedUnits + ReturnedUnits;
+    public long DeliveredFreeUnits => FreeUnits + ReturnedFreeUnits;
+    /// <summary>Cost per unit the goods entered the stock with, free units sharing it.</summary>
+    public long StockUnitCostMinor { get; set; }
+}
+
 public sealed class PurchasesReportSummary
 {
     public int InvoiceCount { get; set; }
+    /// <summary>All units received, free ones included.</summary>
     public int TotalUnitsPurchased { get; set; }
+    public int TotalFreeUnits { get; set; }
     public long TotalPurchasesMinor { get; set; }
     public long TotalDiscountsMinor { get; set; }
     public int ReturnCount { get; set; }

@@ -44,6 +44,8 @@ public sealed class PurchaseReturnForm : KryptonForm
     private bool _posted;
     private GridPagerBar _pager = null!;
     private readonly Dictionary<string, int> _qtyByItem = new(StringComparer.Ordinal);
+    /// <summary>Free units going back. The supplier owes nothing for them, so they leave the stock without a value.</summary>
+    private readonly Dictionary<string, int> _freeByItem = new(StringComparer.Ordinal);
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string ClientRequestId => _clientRequestId;
@@ -164,10 +166,14 @@ public sealed class PurchaseReturnForm : KryptonForm
         AddColumn("Medicine", "الصنف", readOnly: true);
         AddColumn("Batch", "التشغيلة", readOnly: true);
         AddColumn("Expiry", "الصلاحية", readOnly: true);
-        AddColumn("Purchased", "الكمية", readOnly: true);
+        var hasFree = _workspace?.Lines.Any(line => line.FreeQuantity > 0) == true;
+        AddColumn("Purchased", hasFree ? "الكمية المشتراة" : "الكمية", readOnly: true);
+        AddColumn("Free", "المجاني", readOnly: true);
         AddColumn("Returnable", "القابل للإرجاع", readOnly: true);
-        AddColumn("Qty", "كمية المرتجع", readOnly: false);
+        AddColumn("Qty", hasFree ? "مرتجع المشترى" : "كمية المرتجع", readOnly: false);
+        AddColumn("FreeQty", "مرتجع المجاني", readOnly: false);
         AddColumn("Note", "سبب المنع", readOnly: true);
+        _grid.Columns["Free"]!.Visible = _grid.Columns["FreeQty"]!.Visible = hasFree;
         _grid.Columns["Note"]!.Visible = _workspace?.Lines.Any(line => !line.ProvenanceEstablished) == true;
         _grid.DataError += (_, e) => e.ThrowException = false;
         _grid.CellEndEdit += (_, _) => RefreshPreview();
@@ -315,6 +321,15 @@ public sealed class PurchaseReturnForm : KryptonForm
         RefreshPreview();
     }
 
+    public void SetReturnFreeQuantity(int lineIndex, int quantity)
+    {
+        if (_workspace is null || lineIndex < 0 || lineIndex >= _workspace.Lines.Count) return;
+        _freeByItem[_workspace.Lines[lineIndex].PurchaseItemId] = quantity;
+        _pager.JumpToIndex(lineIndex);
+        RenderLines();
+        RefreshPreview();
+    }
+
     private void LoadLines()
     {
         if (_workspace is null) return;
@@ -338,8 +353,12 @@ public sealed class PurchaseReturnForm : KryptonForm
                 line.BatchNumber ?? "—",
                 line.ExpiryDate ?? "—",
                 line.PurchasedQuantity.ToString(CultureInfo.InvariantCulture),
-                line.ReturnableQuantity.ToString(CultureInfo.InvariantCulture),
+                line.FreeQuantity.ToString(CultureInfo.InvariantCulture),
+                line.ReturnableFreeQuantity > 0
+                    ? $"\u200F{line.ReturnableQuantity} (المجاني حتى {line.ReturnableFreeQuantity})"
+                    : line.ReturnableQuantity.ToString(CultureInfo.InvariantCulture),
                 qty.ToString(CultureInfo.InvariantCulture),
+                _freeByItem.GetValueOrDefault(line.PurchaseItemId).ToString(CultureInfo.InvariantCulture),
                 note);
             _grid.Rows[^1].Tag = line.PurchaseItemId;
         }
@@ -350,12 +369,14 @@ public sealed class PurchaseReturnForm : KryptonForm
         foreach (DataGridViewRow row in _grid.Rows)
         {
             if (row.IsNewRow || row.Tag is not string id) continue;
-            var text = Convert.ToString(row.Cells["Qty"].Value, CultureInfo.InvariantCulture);
-            if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var qty))
-                qty = 0;
-            _qtyByItem[id] = qty;
+            _qtyByItem[id] = Entered(row, "Qty");
+            _freeByItem[id] = Entered(row, "FreeQty");
         }
     }
+
+    private static int Entered(DataGridViewRow row, string column) =>
+        int.TryParse(Convert.ToString(row.Cells[column].Value, CultureInfo.InvariantCulture),
+            NumberStyles.Integer, CultureInfo.InvariantCulture, out var quantity) ? quantity : 0;
 
     private void RefreshPreview()
     {
@@ -546,9 +567,11 @@ public sealed class PurchaseReturnForm : KryptonForm
         {
             PurchaseItemId = line.PurchaseItemId,
             PurchasedQuantity = line.PurchasedQuantity,
+            FreeQuantity = line.FreeQuantity,
             LineTotalMinor = line.LineTotalMinor,
             UnitCostMinor = line.UnitCostMinor,
             PreviouslyReturnedQuantity = line.PreviouslyReturnedQuantity,
+            PreviouslyReturnedFreeQuantity = line.PreviouslyReturnedFreeQuantity,
             PreviouslyReturnedValueMinor = line.PreviouslyReturnedValueMinor,
             ProvenanceEstablished = line.ProvenanceEstablished,
             BatchQuantityRemaining = line.ReturnableQuantity
@@ -566,12 +589,13 @@ public sealed class PurchaseReturnForm : KryptonForm
                 requests.Add(new PurchaseReturnQuantityRequest
                 {
                     PurchaseItemId = line.PurchaseItemId,
-                    Quantity = _qtyByItem.GetValueOrDefault(line.PurchaseItemId)
+                    Quantity = _qtyByItem.GetValueOrDefault(line.PurchaseItemId),
+                    FreeQuantity = _freeByItem.GetValueOrDefault(line.PurchaseItemId)
                 });
             }
         }
 
-        return requests.Where(request => request.Quantity > 0).ToList();
+        return requests.Where(request => request.Quantity > 0 || request.FreeQuantity > 0).ToList();
     }
 
     private static string? MethodCode(int index) => index switch

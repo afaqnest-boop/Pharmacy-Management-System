@@ -1,5 +1,6 @@
 using System.Globalization;
 using Krypton.Toolkit;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
 using Pharmacy.Core.Inventory;
@@ -89,6 +90,9 @@ public sealed partial class PurchasesControl
             ClearComposite();
             _numQty.Value = ClampTo(_numQty, item.Quantity);
         }
+        var free = item.FreeQuantity * item.FreeUnitFactor;
+        _numFree.Value = ClampTo(_numFree, free / factor);
+        _exactFreeBase = free % factor == 0 ? null : free;
         SetAmount(_numUnitCost, item.UnitCostMinor);
         SetAmount(_numSalePrice, item.UnitSalePriceMinor);
         _txtBatchNumber.Text = item.BatchNumber;
@@ -96,11 +100,15 @@ public sealed partial class PurchasesControl
             _dtExpiry.Value = expiry;
         _editingLine = item;
         ShowLineEditState();
+        UpdateEntryStatus();
     }
 
     private void EndLineEdit()
     {
         _editingLine = null;
+        // An offer belongs to one line; carried over, it would stock goods that never came.
+        _exactFreeBase = null;
+        _numFree.Value = 0;
         ShowLineEditState();
     }
 
@@ -173,6 +181,9 @@ public sealed partial class PurchasesControl
                 BatchNumber = line.Item.BatchNumber,
                 ExpiryDate = line.Item.ExpiryDate,
                 Quantity = line.Item.Quantity,
+                FreeQuantity = line.Item.FreeQuantity,
+                FreeUnitFactor = line.Item.FreeUnitFactor,
+                BaseUnitName = CorrectionMedicine(line.Item.MedicineId).BaseUnitName,
                 UnitCostMinor = line.Item.UnitCostMinor,
                 UnitSalePriceMinor = line.Item.UnitSalePriceMinor,
                 PackagingUnitNameAr = line.Item.PackagingUnitNameAr ?? line.PriceUnitName,
