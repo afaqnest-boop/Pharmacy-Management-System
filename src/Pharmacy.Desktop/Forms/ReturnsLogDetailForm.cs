@@ -89,7 +89,7 @@ public sealed class ReturnsLogDetailForm : KryptonForm
             Padding = new Padding(16, 10, 16, 10),
             RightToLeft = RightToLeft.No
         };
-        var print = new KryptonButton { Text = "طباعة السند" };
+        var print = new KryptonButton { Text = "طباعة السند" }.AsPrint();
         var close = new KryptonButton { Text = "إغلاق" };
         AppTheme.StylePrimaryButton(print, 10.5f);
         AppTheme.StyleSecondaryButton(close, 10.5f);

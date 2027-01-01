@@ -94,14 +94,14 @@ public sealed class SensitiveScreenAccessUiTests
         {
             using var editor = new UserEditorForm(services);
             editor.SetRoleForTests(UserRoles.Cashier);
-            foreach (var key in Sensitive)
+            foreach (var key in new[] { AppNavKeys.Settings, AppNavKeys.Users })
             {
                 Assert.False(editor.IsTabEnabled(key));
                 Assert.False(editor.IsTabChecked(key));
             }
             Assert.True(editor.IsTabEnabled(AppNavKeys.Pos));
             // The manager grants these on purpose; notifications can be granted or taken away like a tab.
-            foreach (var key in new[] { AppNavKeys.Inventory, AppNavKeys.InventoryCount })
+            foreach (var key in new[] { AppNavKeys.Inventory, AppNavKeys.InventoryCount, AppNavKeys.Accounting, AppNavKeys.Reports, AppNavKeys.InventoryReports, AppNavKeys.CashierBoxes })
             {
                 Assert.True(editor.IsTabEnabled(key));
                 Assert.False(editor.IsTabChecked(key));
@@ -151,6 +151,36 @@ public sealed class SensitiveScreenAccessUiTests
             var noUsers = Assert.Single(services.Users.GetAll(), u => u.Username == "admin-nousers");
             Assert.True(services.Users.CanOpenScreen(noUsers.Id, AppNavKeys.Settings));
             Assert.False(services.Users.CanOpenScreen(noUsers.Id, AppNavKeys.Users));
+        });
+    }
+
+    [Fact]
+    public void GrantedScreens_OpenFromTheEditor_ForEveryRole()
+    {
+        Run(services =>
+        {
+            var admin = services.CurrentUser!;
+            string[] granted = [AppNavKeys.Accounting, AppNavKeys.Reports, AppNavKeys.InventoryReports, AppNavKeys.CashierBoxes];
+            foreach (var (role, _) in UserRoles.All.Where(r => r.Key != UserRoles.Admin))
+            {
+                services.CurrentUser = admin;
+                using (var editor = new UserEditorForm(services))
+                {
+                    editor.SetRoleForTests(role);
+                    foreach (var key in granted)
+                        editor.SetTabChecked(key, true);
+                    editor.SetFieldsForTests("g-" + role, "موظف", "1234");
+                    editor.SaveForTests();
+                }
+                services.CurrentUser = services.Users.Authenticate("g-" + role, "1234");
+                using var main = Show(services);
+                foreach (var key in granted)
+                {
+                    main.NavigateTo(key);
+                    Application.DoEvents();
+                    Assert.True(key == main.ActiveScreenForTests, $"{role} {key}");
+                }
+            }
         });
     }
 

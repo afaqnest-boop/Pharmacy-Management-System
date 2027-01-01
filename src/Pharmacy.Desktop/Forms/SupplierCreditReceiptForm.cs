@@ -25,6 +25,7 @@ public sealed class SupplierCreditReceiptForm : KryptonForm
     private readonly KryptonButton _btnCancel = new() { Text = "إلغاء" };
     private readonly TableLayoutPanel _body;
     private readonly Label _lblAmount;
+    private readonly TableLayoutPanel _exchangeRow;
     private readonly Label _lblRate;
     private readonly Label _lblReceived;
     private readonly Panel _footer;
@@ -76,8 +77,33 @@ public sealed class SupplierCreditReceiptForm : KryptonForm
         Field("طريقة الاستلام", _cmbMethod);
         Field("الحساب الذي يدخله المبلغ", _cmbAccount);
         AddRow(_lblIssue);
-        _lblRate = Field("", _exchange.Rate);
-        _lblReceived = Field("", _exchange.Converted);
+        // Side by side, so the window still fits a small screen.
+        (_lblRate, _lblReceived) = (Caption(""), Caption(""));
+        _exchangeRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 2,
+            AutoSize = true,
+            BackColor = Color.White,
+            Margin = Padding.Empty,
+            RightToLeft = RightToLeft.No,
+            Visible = false
+        };
+        _exchangeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        _exchangeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        _exchangeRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _exchangeRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        foreach (var (label, box, column) in new[] { (_lblRate, _exchange.Rate, 1), (_lblReceived, _exchange.Converted, 0) })
+        {
+            var gap = column == 1 ? 12 : 0;
+            StyleInput(box);
+            label.Margin = new Padding(gap, 0, 0, 0);
+            box.Margin = new Padding(gap, 4, 0, 10);
+            _exchangeRow.Controls.Add(label, column, 0);
+            _exchangeRow.Controls.Add(box, column, 1);
+        }
+        AddRow(_exchangeRow);
         Field("ملاحظات (اختياري)", _txtNotes);
         // Takes the spare height, which the last box would otherwise stretch into.
         AddRow(new Panel { Height = 1, Margin = Padding.Empty, BackColor = Color.White });
@@ -170,11 +196,11 @@ public sealed class SupplierCreditReceiptForm : KryptonForm
         _exchange.Bind(Credit?.CurrencyCode, account is null ? Credit?.CurrencyCode : account.CurrencyCode);
         _exchange.SetAmount(Money.FromDecimal(_numAmount.Value));
         var needed = _exchange.Needed;
-        _lblRate.Visible = _exchange.Rate.Visible = _lblReceived.Visible = _exchange.Converted.Visible = needed;
+        _exchangeRow.Visible = needed;
         if (needed)
         {
-            _lblRate.Text = _exchange.RateCaption;
-            _lblReceived.Text = PopupStyle.Rtl($"المبلغ الداخل إلى الحساب ({_exchange.ToSymbol})");
+            _lblRate.Text = PopupStyle.Rtl($"سعر 1 {_exchange.RateUnit}");
+            _lblReceived.Text = PopupStyle.Rtl($"يدخل إلى الحساب ({_exchange.ToSymbol})");
         }
         FitHeight();
     }
@@ -232,12 +258,17 @@ public sealed class SupplierCreditReceiptForm : KryptonForm
     {
         var label = Caption(caption);
         AddRow(label);
+        StyleInput(input);
+        AddRow(input);
+        return label;
+    }
+
+    private static void StyleInput(Control input)
+    {
         input.Dock = DockStyle.Fill;
         input.Height = AppTheme.InputHeight();
         input.MinimumSize = new Size(0, AppTheme.InputHeight());
         input.Margin = new Padding(0, 4, 0, 10);
-        AddRow(input);
-        return label;
     }
 
     private static Label Caption(string text)

@@ -30,6 +30,7 @@ public sealed class CashCountForm : KryptonForm
     private readonly Label _cap100 = DenomCaption("100");
     private readonly KryptonButton _save = new() { Text = "حفظ العد" };
     private readonly KryptonButton _approve = new() { Text = "اعتماد التسوية" };
+    private readonly KryptonButton _cancel = new() { Text = "إلغاء" };
     private readonly Panel _body = new();
     private readonly Panel _footer = new();
     private readonly int _capH;
@@ -90,6 +91,7 @@ public sealed class CashCountForm : KryptonForm
         _n500.ValueChanged += Recalc;
         _n200.ValueChanged += Recalc;
         _n100.ValueChanged += Recalc;
+        _counted.ValueChanged += (_, _) => OfferEnter();
 
         _body.Dock = DockStyle.Fill;
         _body.BackColor = Color.White;
@@ -126,6 +128,10 @@ public sealed class CashCountForm : KryptonForm
         _approve.Enabled = false;
         _footer.Controls.Add(_approve);
         _footer.Controls.Add(_save);
+        AppTheme.StyleSecondaryButton(_cancel, 10.5f);
+        SizeButton(_cancel, btnH, 110);
+        _cancel.DialogResult = DialogResult.Cancel;
+        _footer.Controls.Add(_cancel);
         _footer.Resize += (_, _) => LayoutFooter(btnH);
         _footer.Paint += (_, e) =>
         {
@@ -136,12 +142,15 @@ public sealed class CashCountForm : KryptonForm
         var host = AppTheme.ClientHost(this);
         host.Controls.Add(_body);
         host.Controls.Add(_footer);
+        CancelButton = _cancel;
 
         ShowBox();
 
         var needed = 16 + (_capH * 2) + 16 + _capH + 8 + _capH + 6 + _inputH + 18 + _capH + 6 + _inputH + 16 + _footer.Height + 56
             + (_foreignBoxes.Count > 0 ? _capH + 6 + _inputH + 14 : 0);
-        ClientSize = new Size(560, Math.Max(460, needed));
+        // Wide enough for the three buttons side by side.
+        var buttons = _footer.Padding.Horizontal + _save.Width + _approve.Width + _cancel.Width + 24;
+        ClientSize = new Size(Math.Max(560, buttons), Math.Max(460, needed));
 
         Shown += (_, _) =>
         {
@@ -150,6 +159,7 @@ public sealed class CashCountForm : KryptonForm
                 label.UseCompatibleTextRendering = false;
             SizeButton(_save, btnH, 140);
             SizeButton(_approve, btnH, 160);
+            SizeButton(_cancel, btnH, 110);
             LayoutBody();
             LayoutFooter(btnH);
             _n1000.Focus();
@@ -171,6 +181,7 @@ public sealed class CashCountForm : KryptonForm
         _countedCap.Text = PopupStyle.Rtl($"المبلغ المعدود ({Symbol})");
         _reconciliationId = null;
         _approve.Enabled = false;
+        OfferEnter();
         _expected.Text = PopupStyle.Rtl("الرصيد الدفتري الحالي: "
             + Money.Format(foreign?.ForeignBalanceMinor ?? _services.Cashbox.GetSnapshot().CurrentBalanceMinor, Symbol));
         LayoutBody();
@@ -238,6 +249,7 @@ public sealed class CashCountForm : KryptonForm
         var right = _footer.ClientSize.Width - _footer.Padding.Right;
         _save.SetBounds(right - _save.Width, y, _save.Width, btnH);
         _approve.SetBounds(_save.Left - gap - _approve.Width, y, _approve.Width, btnH);
+        _cancel.SetBounds(_footer.Padding.Left, y, _cancel.Width, btnH);
     }
 
     private static KryptonNumericUpDown Num() => new() { Maximum = 100000 };
@@ -271,10 +283,15 @@ public sealed class CashCountForm : KryptonForm
         btn.Size = new Size(width, height);
     }
 
+    /// <summary>Enter saves a count once. Closing the day cannot be undone, so that one is always pressed by hand.</summary>
+    private void OfferEnter() => AcceptButton = _dayClose ? null : _save;
+
     private void Save()
     {
         try
         {
+            // Enter leaves the cursor in its box: reading the notes first adds the last one typed to the total.
+            _ = _n1000.Value + _n500.Value + _n200.Value + _n100.Value;
             var record = _services.Cashbox.RecordCount(new CashCountRequest
             {
                 CountedMinor = Money.FromDecimal(_counted.Value),
@@ -287,6 +304,7 @@ public sealed class CashCountForm : KryptonForm
             });
             _reconciliationId = record.Id;
             LastCount = record;
+            AcceptButton = null;
             var rcPrefix = string.IsNullOrWhiteSpace(record.ReconciliationNumber)
                 ? ""
                 : $"سند المطابقة: {record.ReconciliationNumber} · ";

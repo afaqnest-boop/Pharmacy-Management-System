@@ -1,7 +1,11 @@
 using Microsoft.Data.Sqlite;
+using Pharmacy.Core.Accounting;
 using Pharmacy.Core.Common;
 using Pharmacy.Core.Entities;
+using Pharmacy.Core.Sales;
+using Pharmacy.Data.Accounting;
 using Pharmacy.Data.Database;
+using Pharmacy.Data.Repositories;
 using Xunit;
 
 namespace Pharmacy.Tests;
@@ -9,7 +13,7 @@ namespace Pharmacy.Tests;
 public sealed class BatchIdentityAndCostTests
 {
     [Fact]
-    public void RepeatedPurchase_MergesBatch_AndKeepsCostOfStockAlreadyRemaining()
+    public void RepeatedPurchase_MergesBatch_AndAveragesTheCost()
     {
         using var fx = new TestDatabaseFixture();
         var admin = fx.Users.Authenticate("admin", "1234")!;
@@ -25,7 +29,9 @@ public sealed class BatchIdentityAndCostTests
         Assert.Equal(first.Items[0].BatchId, batch.Id);
         Assert.Equal(second.Items[0].BatchId, batch.Id);
         Assert.Equal(7, batch.QuantityRemaining);
-        Assert.Equal(Money.FromDecimal(70m), batch.UnitCostMinor);
+        var average = Money.FromDecimal(4 * 70m + 3 * 90m) / 7;
+        Assert.Equal(average, batch.UnitCostMinor);
+        AssertStockMatchesLedger(fx);
         Assert.Equal(Money.FromDecimal(70m), first.Items[0].UnitCostMinor);
         Assert.Equal(Money.FromDecimal(90m), second.Items[0].UnitCostMinor);
         Assert.Equal(Money.FromDecimal(4 * 70m), first.TotalCostMinor);
@@ -40,9 +46,163 @@ public sealed class BatchIdentityAndCostTests
             PaidAmountMinor = Money.FromDecimal(240m),
             Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 2, UnitPriceMinor = Money.FromDecimal(120m) }]
         });
-        Assert.Equal(Money.FromDecimal(70m), sale.Items.Single().UnitCostMinor);
+        Assert.Equal(average, sale.Items.Single().UnitCostMinor);
         Assert.Equal(5, fx.Medicines.GetBatchesForMedicine(med.Id).Single().QuantityRemaining);
     }
+
+    [Fact]
+    public void MergedBatch_SoldOut_LeavesNoStockValue_AndTheRealProfit()
+    {
+        using var fx = new TestDatabaseFixture();
+        var (med, expiry, supplier) = TwoPrices(fx, 10, 100, 10, 120);
+        Assert.Equal(110, Assert.Single(fx.Medicines.GetBatchesForMedicine(med.Id)).UnitCostMinor);
+
+        Sell(fx, med.Id, 20);
+        Assert.Equal(0, Ledger(fx, AccountCodes.Inventory));
+        Assert.Equal(2_200, Ledger(fx, AccountCodes.Cogs));
+        var income = new AccountingReportRepository(fx.Factory).GetIncomeStatement(DateTime.Today, DateTime.Today);
+        Assert.Equal(800, income.NetProfitMinor);
+    }
+
+    [Theory]
+    [InlineData(10, 100, 5, 101)]
+    [InlineData(1_000, 100, 1, 7)]
+    [InlineData(3, 70, 4, 0)]
+    public void MergedBatch_UnevenAverage_KeepsStockEqualToTheLedger(int firstQty, long firstCost, int secondQty, long secondCost)
+    {
+        using var fx = new TestDatabaseFixture();
+        TwoPrices(fx, firstQty, firstCost, secondQty, secondCost);
+        AssertStockMatchesLedger(fx);
+    }
+
+    [Theory]
+    [InlineData("void")]
+    [InlineData("return")]
+    [InlineData("quick")]
+    public void UnitsSoldBeforeTheMerge_ComeBackAtTheCostTheyLeftWith(string way)
+    {
+        using var fx = new TestDatabaseFixture();
+        var (med, expiry, supplier) = TwoPrices(fx, 10, 100, 0, 0);
+        var customer = fx.SaveCustomer(new Customer { Name = "عميل" });
+        var sale = Sell(fx, med.Id, 5, way == "void" ? customer.Id : null);
+        Purchase(fx, fx.Admin.Id, supplier, med.Id, "LOT-M", expiry, 5, 120);
+        Assert.Equal(110, Assert.Single(fx.Medicines.GetBatchesForMedicine(med.Id)).UnitCostMinor);
+
+        if (way == "void")
+            fx.Sales.VoidSale(sale.Id, "خطأ", fx.Admin.Id);
+        else if (way == "return")
+            fx.Sales.PostSaleReturn(new SaleReturnRequest
+            {
+                SaleId = sale.Id, ActingUserId = fx.Admin.Id, ClientRequestId = "r", Reason = "مرتجع", RefundMethod = PaymentMethods.Cash,
+                Lines = [new SaleReturnQuantityRequest { SaleItemId = sale.Items[0].Id, ResellableQuantity = 5 }]
+            });
+        else
+            fx.Sales.PostQuickSaleReturn(new QuickSaleReturnRequest
+            {
+                ActingUserId = fx.Admin.Id, ClientRequestId = "q", Reason = "مرتجع", RefundMethod = PaymentMethods.Cash,
+                Lines = [new QuickSaleReturnMedicineRequest { MedicineId = med.Id, ResellableQuantity = 5 }]
+            });
+        // 15 units that cost 1,600: 106 each, and the 10 that no unit can carry is an expense.
+        var batch = Assert.Single(fx.Medicines.GetBatchesForMedicine(med.Id));
+        Assert.Equal((15, 106L), (batch.QuantityRemaining, batch.UnitCostMinor));
+        Assert.Equal(10, Ledger(fx, AccountCodes.Cogs));
+        AssertStockMatchesLedger(fx);
+    }
+
+    [Fact]
+    public void CountFinishedAfterAMerge_UsesTheCurrentCost()
+    {
+        using var fx = new TestDatabaseFixture();
+        var (med, expiry, supplier) = TwoPrices(fx, 10, 100, 0, 0);
+        var counts = new InventoryCountRepository(fx.Factory, fx.UnitOfWork);
+        var session = counts.Start(new InventoryCountStartRequest { Name = "جرد", CreatedByUserId = fx.Admin.Id });
+        Purchase(fx, fx.Admin.Id, supplier, med.Id, "LOT-M", expiry, 10, 120);
+        counts.ArmLine(session.Id, session.Lines[0].Id, fx.Admin.Id);
+        Assert.True(counts.AcceptLineEdit(session.Id, session.Lines[0].Id, 18, null, fx.Admin.Id).Accepted);
+        counts.Complete(session.Id, fx.Admin.Id);
+        Assert.Equal(18 * 110, Ledger(fx, AccountCodes.Inventory));
+        AssertStockMatchesLedger(fx);
+    }
+
+    [Fact]
+    public void SupplierDiscount_LowersTheCost_AndBecomesProfitOnlyWhenSold()
+    {
+        using var fx = new TestDatabaseFixture();
+        var purchase = Discounted(fx, 300, ("أ", 10, 60), ("ب", 4, 100));
+        var costs = purchase.Items.Select(i => i.UnitCostMinor).ToList();
+        Assert.Equal([42L, 70L], costs);
+        Assert.Equal((700, 300), (purchase.TotalCostMinor, purchase.DiscountMinor));
+        Assert.Equal(700, Ledger(fx, AccountCodes.Inventory));
+        Assert.Equal(0, Profit(fx));
+        AssertStockMatchesLedger(fx);
+
+        Sell(fx, purchase.Items[0].MedicineId, 10);
+        Assert.Equal(1_500 - 420, Profit(fx));
+        // The next invoice still starts from the price on the supplier's invoice.
+        Assert.Equal(60, fx.Medicines.GetById(purchase.Items[0].MedicineId)!.DefaultPurchasePriceMinor);
+    }
+
+    [Theory]
+    [InlineData(301, 3)]
+    [InlineData(1_000, 10)]
+    public void SupplierDiscount_ReturnedWhole_LeavesNothingBehind(long discount, int quantity)
+    {
+        using var fx = new TestDatabaseFixture();
+        var purchase = Discounted(fx, discount, ("أ", quantity, 1_000 / quantity), ("ب", 7, 0));
+        AssertStockMatchesLedger(fx);
+        fx.Purchases.CancelPurchase(purchase.Id, "خطأ", fx.Admin.Id);
+        Assert.Equal(0, Ledger(fx, AccountCodes.Inventory));
+        Assert.Equal(0, Profit(fx));
+        AssertStockMatchesLedger(fx);
+    }
+
+    private static Purchase Discounted(TestDatabaseFixture fx, long discount, params (string Name, int Quantity, long Cost)[] lines)
+    {
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد الخصم" });
+        var subtotal = lines.Sum(l => l.Quantity * l.Cost);
+        return fx.Purchases.CreatePurchase(new PurchaseCreateRequest
+        {
+            SupplierId = supplier.Id, RecordedByUserId = fx.Admin.Id, DiscountMinor = Math.Min(discount, subtotal),
+            Items = lines.Select((l, i) => new PurchaseCreateItemRequest
+            {
+                MedicineId = SaveMedicine(fx, "دواء " + l.Name, "62291000001" + i).Id, BatchNumber = "D" + i,
+                ExpiryDate = DateTime.Today.AddMonths(9).ToString("yyyy-MM-dd"), Quantity = l.Quantity, UnitCostMinor = l.Cost
+            }).ToList()
+        });
+    }
+
+    private static long Profit(TestDatabaseFixture fx) =>
+        new AccountingReportRepository(fx.Factory).GetIncomeStatement(DateTime.Today, DateTime.Today).NetProfitMinor;
+
+    private static (Medicine Med, string Expiry, string SupplierId) TwoPrices(
+        TestDatabaseFixture fx, int firstQty, long firstCost, int secondQty, long secondCost)
+    {
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد السعرين" });
+        var med = SaveMedicine(fx, "دواء بسعرين", "622910000009");
+        var expiry = DateTime.Today.AddMonths(9).ToString("yyyy-MM-dd");
+        Purchase(fx, fx.Admin.Id, supplier.Id, med.Id, "LOT-M", expiry, firstQty, firstCost);
+        if (secondQty > 0)
+            Purchase(fx, fx.Admin.Id, supplier.Id, med.Id, "LOT-M", expiry, secondQty, secondCost);
+        return (med, expiry, supplier.Id);
+    }
+
+    private static Sale Sell(TestDatabaseFixture fx, string medicineId, int quantity, string? debtor = null) =>
+        fx.Sales.CompleteSale(new SaleCheckoutRequest
+        {
+            CashierUserId = fx.Admin.Id,
+            CustomerId = debtor,
+            PaidAmountMinor = debtor is null ? quantity * 150 : 0,
+            Items = [new SaleCheckoutItemRequest { MedicineId = medicineId, Quantity = quantity, UnitPriceMinor = 150 }]
+        });
+
+    private static long Ledger(TestDatabaseFixture fx, string account)
+    {
+        using var conn = fx.Factory.OpenConnection();
+        return LedgerWriter.AccountBalance(conn, null, account);
+    }
+
+    private static void AssertStockMatchesLedger(TestDatabaseFixture fx) =>
+        Assert.Equal(fx.Reports.GetInventoryValueMinor(), Ledger(fx, AccountCodes.Inventory));
 
     [Fact]
     public void Purchase_UsesNewCost_OnlyAfterTheBatchIsFullyDepleted()
@@ -101,7 +261,7 @@ public sealed class BatchIdentityAndCostTests
 
         var batch = Assert.Single(fx.Medicines.GetBatchesForMedicine(med.Id, includeEmpty: true));
         Assert.Equal(8, batch.QuantityRemaining);
-        Assert.True(batch.UnitCostMinor == Money.FromDecimal(20m) || batch.UnitCostMinor == Money.FromDecimal(21m));
+        Assert.Equal(Money.FromDecimal(20.5m), batch.UnitCostMinor);
     }
 
     [Fact]

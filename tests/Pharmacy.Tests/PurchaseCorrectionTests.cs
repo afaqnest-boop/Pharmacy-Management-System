@@ -40,7 +40,7 @@ public sealed class PurchaseCorrectionTests
         Assert.Equal(1_000, fx.Suppliers.GetById(supplier.Id)!.BalanceMinor);
         Assert.Equal(cashBefore, Cash(fx));
         Assert.Equal(10, Stock(fx, med.Id));
-        Assert.Equal(150, Assert.Single(fx.Medicines.GetBatchesForMedicine(med.Id, includeEmpty: true)).UnitCostMinor);
+        Assert.Equal(140, Assert.Single(fx.Medicines.GetBatchesForMedicine(med.Id, includeEmpty: true)).UnitCostMinor);
 
         var old = fx.Purchases.GetById(original.Id)!;
         Assert.Equal(1_900, old.TotalCostMinor);

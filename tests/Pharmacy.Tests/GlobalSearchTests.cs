@@ -318,17 +318,19 @@ public sealed class GlobalSearchTests
     }
 
     [Fact]
-    public async Task FinancialRecords_AreForManagers_EvenWithTheAccountingTab()
+    public async Task FinancialRecords_FollowTheAccountingTab_AndUsersStayWithTheManager()
     {
         using var fx = new TestDatabaseFixture();
         var world = new World(fx);
-        var cashier = Cashier(fx, AppNavKeys.Accounting, AppNavKeys.Suppliers);
+        var cashier = Cashier(fx, AppNavKeys.Suppliers);
+        var granted = Cashier(fx, AppNavKeys.Accounting, AppNavKeys.Suppliers);
         var service = new GlobalSearchService(fx.Factory);
         foreach (var kind in new[] { SearchKinds.JournalEntry, SearchKinds.Transfer, SearchKinds.FinancialAccount, SearchKinds.User })
         {
             var sample = world.Samples.First(s => s.Kind == kind);
             Assert.Empty((await Search(fx, sample.Text, cashier, kind)).Groups);
             Assert.NotEmpty((await Search(fx, sample.Text, kind: kind)).Groups);
+            Assert.Equal(kind != SearchKinds.User, (await Search(fx, sample.Text, granted, kind)).Groups.Count > 0);
         }
         var entry = world.Samples.First(s => s.Kind == SearchKinds.JournalEntry).Id;
         Assert.Empty(service.DescribeRecord(cashier.Id, SearchKinds.JournalEntry, entry, ""));

@@ -4,7 +4,8 @@ namespace Pharmacy.Core.Sales;
 
 /// <summary>
 /// Point-of-sale warnings: near-expiry items and discounts above the approved percentage.
-/// Warnings never block a sale; the discount reason stays mandatory for any discount.
+/// The discount percentage only warns a manager; anyone else needs a manager's approval to go above it.
+/// The discount reason stays mandatory for any discount.
 /// </summary>
 public static class SaleAlertRules
 {
@@ -62,6 +63,11 @@ public static class SaleAlertRules
 
     public static string FormatPercent(decimal percent) =>
         percent.ToString("0.#", CultureInfo.InvariantCulture) + "%";
+
+    public const string DiscountApproverInvalidMessage = "موافقة الخصم غير صالحة. يعتمد الخصم فوق الحد المديرُ أو مساعد المدير فقط.";
+
+    public static string DiscountApprovalRequiredMessage(decimal percent, decimal thresholdPercent) =>
+        $"الخصم {FormatPercent(percent)} يتجاوز الحد المعتمد {FormatPercent(NormalizeDiscountAlertPercent(thresholdPercent))}، ولا يُحفظ البيع إلا بموافقة المدير أو مساعده. سبب الخصم إلزامي.";
 
     public static string DiscountThresholdMessage(decimal percent, decimal thresholdPercent) =>
         $"تنبيه خصم: الخصم {FormatPercent(percent)} يتجاوز الحد المعتمد {FormatPercent(NormalizeDiscountAlertPercent(thresholdPercent))}. سبب الخصم إلزامي ويُحفظ مع الفاتورة.";

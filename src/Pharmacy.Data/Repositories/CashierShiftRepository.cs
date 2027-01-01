@@ -98,6 +98,8 @@ public sealed partial class CashierShiftRepository
         {
             var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.CashierBoxesManage);
             var box = LoadBox(conn, tx, boxId);
+            RequireSomeoneElse(actor, cashierUserId);
+            RequireSomeoneElse(actor, box.CashierUserId);
             var target = string.IsNullOrWhiteSpace(cashierUserId) ? null : cashierUserId.Trim();
             if (box.CashierUserId == target)
                 return box;
@@ -140,6 +142,7 @@ public sealed partial class CashierShiftRepository
         _uow.ExecuteImmediate((conn, tx) =>
         {
             var actor = UserAccess.Require(conn, tx, actingUserId, PharmacyOperation.CashierBoxesManage);
+            RequireSomeoneElse(actor, cashierUserId);
             if (CashierCustody.IsOnShifts(conn, tx, cashierUserId) == active)
                 return;
             var boxes = LoadBoxes(conn, tx, cashierUserId);
@@ -188,6 +191,7 @@ public sealed partial class CashierShiftRepository
             if (Scalar(conn, tx, "SELECT Id FROM FinancialTransfers WHERE ClientRequestId = @Id;", clientRequestId) is { } done)
                 return FinancialTransferRepository.Load(conn, tx, done)!;
             var box = LoadBox(conn, tx, request.BoxId);
+            RequireSomeoneElse(actor, box.CashierUserId);
             if (box.CashierUserId is null || !CashierCustody.IsOnShifts(conn, tx, box.CashierUserId))
                 throw new InvalidOperationException("عيّن الصندوق لكاشير وفعّل له نظام الورديات أولاً.");
             var openShift = CashierCustody.OpenShiftId(conn, tx, box.CashierUserId);
@@ -561,6 +565,13 @@ public sealed partial class CashierShiftRepository
         else if (!OperationAuthorization.IsAllowed(actor, PharmacyOperation.CashierBoxesManage))
             throw new InvalidOperationException(CashierShiftRules.NotYoursMessage);
         return (actor, shift);
+    }
+
+    /// <summary>The permission can be held by a cashier, who must not hand out a box or money to themselves.</summary>
+    private static void RequireSomeoneElse(User actor, string? cashierUserId)
+    {
+        if (actor.Id == cashierUserId)
+            throw new InvalidOperationException(CashierShiftRules.OwnBoxMessage);
     }
 
     private static User RequireCashier(SqliteConnection conn, SqliteTransaction tx, string userId)

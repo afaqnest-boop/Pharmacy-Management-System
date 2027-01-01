@@ -22,7 +22,7 @@ public sealed class FinancialTransfersTests
         fx.Initializer.Initialize();
 
         using var conn = fx.Factory.OpenConnection();
-        Assert.Equal(46L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(48L, Scalar(conn, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(1L, Scalar(conn, "SELECT COUNT(*) FROM SchemaMigrations WHERE Version = 29 AND Name = 'FinancialTransfers';"));
         Assert.Equal(7L, Scalar(conn, """
             SELECT COUNT(*) FROM sqlite_master WHERE name IN (
@@ -63,7 +63,7 @@ public sealed class FinancialTransfersTests
         fx.Initializer.Initialize();
 
         using var after = fx.Factory.OpenConnection();
-        Assert.Equal(46L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(48L, Scalar(after, "SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Equal(ledger, LedgerChecksum(after));
         Assert.Equal(4L, Scalar(after, "SELECT COUNT(*) FROM FinancialAccounts WHERE IsSystem = 1;"));
     }
@@ -342,13 +342,14 @@ public sealed class FinancialTransfersTests
     // ── Authorization & sync ────────────────────────────────────────────────
 
     [Fact]
-    public void Writes_RequireActiveAdminWithAccountingAccess()
+    public void Writes_RequireAnActiveUserWithAccountingAccess()
     {
         using var fx = new TestDatabaseFixture();
         var (a, b) = TwoBanks(fx, 10_000);
         var service = Transfers(fx);
         var original = service.Create(Request(fx, a, b, 100));
-        var cashier = fx.Users.Create("cash1", "1234", "كاشير", UserRoles.Cashier, allowedTabs: AppNavKeys.Accounting, actingUserId: fx.Admin.Id);
+        var cashier = fx.Users.Create("cash1", "1234", "كاشير", UserRoles.Cashier, allowedTabs: AppNavKeys.Pos, actingUserId: fx.Admin.Id);
+        var granted = fx.Users.Create("acc1", "1234", "محاسب", UserRoles.Accountant, actingUserId: fx.Admin.Id);
         var noTab = fx.Users.Create("admin2", "1234", "مدير بلا محاسبة", UserRoles.Admin, allowedTabs: AppNavKeys.Pos, actingUserId: fx.Admin.Id);
         var inactive = fx.Users.Create("admin3", "1234", "مدير موقوف", UserRoles.Admin, actingUserId: fx.Admin.Id);
         using (var conn = fx.Factory.OpenConnection())
@@ -364,7 +365,9 @@ public sealed class FinancialTransfersTests
         }
         Assert.Equal(before, Snapshot(fx));
 
+        Assert.NotNull(service.Create(Request(fx, a, b, 100, actingUserId: granted.Id)));
         Assert.True(FinancialTransferService.CanTransfer(fx.Admin));
+        Assert.True(FinancialTransferService.CanTransfer(granted));
         Assert.False(FinancialTransferService.CanTransfer(cashier));
         Assert.False(FinancialTransferService.CanTransfer(noTab));
         Assert.False(FinancialTransferService.CanTransfer(null));

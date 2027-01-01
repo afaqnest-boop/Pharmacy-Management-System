@@ -158,6 +158,8 @@ public static partial class PopupStyle
         return button;
     }
 
+    public static KryptonButton PrintButton(string text, Action click) => Button(text, click).AsPrint();
+
     public static WesternDateField DateField(DateTime value) => new() { Value = value };
 
     public static Label Caption(string text) => new()

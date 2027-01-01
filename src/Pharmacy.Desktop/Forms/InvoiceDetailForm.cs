@@ -19,7 +19,7 @@ public sealed class InvoiceDetailForm : KryptonForm
     private readonly SelectableText _lblHeader;
     private readonly SelectableText _lblNotice;
     private readonly KryptonDataGridView _grid;
-    private readonly KryptonButton _btnPrint = new() { Text = "إعادة طباعة" };
+    private readonly KryptonButton _btnPrint = new KryptonButton { Text = "إعادة طباعة" }.AsPrint();
     private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
     private readonly KryptonButton _btnReturn = new() { Text = SaleReturnRoutes.InvoiceReturnTitle, Visible = false };
     private bool _returnAvailable;
@@ -121,7 +121,7 @@ public sealed class InvoiceDetailForm : KryptonForm
             Padding = FooterPadding,
             RightToLeft = RightToLeft.No
         };
-        // One style per role: the invoice return is the solid teal action, print a teal outline, close quiet gray.
+        // One style per role: the invoice return is the solid teal action, print black on white like every print button, close quiet gray.
         StyleFooterButton(_btnReturn, FooterButtonKind.Action);
         StyleFooterButton(_btnPrint, FooterButtonKind.Neutral);
         StyleFooterButton(_btnClose, FooterButtonKind.Quiet);
@@ -129,6 +129,7 @@ public sealed class InvoiceDetailForm : KryptonForm
         _btnReturn.Values.Image = _returnIcon;
         _btnPrint.Click += (_, _) => Reprint();
         _btnClose.Click += (_, _) => Close();
+        CancelButton = _btnClose;
         _btnReturn.Click += (_, _) => OpenInvoiceReturn();
         // One right-anchored group read right to left: invoice return (when allowed), print, close.
         _actions = new FlowLayoutPanel
@@ -321,6 +322,7 @@ public sealed class InvoiceDetailForm : KryptonForm
             "\u200F" + $"فاتورة {_sale.InvoiceNumber} · {SaleStatuses.Describe(_sale.Status)}\n" +
             $"{PopupStyle.Ltr(UtcClock.FormatLocalDateTime(_sale.SaleDateUtc))} · {customerLabel} · الصيدلي: {cashierLabel}\n" +
             $"الصافي: {Money.Format(_sale.NetTotalMinor, cur)} · المدفوع: {Money.Format(_sale.PaidAmountMinor, cur)} · المتبقي: {Money.Format(_sale.CollectibleRemainingMinor, cur)} · {SalePaymentRules.DescribePaymentStatus(_sale.PaymentStatus)}" +
+            (_sale.DueDate is { } due && _sale.CollectibleRemainingMinor > 0 ? $" · موعد السداد: {PopupStyle.Ltr(due.Replace('-', '/'))}" : "") +
             PaymentDetailsSuffix(_sale) +
             voidBlock;
 
@@ -468,7 +470,7 @@ public sealed class InvoiceDetailForm : KryptonForm
     {
         if (_sale is null) return;
         var fresh = _services.SalesCheckout.GetById(_sale.Id) ?? _sale;
-        var printed = ReceiptPrinter.PrintOrPreview(fresh, _services.CurrentSettings, previewOnly: false, owner: this);
+        var printed = ReceiptPrinter.Preview(fresh, _services.CurrentSettings, owner: this);
         _services.LogReprint(fresh.InvoiceNumber, printed);
     }
 

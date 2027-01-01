@@ -57,6 +57,8 @@ public sealed partial class MainForm
 
             case NotificationTypes.CustomerDebtOverdue or NotificationTypes.CustomerCreditExceeded when screen is CustomerDebtCollectionControl debts:
                 return debts.ShowCustomer(id);
+            case NotificationTypes.CustomerDueTomorrow or NotificationTypes.CustomerDue when screen is CustomerDebtCollectionControl debts:
+                return _services.Sales.GetById(id)?.CustomerId is { } owing && debts.ShowCustomer(owing);
             case NotificationTypes.CustomerDebtsTotal when screen is CustomersControl customers:
                 customers.HighlightList();
                 return true;

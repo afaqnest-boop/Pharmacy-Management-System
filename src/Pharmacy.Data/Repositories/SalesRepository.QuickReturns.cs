@@ -191,8 +191,9 @@ public sealed partial class SalesRepository
             ThrowIfQuickReturnFault("stock");
 
             var movements = new List<StockMovement>();
+            long costRounding = 0;
             foreach (var item in record.Items)
-                ApplyQuickReturnStock(conn, tx, pharmacyId, deviceId, record, item, now, movements);
+                costRounding += ApplyQuickReturnStock(conn, tx, pharmacyId, deviceId, record, item, now, movements);
 
             if (record.DebtCancelledMinor > 0)
             {
@@ -214,7 +215,7 @@ public sealed partial class SalesRepository
                 StockMovements = movements
             });
 
-            AccountingPoster.PostQuickSaleReturn(conn, tx, record);
+            AccountingPoster.PostQuickSaleReturn(conn, tx, record, costRounding);
             ThrowIfQuickReturnFault("journal");
             FinancialAccountLabelLookup.Apply(conn, tx, record);
             if (!string.IsNullOrWhiteSpace(record.CustomerId))
@@ -640,7 +641,8 @@ public sealed partial class SalesRepository
         }
     }
 
-    private static void ApplyQuickReturnStock(
+    /// <returns>What the batch cost rounds away (see <see cref="AddBatchQuantity"/>).</returns>
+    private static long ApplyQuickReturnStock(
         SqliteConnection conn,
         SqliteTransaction tx,
         string pharmacyId,
@@ -655,16 +657,18 @@ public sealed partial class SalesRepository
             if (item.Disposition == SaleReturnDispositions.Resellable)
                 ReturnToShortage(conn, tx, record.Allocations.Single(a => a.QuickSaleReturnItemId == item.Id).SaleItemId,
                     item.Quantity, QuickSaleReturnRules.MissingBatchMessage);
-            return;
+            return 0;
         }
 
-        AddBatchQuantity(conn, tx, batchId, item.Quantity, now);
+        var rounding = AddBatchQuantity(conn, tx, batchId, item.Quantity, now,
+            item.Disposition == SaleReturnDispositions.Resellable ? item.UnitCostMinor : null);
         movements.Add(WriteQuickReturnMovement(conn, tx, pharmacyId, deviceId, record, item, batchId, item.Quantity, StockMovementTypes.SaleReturnIn, now));
         if (item.Disposition == SaleReturnDispositions.Resellable)
-            return;
+            return rounding;
 
         RemoveBatchQuantity(conn, tx, batchId, item.Quantity, now);
         movements.Add(WriteQuickReturnMovement(conn, tx, pharmacyId, deviceId, record, item, batchId, -item.Quantity, StockMovementTypes.SaleReturnWriteOff, now));
+        return 0;
     }
 
     private static StockMovement WriteQuickReturnMovement(

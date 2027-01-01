@@ -59,6 +59,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
     private readonly Label _lblDiscountReasonCaption;
     private readonly Label _lblDiscountCaption;
     private bool _discountAlertActive;
+    private decimal _warnedDiscountPercent;
     private readonly Label _lblSubtotal;
     private readonly Label _lblNetTotal;
     private readonly Label _lblScanFeedback;
@@ -116,6 +117,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _txtQuick.StateCommon.Content.Padding = new Padding(6, 8, 8, 8);
         _txtQuick.CueHint.Padding = new Padding(4, 0, 6, 0);
         _txtQuick.CueHint.CueHintText = "باركود أو اسم الدواء";
+        AppShortcuts.MarkSearch(_txtQuick);
         _txtQuick.CueHint.Font = AppTheme.FontRegular(11f);
         _txtQuick.AccessibleName = "بحث بالباركود أو رمز أو اسم الدواء";
         _txtQuick.AccessibleDescription = "Enter يضيف الصنف. F2 للمسح، F4 للكمية، F6 للخصم، F9 للحفظ.";
@@ -1599,9 +1601,14 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         UpdateActionState();
     }
 
+    private bool MayExceedDiscountLimit => OperationAuthorization.IsAllowed(_services.CurrentUser, PharmacyOperation.SaleDiscountApprove);
+
     /// <summary>Shows the discount as a percentage and flags it when above the approved limit.</summary>
     private void SyncDiscountAlert(long discountMinor, long subtotalMinor)
     {
+        string Warning(decimal percent, decimal limit) => MayExceedDiscountLimit
+            ? SaleAlertRules.DiscountThresholdMessage(percent, limit)
+            : SaleAlertRules.DiscountApprovalRequiredMessage(percent, limit);
         var threshold = SaleAlertRules.NormalizeDiscountAlertPercent(_services.CurrentSettings.DiscountAlertPercent);
         var percent = SaleAlertRules.DiscountPercent(discountMinor, subtotalMinor);
         var exceeds = SaleAlertRules.ExceedsDiscountThreshold(discountMinor, subtotalMinor, threshold);
@@ -1614,12 +1621,14 @@ public sealed class PosControl : UserControl, IRefreshableScreen
         _lblDiscountCaption.ForeColor = exceeds ? Color.White : AppTheme.TextMuted;
         _lblDiscountCaption.BackColor = exceeds ? AppTheme.SidebarBg : Color.Transparent;
         _tips.SetToolTip(_lblDiscountCaption, exceeds
-            ? SaleAlertRules.DiscountThresholdMessage(percent, threshold)
+            ? Warning(percent, threshold)
             : $"حد تنبيه الخصم المعتمد: {SaleAlertRules.FormatPercent(threshold)}");
 
-        if (exceeds && !_discountAlertActive)
-            SetFeedback(SaleAlertRules.DiscountThresholdMessage(percent, threshold), AppTheme.Warning);
+        // Said again when the percentage changes, so the message never shows an older one.
+        if (exceeds && percent != _warnedDiscountPercent)
+            SetFeedback(Warning(percent, threshold), AppTheme.Warning);
         _discountAlertActive = exceeds;
+        _warnedDiscountPercent = exceeds ? percent : 0;
     }
 
     private void SyncDiscountReasonField(long discountMinor)
@@ -1846,6 +1855,18 @@ public sealed class PosControl : UserControl, IRefreshableScreen
             return;
         }
 
+        string? discountApproverId = null;
+        var limit = _services.CurrentSettings.DiscountAlertPercent;
+        if (!MayExceedDiscountLimit && SaleAlertRules.ExceedsDiscountThreshold(discount, subtotal, limit))
+        {
+            using var approval = new DiscountApprovalForm(_services,
+                SaleAlertRules.DiscountApprovalRequiredMessage(SaleAlertRules.DiscountPercent(discount, subtotal), limit),
+                $"الخصم: {Money.Format(discount, cur)} من {Money.Format(subtotal, cur)}، السبب: {discountReason}");
+            if (approval.ShowDialog(FindForm()) != DialogResult.OK)
+                return;
+            discountApproverId = approval.ApproverId;
+        }
+
         try
         {
             using var dlg = new CheckoutDialog(_services, subtotal, discount, netTotal, cur);
@@ -1859,11 +1880,13 @@ public sealed class PosControl : UserControl, IRefreshableScreen
                 CustomerName = string.IsNullOrWhiteSpace(dlg.CustomerName) ? null : dlg.CustomerName,
                 DiscountMinor = discount,
                 DiscountReason = discount > 0 ? discountReason : null,
+                DiscountApprovedByUserId = discountApproverId,
                 PaidAmountMinor = dlg.PaidAmountMinor,
                 PaymentMethod = dlg.PaymentMethod,
                 FinancialAccountId = dlg.FinancialAccountId,
                 ForeignTenderedMinor = dlg.ForeignTenderedMinor,
                 ExchangeRate = dlg.ExchangeRate,
+                DueDate = dlg.DueDate,
                 CashierUserId = _services.RequireUserId(),
                 ClientRequestId = Guid.NewGuid().ToString("D"),
                 Items = CheckoutItems()
@@ -1873,7 +1896,7 @@ public sealed class PosControl : UserControl, IRefreshableScreen
 
             if (dlg.ShouldPrintReceipt)
             {
-                ReceiptPrinter.PrintOrPreview(sale, _services.CurrentSettings, previewOnly: dlg.ShouldPreviewOnly, owner: FindForm());
+                ReceiptPrinter.PrintSaleAtCheckout(sale, _services.CurrentSettings, previewOnly: dlg.ShouldPreviewOnly, owner: FindForm());
             }
 
             SetFeedback($"تم البيع بنجاح. الفاتورة {sale.InvoiceNumber}.", AppTheme.Success);

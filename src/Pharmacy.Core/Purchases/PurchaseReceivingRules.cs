@@ -115,11 +115,12 @@ public static class PurchaseReceivingRules
         return rounding;
     }
 
-    public static long CostRounding(IEnumerable<PurchaseCreateItemRequest> items)
+    /// <param name="discountMinor">Invoice discount, which the stock costs already leave out (see <see cref="StockCostsOf"/>).</param>
+    public static long CostRounding(IEnumerable<PurchaseCreateItemRequest> items, long discountMinor = 0)
     {
         var lines = items as IReadOnlyList<PurchaseCreateItemRequest> ?? items.ToList();
-        var costs = StockCostsOf(lines);
-        long rounding = 0;
+        var costs = StockCostsOf(lines, discountMinor);
+        var rounding = -discountMinor;
         for (var i = 0; i < lines.Count; i++)
         {
             var stocked = checked(costs[i] * ReceivedQuantityOf(lines[i]));
@@ -180,17 +181,23 @@ public static class PurchaseReceivingRules
     /// is spread over all the units it brought in, free ones included: 100 paid + 50 free for 100,000 cost 666.67 each.
     /// Free goods entered on a line of their own (another batch or expiry) share the cost of the same medicine's purchased
     /// lines on the invoice. A line without free goods keeps the price it was bought at.
+    /// An invoice discount lowers every line in proportion to its value, so it becomes profit only when the goods are sold.
     /// </summary>
-    public static IReadOnlyList<long> StockCostsOf(IReadOnlyList<PurchaseCreateItemRequest> items)
+    public static IReadOnlyList<long> StockCostsOf(IReadOnlyList<PurchaseCreateItemRequest> items, long discountMinor = 0)
     {
+        var subtotal = discountMinor > 0 ? ComputeSubtotal(items) : 0;
+        long PerUnit(long valueMinor, long quantity) => subtotal == 0
+            ? valueMinor / quantity
+            : (long)((Int128)valueMinor * (subtotal - discountMinor) / ((Int128)subtotal * quantity));
+
         var shared = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var medicine in items.GroupBy(i => i.MedicineId, StringComparer.Ordinal))
         {
             if (medicine.Any(i => BaseQuantityOf(i) == 0 && FreeQuantityOf(i) > 0))
-                shared[medicine.Key] = ComputeSubtotal(medicine) / medicine.Sum(i => (long)ReceivedQuantityOf(i));
+                shared[medicine.Key] = PerUnit(ComputeSubtotal(medicine), medicine.Sum(i => (long)ReceivedQuantityOf(i)));
         }
         return items.Select(i => shared.TryGetValue(i.MedicineId, out var cost) ? cost
-            : FreeQuantityOf(i) > 0 ? LineTotalOf(i) / ReceivedQuantityOf(i)
+            : (FreeQuantityOf(i) > 0 || subtotal > 0) && ReceivedQuantityOf(i) > 0 ? PerUnit(LineTotalOf(i), ReceivedQuantityOf(i))
             : BaseCostOf(i)).ToList();
     }
 
@@ -244,6 +251,20 @@ public static class PurchaseReceivingRules
             ? ResolvePaidAmount(mode, subtotalMinor, discountMinor, manualPaidMinor)
             : SupplierCreditRules.CashPart(
                 mode, ComputeTotals(subtotalMinor, discountMinor, 0).NetTotalMinor, manualPaidMinor, supplierCreditMinor);
+
+    /// <summary>
+    /// Cost per base unit of a batch after units came in at another cost: the weighted average, rounded down. The second
+    /// value is what the rounding leaves out of the stock value; it is never negative.
+    /// </summary>
+    public static (long UnitCostMinor, long RoundingMinor) MergedCost(
+        int remainingQuantity, long remainingCostMinor, int addedQuantity, long addedCostMinor)
+    {
+        if (remainingQuantity <= 0 || remainingCostMinor == addedCostMinor)
+            return (addedCostMinor, 0);
+        var value = checked(remainingQuantity * remainingCostMinor + addedQuantity * addedCostMinor);
+        var quantity = (long)remainingQuantity + addedQuantity;
+        return (value / quantity, value % quantity);
+    }
 
     public const string CancelledStatus = "ملغاة";
 

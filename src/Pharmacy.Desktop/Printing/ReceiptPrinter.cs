@@ -4,42 +4,53 @@ using Pharmacy.Core.Entities;
 
 namespace Pharmacy.Desktop.Printing;
 
-/// <summary>Sends receipts and vouchers to the chosen printer, or shows them when there is none.</summary>
+/// <summary>Opens every document in the preview. Only the cashier's receipt goes straight to the printer, so no customer waits.</summary>
 public static class ReceiptPrinter
 {
-    /// <returns>True when sent straight to the printer; false when only the preview was opened.</returns>
-    public static bool PrintOrPreview(Sale sale, PharmacySettings settings, bool previewOnly = false, IWin32Window? owner = null) =>
-        PrintOrPreview(PrintDocuments.Sale(sale, new(settings)), previewOnly, owner);
+    /// <returns>True when it was printed.</returns>
+    public static bool Preview(Sale sale, PharmacySettings settings, IWin32Window? owner = null) =>
+        Preview(PrintDocuments.Sale(sale, new(settings)), owner);
 
-    public static void PrintOrPreviewReturn(ReturnReceiptDocument document, PharmacySettings settings, bool previewOnly = false, IWin32Window? owner = null) =>
-        PrintOrPreview(PrintDocuments.SaleReturn(document, new(settings)), previewOnly, owner);
+    public static void PreviewReturn(ReturnReceiptDocument document, PharmacySettings settings, IWin32Window? owner = null) =>
+        Preview(PrintDocuments.SaleReturn(document, new(settings)), owner);
 
-    public static void PrintOrPreviewPurchaseReturn(PurchaseReturnReceiptDocument document, PharmacySettings settings, bool previewOnly = false, IWin32Window? owner = null) =>
-        PrintOrPreview(PrintDocuments.PurchaseReturn(document, new(settings)), previewOnly, owner);
+    public static void PreviewPurchaseReturn(PurchaseReturnReceiptDocument document, PharmacySettings settings, IWin32Window? owner = null) =>
+        Preview(PrintDocuments.PurchaseReturn(document, new(settings)), owner);
 
-    public static void PrintOrPreviewCashVoucher(CashVoucherReceiptDocument document, PharmacySettings settings, bool previewOnly = false, IWin32Window? owner = null) =>
-        PrintOrPreview(PrintDocuments.Voucher(document, new(settings)), previewOnly, owner);
+    public static void PreviewCashVoucher(CashVoucherReceiptDocument document, PharmacySettings settings, IWin32Window? owner = null) =>
+        Preview(PrintDocuments.Voucher(document, new(settings)), owner);
 
-    public static bool PrintOrPreview(PrintSheet sheet, bool previewOnly, IWin32Window? owner)
+    public static bool Preview(PrintSheet sheet, IWin32Window? owner) => PrintPreviewForm.Show(sheet, owner);
+
+    public static void PrintSaleAtCheckout(Sale sale, PharmacySettings settings, bool previewOnly, IWin32Window? owner = null)
     {
-        var printerName = sheet.Context.Settings.PrinterName;
-        if (!previewOnly && HasAvailablePrinter(printerName))
+        var sheet = PrintDocuments.Sale(sale, new(settings));
+        if (!previewOnly && HasAvailablePrinter(settings.PrinterName))
         {
             try
             {
-                using var doc = new SheetPrintDocument(sheet, printerName);
+                using var doc = new SheetPrintDocument(sheet, settings.PrinterName);
                 doc.Print();
-                return true;
+                return;
             }
             catch
             {
-                // Fall back to print preview if physical printer fails
+                // Fall back to the preview when the printer fails.
             }
         }
-
-        PrintPreviewForm.Show(sheet, printerName, owner);
-        return false;
+        Preview(sheet, owner);
     }
+
+    /// <summary>The paper in the pharmacy's usual printer, as set in the settings.</summary>
+    public static PrintPaper ReceiptPaper(PharmacySettings settings) => settings.PrinterFormat switch
+    {
+        PrinterFormats.A5 => PrintPaper.A5,
+        PrinterFormats.A4 => PrintPaper.A4,
+        _ => PrintPaper.Thermal80
+    };
+
+    /// <summary>Whether the usual printer holds the paper this document needs; otherwise the user is asked for a printer.</summary>
+    public static bool FitsUsualPrinter(PrintSheet sheet) => sheet.Paper == ReceiptPaper(sheet.Context.Settings);
 
     private static bool HasAvailablePrinter(string configuredPrinter)
     {

@@ -168,7 +168,7 @@ public sealed class CashierShiftUiTests
             {
                 var text = PopupStyle.Plain(string.Join("\n", sheet.TextLines())).Replace('\u00A0', ' ');
                 Assert.All(says, s => Assert.Contains(s, text));
-                Assert.Equal(sheet.Title.StartsWith("كشف") ? PrintPaper.A4Landscape : thermal ? PrintPaper.Thermal80 : PrintPaper.A5, sheet.Paper);
+                Assert.Equal(sheet.Title.StartsWith("كشف") ? PrintPaper.A4Landscape : PrintPaper.A4, sheet.Paper);
                 var (width, _) = PrintedLines.Content(sheet);
                 Assert.All(PrintedLines.Drawn(sheet).SelectMany(p => p), l => Assert.True(l.Place.Left >= -1 && l.Place.Right <= width + 1, $"{sheet.Title}: {l.Text}"));
                 SnapPaper(sheet, $"{(thermal ? "thermal" : "a5")}-{Array.FindIndex(papers, p => p.Sheet == sheet)}");

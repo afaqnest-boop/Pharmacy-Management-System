@@ -81,6 +81,32 @@ public sealed class PurchaseReturnPostingTests
         Assert.Equal(0, BatchQty(fx, med.Id));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void VoidedSale_DoesNotBlockTheSupplierReturnOrTheCancellation(bool cancel)
+    {
+        using var fx = new TestDatabaseFixture();
+        var med = Medicine(fx, salePrice: 500);
+        var supplier = fx.SaveSupplier(new Supplier { Name = "مورد بعد إلغاء البيع" });
+        var customer = fx.SaveCustomer(new Customer { Name = "عميل" });
+        var purchase = Receive(fx, supplier.Id, med.Id, qty: 10, cost: 100, paid: 0, expiryMonths: 6);
+        var sale = fx.Sales.CompleteSale(new SaleCheckoutRequest
+        {
+            CashierUserId = fx.Admin.Id,
+            CustomerId = customer.Id,
+            Items = [new SaleCheckoutItemRequest { MedicineId = med.Id, Quantity = 2, UnitPriceMinor = 500 }]
+        });
+        fx.Sales.VoidSale(sale.Id, "خطأ في الفاتورة", fx.Admin.Id);
+
+        if (cancel)
+            fx.Purchases.CancelPurchase(purchase.Id, "فاتورة خاطئة", fx.Admin.Id);
+        else
+            Assert.Equal(1_000, Return(fx, purchase.Id, Assert.Single(fx.Purchases.GetById(purchase.Id)!.Items).Id, 10, null, "إعادة الكل").DebtCancelledMinor);
+        Assert.Equal(0, BatchQty(fx, med.Id));
+        Assert.Equal(0, fx.Suppliers.GetById(supplier.Id)!.BalanceMinor);
+    }
+
     [Fact]
     public void SecondReturn_CannotExceedWhatRemains_AndExpiredStockCanBeReturned()
     {

@@ -35,7 +35,7 @@ public sealed class CashierBoxesControl : UserControl, IRefreshableScreen
         pending.Controls.Add(CashierUi.Bar(
             PopupStyle.Button("مراجعة واعتماد", () => WithVoucher(s => Show(() => ShiftAmountsForm.Approve(_services, s))), primary: true),
             PopupStyle.Button("إعادة للتصحيح", () => WithVoucher(s => Show(() => CashierUi.ReturnForm(_services, s.Handover!)))),
-            PopupStyle.Button("التفاصيل والطباعة", () => WithVoucher(s =>
+            PopupStyle.PrintButton("التفاصيل والطباعة", () => WithVoucher(s =>
             {
                 CashierUi.OpenShift(this, _services, s.Id);
                 RefreshData();
@@ -224,7 +224,10 @@ public sealed class CashierBoxesControl : UserControl, IRefreshableScreen
     private void ToggleCashier()
     {
         if (_cashiers.CurrentRow?.Tag is not CashierSetup cashier)
+        {
+            CashierUi.Hint(this, "اختر كاشيراً من الجدول أولاً.");
             return;
+        }
         var question = cashier.IsActivated
             ? $"إيقاف نظام الورديات لـ {cashier.FullName}؟ سيعود إلى الصندوق المشترك."
             : $"تفعيل نظام الورديات لـ {cashier.FullName}؟\nلن يبيع إلا بعد فتح وردية، وتدخل مبيعاته النقدية صناديقه فقط.\nيسجّل الكاشير الخروج ثم الدخول ليظهر له «ورديتي».";
@@ -236,8 +239,16 @@ public sealed class CashierBoxesControl : UserControl, IRefreshableScreen
 
     private void OpenCashierShift()
     {
-        if (_cashiers.CurrentRow?.Tag is not CashierSetup { OpenShiftNumber: not null } cashier)
+        if (_cashiers.CurrentRow?.Tag is not CashierSetup cashier)
+        {
+            CashierUi.Hint(this, "اختر كاشيراً من الجدول أولاً.");
             return;
+        }
+        if (cashier.OpenShiftNumber is null)
+        {
+            CashierUi.Hint(this, $"لا توجد وردية مفتوحة للكاشير {cashier.FullName}.");
+            return;
+        }
         var shift = _services.CashierShifts.ListShifts(_services.CurrentUser!, new CashierShiftQuery(cashier.UserId, ShiftStatus: CashierShiftStatuses.Open)).FirstOrDefault();
         CashierUi.OpenShift(this, _services, shift?.Id);
         RefreshData();
@@ -247,12 +258,16 @@ public sealed class CashierBoxesControl : UserControl, IRefreshableScreen
     {
         if (_pending.CurrentRow?.Tag is CashierShift shift)
             work(shift);
+        else
+            CashierUi.Hint(this, _vouchers.Count == 0 ? "لا توجد سندات بانتظار الاعتماد." : "اختر سنداً من الجدول أولاً.");
     }
 
     private void WithBox(Action<CashierBox> work)
     {
         if (_boxes.CurrentRow?.Tag is CashierBox box)
             work(box);
+        else
+            CashierUi.Hint(this, _boxes.Rows.Count == 0 ? "لا يوجد صندوق بعد. اضغط «صندوق جديد» أولاً." : "اختر صندوقاً من الجدول أولاً.");
     }
 
     private void Show(Func<Form> create)

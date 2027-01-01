@@ -119,6 +119,10 @@ internal static class CashierUi
         });
     }
 
+    /// <summary>Tells the user what is missing, so a pressed button never stays silent.</summary>
+    public static void Hint(Control owner, string text) =>
+        AppTheme.ShowRtlMessage(owner.FindForm(), text, "تنبيه", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
     /// <summary>Shows a refused operation in the user's words instead of failing.</summary>
     public static bool Try(Control owner, Action work)
     {

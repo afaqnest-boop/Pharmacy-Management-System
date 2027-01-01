@@ -13,6 +13,10 @@ public static class NotificationTypes
     public const string CustomerDebtsTotal = "CustomerDebtsTotal";
     public const string CustomerDebtOverdue = "CustomerDebtOverdue";
     public const string CustomerCreditExceeded = "CustomerCreditExceeded";
+    /// <summary>The day the customer agreed to pay a credit sale is tomorrow.</summary>
+    public const string CustomerDueTomorrow = "CustomerDueTomorrow";
+    /// <summary>That day has come. Stays until the invoice is paid.</summary>
+    public const string CustomerDue = "CustomerDue";
     public const string SupplierBalancesTotal = "SupplierBalancesTotal";
     public const string SupplierBalanceOverdue = "SupplierBalanceOverdue";
     /// <summary>The supplier has been holding pharmacy money for long: collect it or use it.</summary>
@@ -54,7 +58,7 @@ public static class NotificationOperations
 }
 
 /// <param name="Screen">Screen the user must be able to open to see the notification, and the one it leads to.</param>
-/// <param name="AdminOnly">Management or financial information that a cashier must not see even with the tab.</param>
+/// <param name="AdminOnly">Management or financial information that a cashier must not see even with the tab. The accountant sees the financial ones.</param>
 public sealed record NotificationDefinition(string Type, string Category, string Screen, bool AdminOnly);
 
 /// <summary>Single source of truth for who sees each notification type and where it leads.</summary>
@@ -84,15 +88,17 @@ public static class NotificationRules
         new(NotificationTypes.CustomerDebtsTotal, NotificationCategories.Financial, AppNavKeys.Customers, true),
         new(NotificationTypes.CustomerDebtOverdue, NotificationCategories.Financial, AppNavKeys.DebtCollection, false),
         new(NotificationTypes.CustomerCreditExceeded, NotificationCategories.Financial, AppNavKeys.DebtCollection, false),
+        new(NotificationTypes.CustomerDueTomorrow, NotificationCategories.Financial, AppNavKeys.DebtCollection, false),
+        new(NotificationTypes.CustomerDue, NotificationCategories.Financial, AppNavKeys.DebtCollection, false),
         new(NotificationTypes.SupplierBalancesTotal, NotificationCategories.Financial, AppNavKeys.Suppliers, true),
         new(NotificationTypes.SupplierBalanceOverdue, NotificationCategories.Financial, AppNavKeys.Suppliers, true),
         new(NotificationTypes.SupplierCreditOld, NotificationCategories.Financial, AppNavKeys.Suppliers, true),
-        new(NotificationTypes.AccountNegative, NotificationCategories.Financial, AppNavKeys.Accounting, true),
+        new(NotificationTypes.AccountNegative, NotificationCategories.Financial, AppNavKeys.Accounting, false),
         new(NotificationTypes.CashboxNegative, NotificationCategories.Financial, AppNavKeys.Cashbox, true),
         new(NotificationTypes.CashboxNotOpened, NotificationCategories.Financial, AppNavKeys.Cashbox, true),
-        new(NotificationTypes.HandoverPending, NotificationCategories.Financial, AppNavKeys.CashierBoxes, true),
+        new(NotificationTypes.HandoverPending, NotificationCategories.Financial, AppNavKeys.CashierBoxes, false),
         new(NotificationTypes.CashVoucher, NotificationCategories.Financial, AppNavKeys.Cashbox, true),
-        new(NotificationTypes.FinancialTransfer, NotificationCategories.Financial, AppNavKeys.Accounting, true),
+        new(NotificationTypes.FinancialTransfer, NotificationCategories.Financial, AppNavKeys.Accounting, false),
         new(NotificationTypes.CustomerPayment, NotificationCategories.Financial, AppNavKeys.Customers, true),
         new(NotificationTypes.SupplierPayment, NotificationCategories.Financial, AppNavKeys.Suppliers, true),
         new(NotificationTypes.PurchaseReceived, NotificationCategories.Operations, AppNavKeys.Purchases, false),
@@ -115,7 +121,8 @@ public static class NotificationRules
         AccessPolicy.IsActive(user) && AppNavKeys.ResolveFor(user).Contains(AppNavKeys.Notifications);
 
     public static bool CanSee(User? user, NotificationDefinition definition) =>
-        IsGranted(user) && AccessPolicy.CanOpen(user, definition.Screen) && (!definition.AdminOnly || AccessPolicy.IsManager(user));
+        IsGranted(user) && AccessPolicy.CanOpen(user, definition.Screen) && (!definition.AdminOnly || AccessPolicy.IsManager(user)
+            || (definition.Category == NotificationCategories.Financial && AccessPolicy.HasRole(user, UserRoles.Accountant)));
 
     public static IReadOnlyList<string> VisibleTypes(User? user, string? category = null) =>
         All.Where(d => (category is null || d.Category == category) && CanSee(user, d)).Select(d => d.Type).ToList();

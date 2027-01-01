@@ -55,15 +55,15 @@ public sealed partial class PrintLayout : IDisposable
         _measure.TextRenderingHint = TextRenderingHint.AntiAlias;
         _formats = [Format(StringAlignment.Near), Format(StringAlignment.Center), Format(StringAlignment.Far)];
 
-        // A thermal head prints black or nothing: greys come out as scattered dots.
-        Color Pick(Color document, Color report) => Thermal ? Color.Black : sheet.IsReport ? report : document;
-        _ink = new SolidBrush(Pick(AppTheme.TextPrimary, Color.Black));
-        _muted = new SolidBrush(Pick(AppTheme.TextMuted, Color.FromArgb(64, 64, 64)));
-        _accent = new SolidBrush(Pick(AppTheme.PrimaryDark, Color.Black));
-        _tint = new SolidBrush(Thermal || sheet.IsReport ? Color.White : AppTheme.CanvasBg);
-        _hairline = new Pen(Pick(Color.FromArgb(203, 213, 225), Color.FromArgb(160, 160, 160)), Thermal ? 1f : 0.6f);
-        _rule = new Pen(Pick(AppTheme.PrimaryDark, Color.Black), !Thermal && sheet.IsReport ? 1f : 1.6f);
-        _frame = new Pen(Pick(AppTheme.PrimaryDark, Color.Black), Thermal ? 1.8f : 1f);
+        // Every paper is black on white. A thermal head prints black or nothing: greys come out as scattered dots.
+        Color Grey(int level) => Thermal ? Color.Black : Color.FromArgb(level, level, level);
+        _ink = new SolidBrush(Color.Black);
+        _muted = new SolidBrush(Grey(64));
+        _accent = new SolidBrush(Color.Black);
+        _tint = new SolidBrush(Color.White);
+        _hairline = new Pen(Grey(160), Thermal ? 1f : 0.6f);
+        _rule = new Pen(Color.Black, !Thermal && sheet.IsReport ? 1f : 1.6f);
+        _frame = new Pen(Color.Black, Thermal ? 1.8f : 1f);
         _dots = new Pen(Color.Black, 1f) { DashPattern = [1.5f, 3f] };
         _printedAt = $"طُبع في {DateTime.Now:yyyy/MM/dd HH:mm}" +
             (string.IsNullOrWhiteSpace(sheet.Context.PrintedBy) ? "" : $" · {sheet.Context.PrintedBy}");
@@ -161,7 +161,7 @@ public sealed partial class PrintLayout : IDisposable
 
                 PrintNote note => [Note(note)],
                 PrintSignatures signatures => [Signatures(signatures)],
-                PrintTable table => Thermal ? StackedTable(table) : Table(table, pageHeight),
+                PrintTable table => Thermal ? StackedTable(table.Narrow()) : Table(_sheet.Paper == PrintPaper.A5 ? table.Narrow() : table, pageHeight),
                 _ => throw new NotSupportedException(block.GetType().Name)
             };
             foreach (var part in parts)
@@ -203,7 +203,7 @@ public sealed partial class PrintLayout : IDisposable
     private void DrawEmblem(Graphics g, float x, float y, float size)
     {
         using var box = Rounded(x, y, size, size, 6);
-        using var pen = new Pen(AppTheme.PrimaryDark, 1.6f);
+        using var pen = new Pen(Color.Black, 1.6f);
         g.DrawPath(pen, box);
         var arm = size * 0.18f;
         var length = size * 0.56f;

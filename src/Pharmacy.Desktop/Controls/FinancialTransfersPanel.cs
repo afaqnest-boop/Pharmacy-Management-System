@@ -19,8 +19,8 @@ public sealed class FinancialTransfersPanel : UserControl
     private readonly Label _summary = new();
     private readonly KryptonButton _btnNew = new() { Text = "تحويل جديد" };
     private readonly KryptonButton _btnReverse = new() { Text = "عكس التحويل" };
-    private readonly KryptonButton _btnPrint = new() { Text = "طباعة السند" };
-    private readonly KryptonButton _btnPrintLog = new() { Text = "طباعة السجل" };
+    private readonly KryptonButton _btnPrint = new KryptonButton { Text = "طباعة السند" }.AsPrint();
+    private readonly KryptonButton _btnPrintLog = new KryptonButton { Text = "طباعة السجل" }.AsPrint();
     private readonly ToolTip _tips = new();
     private List<FinancialTransfer> _transfers = [];
     private CapturedGridPager _pager = null!;
@@ -54,7 +54,7 @@ public sealed class FinancialTransfersPanel : UserControl
         _btnPrint.Click += (_, _) =>
         {
             if (Selected() is { } transfer)
-                ReceiptPrinter.PrintOrPreview(PrintDocuments.Transfer(transfer, _services.PrintContext), previewOnly: true, FindForm());
+                ReceiptPrinter.Preview(PrintDocuments.Transfer(transfer, _services.PrintContext), FindForm());
         };
 
         _btnPrintLog.Click += (_, _) => ReportExportHelper.PrintLog(this, _grid, _pager, "سجل التحويلات",

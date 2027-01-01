@@ -122,6 +122,26 @@ public sealed class PartyStatementAndAgingTests
     }
 
     [Fact]
+    public void Aging_ShowsTheLastCollection_NotMoneyTakenWhileSelling()
+    {
+        using var fx = new TestDatabaseFixture();
+        var med = Stock(fx);
+        var silent = fx.SaveCustomer(new Customer { Name = "لم يسدد" });
+        var payer = fx.SaveCustomer(new Customer { Name = "سدد" });
+        Sell(fx, med, silent.Id, 2_000, paid: 500, DateTime.Today.AddDays(-10), clientRequestId: "sale-silent");
+        Sell(fx, med, payer.Id, 2_000, paid: 0, DateTime.Today.AddDays(-10));
+        new CustomerAccountService(fx.Customers, fx.Sales).CollectOutstandingDebt(
+            payer.Id, 300, PaymentMethods.Cash, fx.Admin.Id, notes: null, clientRequestId: "pay-now");
+
+        var aging = fx.PartyStatements.GetCustomerAging(DateTime.Today);
+        Assert.Null(Assert.Single(aging.Rows, r => r.CustomerId == silent.Id).LastPaymentAtUtc);
+        Assert.NotNull(Assert.Single(aging.Rows, r => r.CustomerId == payer.Id).LastPaymentAtUtc);
+        // A report for an earlier day does not know the later payment.
+        var earlier = fx.PartyStatements.GetCustomerAging(DateTime.Today.AddDays(-1));
+        Assert.Null(Assert.Single(earlier.Rows, r => r.CustomerId == payer.Id).LastPaymentAtUtc);
+    }
+
+    [Fact]
     public void CollectionLog_ListsLaterCollectionsOnce_AndIgnoresCheckoutAndDuplicateRetry()
     {
         using var fx = new TestDatabaseFixture();

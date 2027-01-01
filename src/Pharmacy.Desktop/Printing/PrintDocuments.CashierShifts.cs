@@ -8,7 +8,7 @@ public static partial class PrintDocuments
     // ── Cashier shifts ──────────────────────────────────────────────────────
 
     public static PrintSheet ShiftOpening(CashierShift shift, PrintContext context) =>
-        Receipt("سند فتح وردية", "رقم الوردية", shift.ShiftNumber, context) with
+        OfficePaper("سند فتح وردية", "رقم الوردية", shift.ShiftNumber, context) with
         {
             Blocks =
             [
@@ -23,7 +23,7 @@ public static partial class PrintDocuments
     {
         var cur = context.Settings.CurrencySymbol;
         var t = shift.Totals;
-        return Receipt("تقرير إغلاق وردية", "رقم الوردية", shift.ShiftNumber, context) with
+        return OfficePaper("تقرير إغلاق وردية", "رقم الوردية", shift.ShiftNumber, context) with
         {
             IsReport = true,
             Banner = shift.IsOpen ? "الوردية ما زالت مفتوحة" : null,
@@ -72,7 +72,7 @@ public static partial class PrintDocuments
     }
 
     public static PrintSheet Handover(CashierShift shift, ShiftHandover voucher, PrintContext context) =>
-        Receipt("سند تسليم وردية", "رقم السند", voucher.VoucherNumber, context) with
+        OfficePaper("سند تسليم وردية", "رقم السند", voucher.VoucherNumber, context) with
         {
             Banner = HandoverStatuses.Label(voucher.Status),
             BannerDetail = voucher.Status == HandoverStatuses.Returned ? voucher.DecisionNotes : null,
@@ -99,7 +99,7 @@ public static partial class PrintDocuments
 
     /// <summary>Proof for the cashier that the manager received the money.</summary>
     public static PrintSheet HandoverApproval(CashierShift shift, ShiftHandover voucher, PrintContext context) =>
-        Receipt("إيصال استلام وردية", "رقم السند", voucher.VoucherNumber, context) with
+        OfficePaper("إيصال استلام وردية", "رقم السند", voucher.VoucherNumber, context) with
         {
             Blocks =
             [

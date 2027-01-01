@@ -62,7 +62,7 @@ public static class ReportExportHelper
     }
 
     public static void PrintTablePreview(ReportTable table, PrintContext context, IWin32Window? owner = null) =>
-        PrintPreviewForm.Show(PrintDocuments.Report(table, context), printerName: null, owner);
+        PrintPreviewForm.Show(PrintDocuments.Report(table, context), owner);
 
     /// <summary>
     /// Totals of the movement columns, added up from the printed rows themselves. Null when a cell is not an amount or

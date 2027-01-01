@@ -7,8 +7,8 @@ namespace Pharmacy.Tests;
 
 public sealed class AccessPolicyTests
 {
-    private static readonly string[] Sensitive = [AppNavKeys.Reports, AppNavKeys.Settings, AppNavKeys.Users];
-    private static readonly string[] AdminOnly = [AppNavKeys.CashierBoxes, AppNavKeys.Accounting, AppNavKeys.Users, AppNavKeys.Settings];
+    private static readonly string[] AdminOnly = [AppNavKeys.Users, AppNavKeys.Settings];
+    private static readonly string[] Grantable = [AppNavKeys.Accounting, AppNavKeys.Reports, AppNavKeys.InventoryReports, AppNavKeys.CashierBoxes];
 
     private static User Of(string role, params string[] tabs) =>
         new() { Role = role, IsActive = true, AllowedTabs = tabs.Length == 0 ? null : AppNavKeys.Serialize(tabs) };
@@ -22,10 +22,9 @@ public sealed class AccessPolicyTests
             var stored = AppNavKeys.Parse(UserRepository.NormalizeAllowedTabs(role, everything));
             foreach (var (key, _) in AppNavKeys.Permissions)
             {
-                var allowed = !AdminOnly.Contains(key)
-                    && (key is not (AppNavKeys.Reports or AppNavKeys.InventoryReports) || role == UserRoles.AssistantManager);
+                var allowed = !AdminOnly.Contains(key);
                 Assert.True(allowed == stored.Contains(key), $"{role} {key}");
-                if (key != AppNavKeys.Notifications)
+                if (key is not (AppNavKeys.Notifications or AppNavKeys.TodaySales))
                     Assert.True(allowed == AccessPolicy.CanOpen(Of(role, key), key), $"{role} opens {key}");
             }
             // The preset of a role holds nothing the role may not have.
@@ -42,17 +41,14 @@ public sealed class AccessPolicyTests
             PharmacyOperation.StockAdjust, PharmacyOperation.InventoryCountManage, PharmacyOperation.PurchaseReturn,
             PharmacyOperation.CashPaymentWrite, PharmacyOperation.CashVoucherReverse, PharmacyOperation.CashReconciliationApprove
         ];
-        PharmacyOperation[] adminOnly =
-        [
-            PharmacyOperation.UserAdmin, PharmacyOperation.SettingsWrite, PharmacyOperation.CashboxOpen, PharmacyOperation.AccountingReports,
-            PharmacyOperation.FinancialAccountsView, PharmacyOperation.FinancialAccountsManage, PharmacyOperation.FinancialAccountsTransfer
-        ];
+        PharmacyOperation[] adminOnly = [PharmacyOperation.UserAdmin, PharmacyOperation.SettingsWrite, PharmacyOperation.CashboxOpen];
         var granted = new Dictionary<string, PharmacyOperation[]>
         {
             [UserRoles.Cashier] = [],
             [UserRoles.DebtCollector] = [],
             [UserRoles.Warehouse] = [PharmacyOperation.StockAdjust, PharmacyOperation.InventoryCountManage],
             [UserRoles.Purchasing] = [PharmacyOperation.PurchaseReturn],
+            [UserRoles.Accountant] = [PharmacyOperation.CashPaymentWrite],
             [UserRoles.AssistantManager] = managers,
             [UserRoles.Admin] = [.. managers, .. adminOnly]
         };
@@ -71,6 +67,80 @@ public sealed class AccessPolicyTests
         Assert.False(OperationAuthorization.IsAllowed(null, PharmacyOperation.SaleCheckout));
         Assert.False(AccessPolicy.SeesStock(Of(UserRoles.Cashier)));
         Assert.True(AccessPolicy.SeesStock(Of(UserRoles.Warehouse)));
+    }
+
+    [Fact]
+    public void GrantableScreens_FollowTheTabAlone_ForEveryRole()
+    {
+        var operations = new Dictionary<PharmacyOperation, string>
+        {
+            [PharmacyOperation.AccountingReports] = AppNavKeys.Accounting, [PharmacyOperation.FinancialAccountsView] = AppNavKeys.Accounting,
+            [PharmacyOperation.FinancialAccountsManage] = AppNavKeys.Accounting, [PharmacyOperation.FinancialAccountsTransfer] = AppNavKeys.Accounting,
+            [PharmacyOperation.CashierBoxesManage] = AppNavKeys.CashierBoxes, [PharmacyOperation.ShiftHandoverApprove] = AppNavKeys.CashierBoxes
+        };
+        foreach (var (role, _) in UserRoles.All)
+        foreach (var key in Grantable)
+        {
+            var user = Of(role, AppNavKeys.Dashboard, key);
+            // One of them never brings another.
+            Assert.All(Grantable, other => Assert.Equal(other == key, AccessPolicy.CanOpen(user, other)));
+            Assert.All(operations, o => Assert.Equal(o.Value == key, OperationAuthorization.IsAllowed(user, o.Key)));
+        }
+    }
+
+    [Fact]
+    public void Accountant_StartsWithTheMoneyScreens_AndNoUsersSettingsOrStockWork()
+    {
+        var accountant = Of(UserRoles.Accountant);
+        foreach (var key in new[] { AppNavKeys.Accounting, AppNavKeys.Reports, AppNavKeys.InventoryReports, AppNavKeys.Cashbox, AppNavKeys.Customers, AppNavKeys.Suppliers, AppNavKeys.SalesLog })
+            Assert.True(AccessPolicy.CanOpen(accountant, key), key);
+        foreach (var key in new[] { AppNavKeys.Pos, AppNavKeys.Users, AppNavKeys.Settings, AppNavKeys.Inventory, AppNavKeys.CashierBoxes, AppNavKeys.Purchases })
+            Assert.False(AccessPolicy.CanOpen(accountant, key), key);
+        Assert.True(AccessPolicy.SeesTodaySales(accountant));
+        Assert.Equal("محاسب", UserRoles.Title(UserRoles.Accountant));
+    }
+
+    [Fact]
+    public void Migration48_GivesNobodyANewScreen_AndRunsOnce()
+    {
+        using var fx = new TestDatabaseFixture();
+        var old = AppNavKeys.Serialize(Grantable);
+        User Make(string name, string role, string tabs)
+        {
+            var user = fx.Users.Create(name, "1234", "موظف", role, allowedTabs: AppNavKeys.Pos, actingUserId: fx.Admin.Id);
+            SetStoredTabs(fx, user.Id, tabs);
+            return user;
+        }
+        var cashier = Make("m-c", UserRoles.Cashier, AppNavKeys.Pos + "," + old);
+        var onlyOld = Make("m-o", UserRoles.Cashier, old);
+        var assistant = Make("m-a", UserRoles.AssistantManager, AppNavKeys.Serialize([AppNavKeys.Reports, AppNavKeys.Accounting]));
+        var admin = Make("m-m", UserRoles.Admin, old);
+        void Rerun(bool again)
+        {
+            using (var conn = fx.Factory.OpenConnection())
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "DELETE FROM SchemaMigrations WHERE Version >= 48;";
+                if (again)
+                    cmd.ExecuteNonQuery();
+            }
+            fx.Initializer.Initialize();
+        }
+        string[] Opens(User user) => Grantable.Where(key => fx.Users.CanOpenScreen(user.Id, key)).ToArray();
+
+        Rerun(again: true);
+        Assert.Empty(Opens(cashier));
+        Assert.True(fx.Users.CanOpenScreen(cashier.Id, AppNavKeys.Pos));
+        Assert.Empty(Opens(onlyOld));
+        Assert.False(fx.Users.CanOpenScreen(onlyOld.Id, AppNavKeys.Pos));
+        // Reports used to bring the inventory reports with them.
+        Assert.Equal([AppNavKeys.Reports, AppNavKeys.InventoryReports], Opens(assistant));
+        Assert.Equal(Grantable, Opens(admin));
+
+        // Granted by the manager afterwards: the next start leaves it alone.
+        SetStoredTabs(fx, cashier.Id, AppNavKeys.Accounting);
+        Rerun(again: false);
+        Assert.Equal([AppNavKeys.Accounting], Opens(cashier));
     }
 
     [Fact]
@@ -109,7 +179,13 @@ public sealed class AccessPolicyTests
     {
         foreach (var (key, _) in AppNavKeys.All)
             Assert.Equal(key, AccessPolicy.RuleFor(key).Key);
-        foreach (var key in Sensitive)
+        foreach (var key in Grantable)
+        {
+            Assert.Null(AccessPolicy.RuleFor(key).RequiredRole);
+            Assert.True(AccessPolicy.RuleFor(key).RequiresDatabaseCheck);
+            Assert.Empty(AccessPolicy.RuleFor(key).AlsoGrantedBy);
+        }
+        foreach (var key in AdminOnly)
         {
             Assert.Equal(UserRoles.Admin, AccessPolicy.RuleFor(key).RequiredRole);
             Assert.True(AccessPolicy.RuleFor(key).RequiresDatabaseCheck);
@@ -146,7 +222,7 @@ public sealed class AccessPolicyTests
 
         Assert.True(AccessPolicy.CanOpen(cashier, AppNavKeys.Pos));
         Assert.True(AccessPolicy.CanOpen(cashier, AppNavKeys.SalesLog));
-        foreach (var key in Sensitive)
+        foreach (var key in AdminOnly)
         {
             Assert.False(AccessPolicy.CanOpen(cashier, key));
             Assert.Throws<UnauthorizedAccessException>(() => AccessPolicy.RequireOpen(cashier, key));
@@ -179,7 +255,7 @@ public sealed class AccessPolicyTests
 
         var stored = AppNavKeys.Parse(cashier.AllowedTabs);
         Assert.Contains(AppNavKeys.Pos, stored);
-        foreach (var key in Sensitive)
+        foreach (var key in AdminOnly)
             Assert.DoesNotContain(key, stored);
         Assert.Equal(AppNavKeys.Pos, UserRepository.NormalizeAllowedTabs(UserRoles.Cashier, AppNavKeys.Serialize([AppNavKeys.Pos, AppNavKeys.Users])));
         Assert.Contains(AppNavKeys.Users, UserRepository.NormalizeAllowedTabs(UserRoles.Admin, AppNavKeys.Serialize([AppNavKeys.Pos, AppNavKeys.Users])));
@@ -193,7 +269,7 @@ public sealed class AccessPolicyTests
             allowedTabs: AppNavKeys.Pos, actingUserId: fx.Admin.Id);
         SetStoredTabs(fx, cashier.Id, AppNavKeys.Serialize([AppNavKeys.Pos, AppNavKeys.Settings, AppNavKeys.Users, AppNavKeys.Reports]));
 
-        foreach (var key in Sensitive)
+        foreach (var key in AdminOnly)
             Assert.False(fx.Users.CanOpenScreen(cashier.Id, key));
         Assert.True(fx.Users.CanOpenScreen(cashier.Id, AppNavKeys.Pos));
 

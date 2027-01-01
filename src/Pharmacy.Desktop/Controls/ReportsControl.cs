@@ -253,7 +253,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
             finally { _pager.ShowPage(); }
         };
 
-        var btnPrint = new KryptonButton { Text = "طباعة التقرير", Margin = new Padding(actionGap, 0, 0, 0) };
+        var btnPrint = new KryptonButton { Text = "طباعة التقرير", Margin = new Padding(actionGap, 0, 0, 0) }.AsPrint();
         AppTheme.StyleSecondaryButton(btnPrint, 10f);
         FitActionButton(btnPrint, actionBtnH);
         btnPrint.Click += (_, _) =>
@@ -1114,6 +1114,7 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                 _gridMain.Columns.Add("D61", "61-90");
                 _gridMain.Columns.Add("D90", "+90");
                 _gridMain.Columns.Add("Total", "الإجمالي");
+                _gridMain.Columns.Add("LastPayment", "آخر دفعة");
                 foreach (var row in aging.Rows)
                 {
                     _gridMain.Rows.Add(
@@ -1124,7 +1125,8 @@ public sealed class ReportsControl : UserControl, IRefreshableScreen
                         Money.Format(row.Days31To60Minor, cur),
                         Money.Format(row.Days61To90Minor, cur),
                         Money.Format(row.Over90Minor, cur),
-                        Money.Format(row.TotalMinor, cur));
+                        Money.Format(row.TotalMinor, cur),
+                        CustomerDebtReportsForm.LastPaymentText(row, aging.AsOfLocalDate));
                 }
                 break;
             }

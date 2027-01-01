@@ -50,7 +50,7 @@ public sealed class PartyStatementPanel : UserControl
 
         var toolbar = PopupStyle.FilterBar(
             start: [PopupStyle.Caption("من"), _dtFrom, PopupStyle.Caption("إلى"), _dtTo, .. currencyFilter, PopupStyle.Button("عرض الكشف", Reload, primary: true)],
-            end: [PopupStyle.Button("طباعة الكشف", Print), PopupStyle.Button("\u202Bتصدير CSV\u202C", Export)]);
+            end: [PopupStyle.PrintButton("طباعة الكشف", Print), PopupStyle.Button("\u202Bتصدير CSV\u202C", Export)]);
 
         _lblSummary = new Label
         {

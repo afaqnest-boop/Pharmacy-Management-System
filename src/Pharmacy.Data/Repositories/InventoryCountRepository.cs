@@ -427,13 +427,16 @@ public sealed class InventoryCountRepository
             upd.CommandText = """
                 UPDATE MedicineBatches
                 SET QuantityRemaining = @Qty, RowVersion = RowVersion + 1, UpdatedAtUtc = @Now
-                WHERE Id = @Id;
+                WHERE Id = @Id
+                RETURNING UnitCostMinor;
                 """;
             upd.Parameters.AddWithValue("@Qty", finalQty);
             upd.Parameters.AddWithValue("@Now", now);
             upd.Parameters.AddWithValue("@Id", line.BatchId);
-            if (upd.ExecuteNonQuery() != 1)
-                throw new InvalidOperationException($"التشغيلة غير موجودة: {line.BatchNumber}");
+            // A purchase received during the count may have changed the cost the line was opened with.
+            line.UnitCostMinor = upd.ExecuteScalar() is long cost
+                ? cost
+                : throw new InvalidOperationException($"التشغيلة غير موجودة: {line.BatchNumber}");
         }
 
         var movement = new StockMovement

@@ -27,6 +27,7 @@ public sealed class CashVoucherForm : KryptonForm
     private readonly KryptonTextBox _description = new();
     private readonly KryptonComboBox _direction = new();
     private readonly KryptonButton _save = new() { Text = "حفظ السند" };
+    private readonly KryptonButton _cancel = new() { Text = "إلغاء" };
     private readonly Panel _body = new();
     private readonly Panel _footer = new();
     private readonly List<(Label Caption, Control Input)> _fields = [];
@@ -152,6 +153,10 @@ public sealed class CashVoucherForm : KryptonForm
         SizeButton(_save, btnH, 140);
         _save.Click += (_, _) => Save();
         _footer.Controls.Add(_save);
+        AppTheme.StyleSecondaryButton(_cancel, 10.5f);
+        SizeButton(_cancel, btnH, 110);
+        _cancel.DialogResult = DialogResult.Cancel;
+        _footer.Controls.Add(_cancel);
         _footer.Resize += (_, _) => LayoutFooter(btnH);
         _footer.Paint += (_, e) =>
         {
@@ -163,6 +168,7 @@ public sealed class CashVoucherForm : KryptonForm
         host.Controls.Add(_body);
         host.Controls.Add(_footer);
         AcceptButton = _save;
+        CancelButton = _cancel;
 
         RefreshAccounts();
         if (financialAccountId is not null)
@@ -175,6 +181,7 @@ public sealed class CashVoucherForm : KryptonForm
         {
             AppTheme.ApplyFormHeader(this, lightChrome: true);
             SizeButton(_save, btnH, 140);
+            SizeButton(_cancel, btnH, 110);
             LayoutBody();
             LayoutFooter(btnH);
             RefreshAccounts();
@@ -322,6 +329,7 @@ public sealed class CashVoucherForm : KryptonForm
         var y = _footer.Padding.Top;
         var right = _footer.ClientSize.Width - _footer.Padding.Right;
         _save.SetBounds(right - _save.Width, y, _save.Width, btnH);
+        _cancel.SetBounds(_save.Left - 12 - _cancel.Width, y, _cancel.Width, btnH);
     }
 
     private static void StyleCaption(Label label, string title)

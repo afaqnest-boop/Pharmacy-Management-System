@@ -54,9 +54,9 @@ public sealed class FreeGoodsTests
         Assert.Equal(Price, Assert.Single(fx.Medicines.GetBatchesForMedicine(med.Id)).UnitCostMinor);
         Assert.False(fx.Purchases.GetById(purchase.Id)!.KeepsFreeGoods);
 
-        // An ordinary batch still keeps its cost when it is topped up at another price.
+        // Topped up at another price, the batch carries the average.
         Receive(fx, supplier.Id, Line(med.Id, 10, 0, price: 2 * Price));
-        Assert.Equal(Price, Assert.Single(fx.Medicines.GetBatchesForMedicine(med.Id)).UnitCostMinor);
+        Assert.Equal(120 * Price / 110, Assert.Single(fx.Medicines.GetBatchesForMedicine(med.Id)).UnitCostMinor);
     }
 
     [Fact]
@@ -259,7 +259,7 @@ public sealed class FreeGoodsTests
         });
         Assert.Equal(2_000, purchase.TotalCostMinor);
         var item = Assert.Single(purchase.Items);
-        Assert.Equal((33, 10, 2_300L / 33), (item.Quantity, item.FreeQuantity, item.UnitCostMinor));
+        Assert.Equal((33, 10, 2_000L / 33), (item.Quantity, item.FreeQuantity, item.UnitCostMinor));
         AssertBooks(fx);
 
         var draft = new PurchaseReceivingService(fx.Purchases).PrepareCorrection(purchase.Id, Catalog(fx));

@@ -464,7 +464,7 @@ public sealed class NotificationUiTests
             foreach (var (type, id) in new[]
                      {
                          (NotificationTypes.LowStock, deleted.Id), (NotificationTypes.ExpiredBatch, "gone"),
-                         (NotificationTypes.CustomerDebtOverdue, customer.Id), (NotificationTypes.CustomerPayment, "gone"),
+                         (NotificationTypes.CustomerDebtOverdue, customer.Id), (NotificationTypes.CustomerPayment, "gone"), (NotificationTypes.CustomerDue, "gone"),
                          (NotificationTypes.SupplierBalanceOverdue, "gone"), (NotificationTypes.SupplierPayment, "gone"),
                          (NotificationTypes.PurchaseReceived, "gone"), (NotificationTypes.PurchaseDue, "gone"),
                          (NotificationTypes.PurchaseReturned, "gone"), (NotificationTypes.CashVoucher, "gone"),

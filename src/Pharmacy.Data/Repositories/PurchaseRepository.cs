@@ -40,7 +40,13 @@ public sealed partial class PurchaseRepository
         var baseItems = invoiceCurrency is null ? request.Items : PurchaseReceivingRules.ToBaseCurrency(request.Items, rate);
 
         // Normalize packaging → base before validation / stock math.
-        var stockCosts = PurchaseReceivingRules.StockCostsOf(baseItems);
+        // The invoice as the supplier wrote it.
+        var invoiceSubtotal = PurchaseReceivingRules.ComputeSubtotal(request.Items);
+        // Also refuses a negative discount or one above the subtotal, before any cost is derived from it.
+        PurchaseReceivingRules.ComputeTotals(invoiceSubtotal, request.DiscountMinor, 0);
+        var subtotal = PurchaseReceivingRules.ComputeSubtotal(baseItems);
+        var discount = invoiceCurrency is null ? request.DiscountMinor : BaseDiscount(invoiceSubtotal, request.DiscountMinor, subtotal, rate);
+        var stockCosts = PurchaseReceivingRules.StockCostsOf(baseItems, discount);
         var normalized = baseItems.Select((i, index) =>
         {
             var factor = i.PackagingFactor < 1 ? 1 : i.PackagingFactor;
@@ -65,10 +71,7 @@ public sealed partial class PurchaseRepository
         PurchaseReceivingRules.ValidateItems(normalized.Select(n =>
             (n.Item.MedicineId, n.Received, n.StockCost, n.BaseSale, n.Item.ExpiryDate)).ToList());
 
-        var subtotal = PurchaseReceivingRules.ComputeSubtotal(baseItems);
-        var costRounding = PurchaseReceivingRules.CostRounding(baseItems);
-        // The invoice as the supplier wrote it.
-        var invoiceSubtotal = PurchaseReceivingRules.ComputeSubtotal(request.Items);
+        var costRounding = PurchaseReceivingRules.CostRounding(baseItems, discount);
         var paidMinor = PurchaseReceivingRules.ResolvePaidAmount(
             request.PaymentMode, invoiceSubtotal, request.DiscountMinor, request.PaidAmountMinor, request.SupplierCreditMinor);
         if (request.SupplierCreditMinor > 0 && string.IsNullOrWhiteSpace(request.SupplierId))
@@ -167,6 +170,7 @@ public sealed partial class PurchaseRepository
 
             var movements = new List<StockMovement>();
             var touchedBatches = new List<MedicineBatch>();
+            long mergedRounding = 0;
             var pricesBefore = new Dictionary<string, MedicinePrices>(StringComparer.Ordinal);
 
             for (var index = 0; index < normalized.Count; index++)
@@ -179,8 +183,9 @@ public sealed partial class PurchaseRepository
                     ? $"B-{DateTime.UtcNow:yyyyMMdd}"
                     : reqItem.BatchNumber.Trim();
 
-                var batch = UpsertBatch(conn, tx, reqItem.MedicineId, batchNumber, reqItem.ExpiryDate.Trim(), norm.Received, norm.StockCost,
-                    withFreeGoods: norm.FreeQty > 0 || norm.StockCost != norm.BasePrice, now);
+                var batch = UpsertBatch(conn, tx, reqItem.MedicineId, batchNumber, reqItem.ExpiryDate.Trim(), norm.Received, norm.StockCost, now,
+                    out var mergeRounding);
+                mergedRounding = checked(mergedRounding + mergeRounding);
                 touchedBatches.Add(batch);
 
                 // Entered unit cost × entered quantity: the invoice keeps its full value even when the cost per حبة rounds down.
@@ -345,7 +350,7 @@ public sealed partial class PurchaseRepository
             UserActivityRepository.Insert(conn, tx, request.RecordedByUserId, UserActivityActions.PurchaseReceived,
                 purchase.InvoiceNumber);
             LogPriceChanges(conn, tx, request.RecordedByUserId, purchase.InvoiceNumber, pricesBefore);
-            AccountingPoster.PostPurchase(conn, tx, purchase, subtotal, costRounding);
+            AccountingPoster.PostPurchase(conn, tx, purchase, checked(costRounding + mergedRounding));
             if (initialPayment is not null)
                 AccountingPoster.PostPurchasePayment(conn, tx, initialPayment);
             if (request.SupplierCreditMinor > 0)
@@ -387,11 +392,12 @@ public sealed partial class PurchaseRepository
     }
 
     /// <summary>Base value of foreign invoice totals. The lines are already converted; the discount and paid part follow them.</summary>
+    private static long BaseDiscount(long invoiceSubtotal, long invoiceDiscount, long baseSubtotal, decimal rate) =>
+        invoiceDiscount == invoiceSubtotal ? baseSubtotal : Math.Min(ExchangeRules.ToBase(invoiceDiscount, rate), baseSubtotal);
+
     private static PurchaseTotals BaseTotals(PurchaseTotals invoice, long baseSubtotal, decimal rate)
     {
-        var discount = invoice.NetTotalMinor == 0
-            ? baseSubtotal
-            : Math.Min(ExchangeRules.ToBase(invoice.DiscountMinor, rate), baseSubtotal);
+        var discount = BaseDiscount(invoice.SubtotalMinor, invoice.DiscountMinor, baseSubtotal, rate);
         var net = baseSubtotal - discount;
         if (net <= 0 && invoice.NetTotalMinor > 0)
             throw new ArgumentException(ExchangeRules.TooSmallMessage);
@@ -1304,8 +1310,8 @@ public sealed partial class PurchaseRepository
     }
 
     /// <summary>
-    /// Adds to a batch. One that still has stock keeps the cost it has, except where free goods are involved: keeping the
-    /// old cost would hide them, so the batch then carries the average of what is left and what came in.
+    /// Adds to a batch. One that still has stock then carries the weighted average of what is left and what came in, so its
+    /// value stays equal to what was paid. <paramref name="roundingMinor"/> is what the average cannot carry.
     /// </summary>
     private static MedicineBatch UpsertBatch(
         SqliteConnection conn,
@@ -1315,9 +1321,26 @@ public sealed partial class PurchaseRepository
         string expiryDate,
         int quantityToAdd,
         long unitCostMinor,
-        bool withFreeGoods,
-        string now)
+        string now,
+        out long roundingMinor)
     {
+        var (unitCost, rounding) = (unitCostMinor, 0L);
+        using (var existing = conn.CreateCommand())
+        {
+            existing.Transaction = tx;
+            existing.CommandText = """
+                SELECT QuantityRemaining, UnitCostMinor FROM MedicineBatches
+                WHERE MedicineId = @MedicineId AND BatchNumber = @BatchNumber AND ExpiryDate = @ExpiryDate;
+                """;
+            existing.Parameters.AddWithValue("@MedicineId", medicineId);
+            existing.Parameters.AddWithValue("@BatchNumber", batchNumber);
+            existing.Parameters.AddWithValue("@ExpiryDate", expiryDate);
+            using var current = existing.ExecuteReader();
+            if (current.Read())
+                (unitCost, rounding) = PurchaseReceivingRules.MergedCost(current.GetInt32(0), current.GetInt64(1), quantityToAdd, unitCostMinor);
+        }
+        roundingMinor = rounding;
+
         using var upsert = conn.CreateCommand();
         upsert.Transaction = tx;
         upsert.CommandText = """
@@ -1330,16 +1353,7 @@ public sealed partial class PurchaseRepository
             )
             ON CONFLICT(MedicineId, BatchNumber, ExpiryDate) DO UPDATE SET
                 QuantityRemaining = MedicineBatches.QuantityRemaining + excluded.QuantityRemaining,
-                UnitCostMinor = CASE
-                    WHEN MedicineBatches.QuantityRemaining <= 0 THEN excluded.UnitCostMinor
-                    WHEN @WithFree = 1 OR EXISTS (
-                        SELECT 1 FROM PurchaseItems pi WHERE pi.BatchId = MedicineBatches.Id AND pi.FreeQuantity > 0)
-                    THEN CAST(ROUND(
-                        (1.0 * MedicineBatches.QuantityRemaining * MedicineBatches.UnitCostMinor
-                            + 1.0 * excluded.QuantityRemaining * excluded.UnitCostMinor)
-                        / (MedicineBatches.QuantityRemaining + excluded.QuantityRemaining)) AS INTEGER)
-                    ELSE MedicineBatches.UnitCostMinor
-                END,
+                UnitCostMinor = excluded.UnitCostMinor,
                 RowVersion = MedicineBatches.RowVersion + 1,
                 UpdatedAtUtc = excluded.UpdatedAtUtc
             RETURNING
@@ -1351,8 +1365,7 @@ public sealed partial class PurchaseRepository
         upsert.Parameters.AddWithValue("@BatchNumber", batchNumber);
         upsert.Parameters.AddWithValue("@ExpiryDate", expiryDate);
         upsert.Parameters.AddWithValue("@Qty", quantityToAdd);
-        upsert.Parameters.AddWithValue("@Cost", unitCostMinor);
-        upsert.Parameters.AddWithValue("@WithFree", withFreeGoods ? 1 : 0);
+        upsert.Parameters.AddWithValue("@Cost", unitCost);
         upsert.Parameters.AddWithValue("@Now", now);
 
         using var r = upsert.ExecuteReader();

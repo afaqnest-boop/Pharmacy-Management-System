@@ -14,7 +14,7 @@ public sealed class SaleReturnDetailForm : KryptonForm
 {
     private readonly Label _lblHeader;
     private readonly KryptonDataGridView _grid;
-    private readonly KryptonButton _btnPrint = new() { Text = "طباعة السند" };
+    private readonly KryptonButton _btnPrint = new KryptonButton { Text = "طباعة السند" }.AsPrint();
     private readonly ReturnReceiptDocument? _receipt;
     private readonly PharmacySettings? _settings;
 
@@ -111,7 +111,7 @@ public sealed class SaleReturnDetailForm : KryptonForm
         _btnPrint.Click += (_, _) =>
         {
             if (_receipt is null || _settings is null) return;
-            ReceiptPrinter.PrintOrPreviewReturn(_receipt, _settings, previewOnly: false, owner: this);
+            ReceiptPrinter.PreviewReturn(_receipt, _settings, owner: this);
         };
         close.DialogResult = DialogResult.Cancel;
         footer.Controls.Add(_btnPrint);

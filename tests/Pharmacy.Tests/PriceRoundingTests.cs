@@ -69,15 +69,15 @@ public sealed class PriceRoundingTests
     [Fact]
     public void PurchaseJournal_BooksTheRoundingToCostOfGoods_AndStaysBalanced()
     {
-        var lines = PostingRules.Purchase(2000, 0, 2000, "s1", costRoundingMinor: 2);
+        var lines = PostingRules.Purchase(2000, "s1", costRoundingMinor: 2);
         Assert.Equal(lines.Sum(l => l.DebitMinor), lines.Sum(l => l.CreditMinor));
         Assert.Equal(1998, lines.Single(l => l.AccountCode == AccountCodes.Inventory).DebitMinor);
         Assert.Equal(2, lines.Single(l => l.AccountCode == AccountCodes.Cogs).DebitMinor);
         Assert.Equal(2000, lines.Single(l => l.AccountCode == AccountCodes.Payables).CreditMinor);
 
         // No rounding: no cost-of-goods line.
-        Assert.DoesNotContain(PostingRules.Purchase(2000, 0, 2000, "s1"), l => l.AccountCode == AccountCodes.Cogs);
-        Assert.ThrowsAny<ArgumentException>(() => PostingRules.Purchase(2000, 0, 2000, "s1", costRoundingMinor: -1));
+        Assert.DoesNotContain(PostingRules.Purchase(2000, "s1"), l => l.AccountCode == AccountCodes.Cogs);
+        Assert.ThrowsAny<ArgumentException>(() => PostingRules.Purchase(2000, "s1", costRoundingMinor: -1));
     }
 
     [Fact]

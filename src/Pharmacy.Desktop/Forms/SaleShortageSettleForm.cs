@@ -100,6 +100,7 @@ public sealed class SaleShortageSettleForm : KryptonForm
         host.Controls.Add(_body);
         host.Controls.Add(_footer);
         CancelButton = _btnCancel;
+        AcceptButton = _btnSave;
 
         if (HasBatches)
             _cmbBatch.SelectedIndex = 0;

@@ -102,7 +102,8 @@ public static class AccountingPoster
         long netMinor,
         long cogsMinor,
         string userId,
-        string occurredAtUtc)
+        string occurredAtUtc,
+        long costRoundingMinor = 0)
     {
         var originalId = LedgerWriter.FindEntryId(conn, tx, JournalSourceTypes.Sale, saleId, JournalPurposes.Post);
         List<JournalLineDraft> lines;
@@ -126,11 +127,16 @@ public static class AccountingPoster
             ResponsibleUserId = userId,
             EntryDateUtc = occurredAtUtc,
             ReversesEntryId = reverses,
-            Lines = lines
+            Lines = WithCostRounding(lines, costRoundingMinor)
         });
     }
 
-    public static void PostSaleReturn(SqliteConnection conn, SqliteTransaction tx, SaleReturnRecord record, string? customerId)
+    /// <summary>Restocked units averaged into a batch: what the cost per حبة cannot carry leaves the stock value.</summary>
+    private static List<JournalLineDraft> WithCostRounding(List<JournalLineDraft> lines, long costRoundingMinor) =>
+        costRoundingMinor == 0 ? lines : [.. lines, .. PostingRules.ShortageCostDifference(costRoundingMinor)];
+
+    public static void PostSaleReturn(
+        SqliteConnection conn, SqliteTransaction tx, SaleReturnRecord record, string? customerId, long costRoundingMinor = 0)
     {
         long cogsReversed = 0;
         foreach (var item in record.Items)
@@ -149,21 +155,22 @@ public static class AccountingPoster
             Description = "مرتجع بيع " + record.ReturnNumber,
             ResponsibleUserId = record.RecordedByUserId,
             EntryDateUtc = record.ReturnDateUtc,
-            Lines = WithRefund(PostingRules.SaleReturn(
+            Lines = WithCostRounding(WithRefund(PostingRules.SaleReturn(
                 record.MerchandiseValueMinor,
                 record.DebtCancelledMinor,
                 record.RefundMinor,
                 record.RefundMethod,
                 cogsReversed,
                 customerId,
-                moneyCode), moneyCode, record.RefundForeignMinor)
+                moneyCode), moneyCode, record.RefundForeignMinor), costRoundingMinor)
         });
     }
 
     public static void PostQuickSaleReturn(
         SqliteConnection conn,
         SqliteTransaction tx,
-        QuickSaleReturnRecord record)
+        QuickSaleReturnRecord record,
+        long costRoundingMinor = 0)
     {
         long cogsReversed = 0;
         foreach (var item in record.Items)
@@ -182,18 +189,18 @@ public static class AccountingPoster
             Description = "مرتجع سريع " + record.ReturnNumber,
             ResponsibleUserId = record.RecordedByUserId,
             EntryDateUtc = record.ReturnDateUtc,
-            Lines = WithRefund(PostingRules.QuickSaleReturn(
+            Lines = WithCostRounding(WithRefund(PostingRules.QuickSaleReturn(
                 record.MerchandiseValueMinor,
                 record.DebtCancelledMinor,
                 record.RefundMinor,
                 record.RefundMethod,
                 cogsReversed,
                 record.CustomerId,
-                moneyCode), moneyCode, record.RefundForeignMinor)
+                moneyCode), moneyCode, record.RefundForeignMinor), costRoundingMinor)
         });
     }
 
-    public static void PostPurchase(SqliteConnection conn, SqliteTransaction tx, Purchase purchase, long subtotalMinor, long costRoundingMinor = 0)
+    public static void PostPurchase(SqliteConnection conn, SqliteTransaction tx, Purchase purchase, long costRoundingMinor = 0)
     {
         LedgerWriter.Post(conn, tx, new JournalEntryDraft
         {
@@ -202,7 +209,7 @@ public static class AccountingPoster
             Description = "فاتورة مشتريات " + purchase.InvoiceNumber,
             ResponsibleUserId = purchase.RecordedByUserId,
             EntryDateUtc = purchase.PurchaseDateUtc,
-            Lines = PostingRules.Purchase(subtotalMinor, purchase.DiscountMinor, purchase.TotalCostMinor, purchase.SupplierId, costRoundingMinor)
+            Lines = PostingRules.Purchase(purchase.TotalCostMinor, purchase.SupplierId, costRoundingMinor)
         });
     }
 

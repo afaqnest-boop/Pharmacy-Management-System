@@ -91,6 +91,7 @@ public sealed class SaleRatesForm : KryptonForm
         host.Controls.Add(body);
         host.Controls.Add(footer);
         CancelButton = cancel;
+        AcceptButton = save;
         ClientSize = new Size(560, Math.Min(640, 400 + _rows.Count * 62));
         Shown += (_, _) => AppTheme.ApplyFormHeader(this, lightChrome: true);
     }

@@ -298,9 +298,9 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         itemGrid.SetColumnSpan(batchCell, 2);
         itemGrid.Controls.Add(FieldCell("تاريخ الصلاحية", _dtExpiry), 5, 0);
         itemGrid.Controls.Add(FieldCell("العبوة", _cmbPackUnit), 0, 1);
-        itemGrid.Controls.Add(FieldCell("الكمية المشتراة", _numQty), 1, 1);
+        itemGrid.Controls.Add(FieldCell("كمية الشراء", _numQty), 1, 1);
         itemGrid.Controls.Add(FieldCell("الكمية المركّبة", _btnComposite), 2, 1);
-        itemGrid.Controls.Add(FieldCell("الكمية المجانية", _numFree), 3, 1);
+        itemGrid.Controls.Add(FieldCell("كمية مجانية", _numFree), 3, 1);
         itemGrid.Controls.Add(CurrencyCell("تكلفة الوحدة", _numUnitCost), 4, 1);
         var salePriceCell = FieldCell("سعر البيع", _numSalePrice);
         _lblSalePrice = salePriceCell.Controls.OfType<Label>().First();
@@ -879,6 +879,9 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         RenderDraft();
     }
 
+    /// <summary>An invoice is being entered, and reading the lists again would clear its fields.</summary>
+    public bool EntryOpen => _tabs.SelectedPage == 0;
+
     public void ShowTab(int index) => _tabs.SelectPage(index);
 
     public void OpenPurchase(string purchaseId) => OpenPurchase(purchaseId, mark: false);
@@ -1081,7 +1084,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
 
         if (EntryPurchasedBase() == 0 && EntryFreeBase() == 0)
         {
-            AppTheme.ShowRtlMessage(this, "أدخل الكمية المشتراة أو الكمية المجانية.", "تنبيه",
+            AppTheme.ShowRtlMessage(this, "أدخل كمية الشراء أو كمية مجانية.", "تنبيه",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             _numQty.Focus();
             return;
@@ -1290,7 +1293,7 @@ public sealed partial class PurchasesControl : UserControl, IRefreshableScreen
         _compositeBaseQty = 0;
         _btnComposite.Values.Text = CompositePickText;
         _compositeTip.SetToolTip(_btnComposite,
-            "\u200Fأدخل كمية من أكثر من وحدة، مثل 2 كرتون + 3 باكت. عند تحديدها تُعتمد بدل حقل «الكمية المشتراة».");
+            "\u200Fأدخل كمية من أكثر من وحدة، مثل 2 كرتون + 3 باكت. عند تحديدها تُعتمد بدل حقل «كمية الشراء».");
         _numQty.Enabled = true;
         UpdateEntryStatus();
     }

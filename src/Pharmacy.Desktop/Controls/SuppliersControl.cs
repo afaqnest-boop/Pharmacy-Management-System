@@ -32,11 +32,10 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
         Dock = DockStyle.Fill;
         BackColor = AppTheme.CanvasBg;
         RightToLeft = RightToLeft.No;
-        Padding = new Padding(16);
+        Padding = new Padding(16, 10, 16, 10);
 
         const int actionBtnH = 40;
         const int actionGap = 10;
-        var actionsTitleH = AppTheme.CaptionHeight(10.5f);
 
         // —— KPI row ——
         var kpiRow = new TableLayoutPanel
@@ -48,18 +47,19 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
             Padding = new Padding(0, 0, 0, 0),
             RightToLeft = RightToLeft.Yes
         };
-        for (var i = 0; i < 3; i++)
-            kpiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+        // The amount needs more room than the two counts.
+        foreach (var share in new[] { 27f, 31f, 42f })
+            kpiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, share));
 
-        var (card1, v1, _) = AppTheme.CreateKpiCard("إجمالي الموردين", "0", "مسجّلون في النظام", AppTheme.Primary);
-        var (card2, v2, _) = AppTheme.CreateKpiCard("موردون لديهم مستحقات", "0", "أرصدة غير مسددة", AppTheme.Warning);
-        var (card3, v3, _) = AppTheme.CreateKpiCard("إجمالي المستحقات", "0", "مجموع الأرصدة للموردين", AppTheme.Danger);
+        var (card1, v1) = AppTheme.CreateKpiStrip("الموردون");
+        var (card2, v2) = AppTheme.CreateKpiStrip("لهم مستحقات");
+        var (card3, v3) = AppTheme.CreateKpiStrip("إجمالي المستحقات");
         _kpiTotalVal = v1;
         _kpiDebtorsVal = v2;
         _kpiDebtVal = v3;
         PolishKpiLabels(card1, card2, card3);
 
-        kpiRow.Height = card1.Height + 8;
+        kpiRow.Height = card1.Height;
         card1.Dock = DockStyle.Fill;
         card1.Margin = new Padding(0, 0, 8, 0);
         card2.Dock = DockStyle.Fill;
@@ -74,20 +74,7 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
         var toolbar = AppTheme.CreateCardPanel(new Padding(14, 10, 14, 12));
         toolbar.Dock = DockStyle.Top;
         toolbar.RightToLeft = RightToLeft.No;
-        toolbar.Margin = new Padding(0, 12, 0, 0);
-
-        var actionsTitle = new Label
-        {
-            Text = "\u200Fالإجراءات",
-            Font = AppTheme.FontBold(10.5f),
-            ForeColor = AppTheme.TextMuted,
-            Dock = DockStyle.Top,
-            Height = actionsTitleH,
-            TextAlign = ContentAlignment.MiddleRight,
-            RightToLeft = RightToLeft.No,
-            AutoEllipsis = false,
-            BackColor = Color.White
-        };
+        toolbar.Margin = Padding.Empty;
 
         var btnMargin = new Padding(actionGap, 0, 0, 0);
 
@@ -145,7 +132,7 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
         FitActionButton(btnExport, actionBtnH);
         btnExport.Click += (_, _) => ExportCurrentList();
 
-        var btnPrint = new KryptonButton { Text = "طباعة", Margin = btnMargin };
+        var btnPrint = new KryptonButton { Text = "طباعة", Margin = btnMargin }.AsPrint();
         AppTheme.StyleSecondaryButton(btnPrint, 10f);
         FitActionButton(btnPrint, actionBtnH);
         btnPrint.Click += (_, _) => PrintCurrentList();
@@ -177,7 +164,10 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
 
         _txtSearch = new KryptonTextBox { Dock = DockStyle.Fill };
         AppTheme.StyleTextBox(_txtSearch);
+        AppShortcuts.MarkSearch(_txtSearch);
         _txtSearch.RightToLeft = RightToLeft.Yes;
+        _txtSearch.CueHint.CueHintText = "بحث بالاسم أو الهاتف أو رمز المورد";
+        _txtSearch.AccessibleName = "بحث بالاسم أو الهاتف أو رمز المورد";
         _txtSearch.TextChanged += (_, _) => RefreshData();
         _txtSearch.Height = AppTheme.InputHeight();
 
@@ -185,27 +175,27 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
         var searchHost = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            ColumnCount = 2,
-            RowCount = 2,
-            Height = AppTheme.CaptionHeight(10f) + AppTheme.InputHeight() + 10,
+            ColumnCount = 3,
+            RowCount = 1,
+            Height = AppTheme.InputHeight() + 10,
             BackColor = Color.White,
             RightToLeft = RightToLeft.Yes,
             Padding = new Padding(0, 4, 0, 0)
         };
-        searchHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
-        searchHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
-        searchHost.RowStyles.Add(new RowStyle(SizeType.Absolute, AppTheme.CaptionHeight(10f)));
+        var sortCaption = MakeFilterCaption("فرز حسب");
+        sortCaption.UseCompatibleTextRendering = false;
+        searchHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
+        searchHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, TextRenderer.MeasureText(sortCaption.Text, sortCaption.Font).Width + 44));
+        searchHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
         searchHost.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        searchHost.Controls.Add(MakeFilterCaption("بحث بالاسم أو الهاتف أو رمز المورد"), 0, 0);
-        searchHost.Controls.Add(MakeFilterCaption("فرز حسب"), 1, 0);
-        searchHost.Controls.Add(_txtSearch, 0, 1);
+        searchHost.Controls.Add(_txtSearch, 0, 0);
+        searchHost.Controls.Add(sortCaption, 1, 0);
         _txtSearch.Margin = new Padding(0, 0, 8, 0);
 
         // Dock.Top stack: last added = top
         toolbar.Controls.Add(searchHost);
         toolbar.Controls.Add(buttonsRow);
-        toolbar.Controls.Add(actionsTitle);
-        toolbar.Height = actionsTitle.Height + buttonsRow.Height + searchHost.Height + toolbar.Padding.Vertical + 4;
+        toolbar.Height = buttonsRow.Height + searchHost.Height + toolbar.Padding.Vertical + 4;
 
         // —— Grid ——
         var gridCard = AppTheme.CreateCardPanel(new Padding(12));
@@ -236,7 +226,7 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
         _sorter = new GridSorter<Supplier>(_grid, SortOptions.Suppliers, RefreshData);
         _sorter.Combo.Dock = DockStyle.Fill;
         _sorter.Combo.Margin = Padding.Empty;
-        searchHost.Controls.Add(_sorter.Combo, 1, 1);
+        searchHost.Controls.Add(_sorter.Combo, 2, 0);
 
         _grid.SelectionChanged += (_, _) => UpdateActionButtons();
         _grid.CellDoubleClick += (_, _) =>
@@ -251,9 +241,9 @@ public sealed class SuppliersControl : UserControl, IRefreshableScreen
         _pager.PageChanged += (_, _) => ReselectSupplier();
 
         Controls.Add(gridCard);
-        Controls.Add(new Panel { Dock = DockStyle.Top, Height = 12, BackColor = AppTheme.CanvasBg });
+        Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8, BackColor = AppTheme.CanvasBg });
         Controls.Add(toolbar);
-        Controls.Add(new Panel { Dock = DockStyle.Top, Height = 12, BackColor = AppTheme.CanvasBg });
+        Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8, BackColor = AppTheme.CanvasBg });
         Controls.Add(kpiRow);
         GridPageScrollHost.Wrap(this, null, _grid);
     }

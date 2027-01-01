@@ -28,7 +28,7 @@ public sealed class FinancialAccountsPanel : UserControl
     private readonly KryptonButton _btnToggle = new() { Text = StopText };
     private readonly KryptonButton _btnTransfer = new() { Text = "تحويل بين الحسابات" };
     private readonly KryptonButton _btnRates = new() { Text = "أسعار الصرف" };
-    private readonly KryptonButton _btnPrintHistory = new() { Text = "طباعة الكشف" };
+    private readonly KryptonButton _btnPrintHistory = new KryptonButton { Text = "طباعة الكشف" }.AsPrint();
     private readonly KryptonCheckBox _chkInactive = new() { Text = "إظهار الموقوفة" };
     private readonly ToolTip _tips = new();
     private List<FinancialAccount> _accounts = [];

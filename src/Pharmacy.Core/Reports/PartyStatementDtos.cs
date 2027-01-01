@@ -55,6 +55,8 @@ public sealed class CustomerAgingRow
     public long Days31To60Minor { get; set; }
     public long Days61To90Minor { get; set; }
     public long Over90Minor { get; set; }
+    /// <summary>Last debt collection up to the report day. Money taken while selling does not count, as in the collection log.</summary>
+    public string? LastPaymentAtUtc { get; set; }
     public long TotalMinor => CurrentMinor + Days31To60Minor + Days61To90Minor + Over90Minor;
 }
 

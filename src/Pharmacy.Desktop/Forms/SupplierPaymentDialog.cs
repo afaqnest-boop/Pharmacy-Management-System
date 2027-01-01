@@ -137,7 +137,7 @@ public sealed class SupplierPaymentDialog : KryptonForm
         _lblResult.ForeColor = AppTheme.PrimaryDark;
         StyleFieldLabel(_lblMethod, "\u200Fطريقة الدفع");
         StyleFieldLabel(_lblAccount, "\u200Fالحساب المالي");
-        StyleFieldLabel(_lblNotes, "\u200Fمرجع / ملاحظات (اختياري)");
+        StyleFieldLabel(_lblNotes, PopupStyle.Rtl("مرجع / ملاحظات (اختياري)"));
 
         _numAmount.DecimalPlaces = 2;
         var due = Money.ToDecimal(purchase.NativeRemainingMinor);

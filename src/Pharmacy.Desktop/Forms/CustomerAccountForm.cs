@@ -19,7 +19,7 @@ public sealed class CustomerAccountForm : KryptonForm
     private readonly KryptonDataGridView _gridOutstanding;
     private readonly KryptonDataGridView _gridPayments;
     private readonly KryptonButton _btnPay = new() { Text = "تسجيل دفعة على الفاتورة المحددة" };
-    private readonly KryptonButton _btnPrintPayment = new() { Text = "طباعة سند الدفعة المحددة", Visible = false };
+    private readonly KryptonButton _btnPrintPayment = new KryptonButton { Text = "طباعة سند الدفعة المحددة", Visible = false }.AsPrint();
     private readonly KryptonButton _btnClose = new() { Text = "إغلاق" };
     private readonly Panel _payBar = new();
     private readonly Panel _footer = new();
@@ -80,6 +80,7 @@ public sealed class CustomerAccountForm : KryptonForm
         _gridOutstanding.Columns.Add("Total", "الإجمالي");
         _gridOutstanding.Columns.Add("Paid", "المدفوع");
         _gridOutstanding.Columns.Add("Remain", "المتبقي");
+        _gridOutstanding.Columns.Add("Due", "موعد السداد");
         _gridOutstanding.Columns.Add("Status", "حالة الدفع");
 
         var outstandingHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(8, 8, 8, 0), RightToLeft = RightToLeft.No };
@@ -92,7 +93,7 @@ public sealed class CustomerAccountForm : KryptonForm
         FitActionButton(_btnPay, 40, minWidth: 260);
         _btnPay.Click += (_, _) => CollectPayment();
         _payBar.Controls.Add(_btnPay);
-        _btnPrintOutstanding = PopupStyle.Button("طباعة المستحقات", () => PrintLog(_gridOutstanding, _outstandingPager, "الفواتير المستحقة", null));
+        _btnPrintOutstanding = PopupStyle.PrintButton("طباعة المستحقات", () => PrintLog(_gridOutstanding, _outstandingPager, "الفواتير المستحقة", null));
         _btnPrintOutstanding.Size = new Size(TextRenderer.MeasureText(_btnPrintOutstanding.Text, AppTheme.FontBold(10.5f)).Width + 44, 40);
         _payBar.Controls.Add(_btnPrintOutstanding);
         _payBar.Resize += (_, _) =>
@@ -118,11 +119,11 @@ public sealed class CustomerAccountForm : KryptonForm
         _salesPager = CapturedGridPager.Attach(salesHost, _gridSales, hideWhenSinglePage: true);
         var paymentsHost = WrapGrid(_gridPayments);
         _paymentsPager = CapturedGridPager.Attach(paymentsHost, _gridPayments, hideWhenSinglePage: true);
-        _btnPrintInvoices = PopupStyle.Button("طباعة السجل", () => PrintLog(_gridSales, _salesPager, "سجل المبيعات", _invoicesPeriod));
+        _btnPrintInvoices = PopupStyle.PrintButton("طباعة السجل", () => PrintLog(_gridSales, _salesPager, "سجل المبيعات", _invoicesPeriod));
         _invoicesPeriod = new DateRangeFilter("الكل", _btnPrintInvoices);
         _invoicesPeriod.RangeChanged += (_, _) => ShowInvoices();
         salesHost.Controls.Add(_invoicesPeriod);
-        _btnPrintPayments = PopupStyle.Button("طباعة السجل", () => PrintLog(_gridPayments, _paymentsPager, "سجل الدفعات", _paymentsPeriod));
+        _btnPrintPayments = PopupStyle.PrintButton("طباعة السجل", () => PrintLog(_gridPayments, _paymentsPager, "سجل الدفعات", _paymentsPeriod));
         _paymentsPeriod = new DateRangeFilter("الكل", _btnPrintPayments);
         _paymentsPeriod.RangeChanged += (_, _) => ShowPayments();
         paymentsHost.Controls.Add(_paymentsPeriod);
@@ -154,6 +155,7 @@ public sealed class CustomerAccountForm : KryptonForm
         AppTheme.StyleSecondaryButton(_btnClose, 10f);
         FitActionButton(_btnClose, btnH, minWidth: 110);
         _btnClose.Click += (_, _) => Close();
+        CancelButton = _btnClose;
         AppTheme.StyleSecondaryButton(_btnPrintPayment, 10f);
         FitActionButton(_btnPrintPayment, btnH, minWidth: 220);
         _btnPrintPayment.Click += (_, _) => PrintSelectedPayment();
@@ -280,6 +282,7 @@ public sealed class CustomerAccountForm : KryptonForm
                 Money.Format(openingDebt.AmountMinor, cur),
                 Money.Format(openingDebt.PaidAmountMinor, cur),
                 Money.Format(openingDebt.RemainingMinor, cur),
+                "—",
                 SalePaymentRules.DescribePaymentStatus(openingDebt.PaymentStatus));
             _gridOutstanding.Rows[^1].Tag = "opening";
         }
@@ -292,6 +295,7 @@ public sealed class CustomerAccountForm : KryptonForm
                 Money.Format(s.NetTotalMinor, cur),
                 Money.Format(s.PaidAmountMinor, cur),
                 Money.Format(s.CollectibleRemainingMinor, cur),
+                s.DueDate?.Replace('-', '/') ?? "—",
                 SalePaymentRules.DescribePaymentStatus(s.PaymentStatus));
             _gridOutstanding.Rows[^1].Tag = "sale";
         }
@@ -387,7 +391,7 @@ public sealed class CustomerAccountForm : KryptonForm
             return;
         payment.CustomerName ??= _account.Customer.Name;
         payment.CustomerCode ??= _account.Customer.Code;
-        ReceiptPrinter.PrintOrPreview(PrintDocuments.CustomerPayment(payment, _services.PrintContext), previewOnly: true, this);
+        ReceiptPrinter.Preview(PrintDocuments.CustomerPayment(payment, _services.PrintContext), this);
     }
 
     private void CollectPayment()

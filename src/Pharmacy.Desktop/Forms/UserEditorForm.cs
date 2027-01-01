@@ -296,8 +296,9 @@ public sealed class UserEditorForm : KryptonForm
             AppTheme.StyleCheck(check, 10.5f);
             var lbl = new Label
             {
-                Text = "\u200F" + title + (AccessPolicy.RuleFor(key) is { RequiredRole: not null } rule ? rule.AssistantToo ? " (للمدير والمدير الثانوي)" : " (للمدير فقط)"
-                    : key == AppNavKeys.Notifications ? " (حسب التبويبات الممنوحة)" : ""),
+                Text = "\u200F" + title + (AccessPolicy.RuleFor(key) .RequiredRole is not null ? " (للمدير فقط)"
+                    : key == AppNavKeys.Notifications ? " (حسب التبويبات الممنوحة)"
+                    : key == AppNavKeys.TodaySales ? " (مع سجل المبيعات أو نقطة البيع)" : ""),
                 Font = AppTheme.FontRegular(10.5f),
                 ForeColor = AppTheme.TextPrimary,
                 Dock = DockStyle.Fill,

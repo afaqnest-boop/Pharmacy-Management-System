@@ -189,7 +189,10 @@ public sealed class PurchasePaymentDecisionForm : KryptonForm
         _btnDebt.Text = credit == 0 ? "تسجيل المبلغ كدين للمورد" : "تسجيل الباقي كدين للمورد";
         _btnPartial.Text = PopupStyle.Rtl($"دفع جزئي بالمبلغ المدخل ({Money.FormatPlain(_manualPaidMinor, _currency)})");
 
+        // Nothing is left to owe or to pay in part.
         var paidByCredit = credit > 0 && left == 0;
+        _btnDebt.Visible = _btnPartial.Visible = _chkDue.Visible = !paidByCredit;
+        _dtDue.Visible = _chkDue.Checked && !paidByCredit;
         _btnDebt.Enabled = left > 0 && _hasSupplier;
         Note(_lblDebtNote, _netMinor <= 0 ? "صافي الفاتورة صفر — لا يوجد مبلغ لتسجيله كدين."
             : !_hasSupplier ? DebtNeedsSupplierMessage : null);

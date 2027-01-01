@@ -76,7 +76,7 @@ public sealed class PurchaseReceivingTests
     }
 
     [Fact]
-    public void Receive_ExistingBatch_AddsQuantity_PreservesUnitCostWhileStockRemains()
+    public void Receive_ExistingBatch_AddsQuantity_AveragesUnitCostWhileStockRemains()
     {
         var (fx, admin, supplier, medicine, service) = Arrange();
         using (fx)
@@ -99,7 +99,7 @@ public sealed class PurchaseReceivingTests
             var batches = fx.Medicines.GetBatchesForMedicine(medicine.Id);
             Assert.Single(batches);
             Assert.Equal(15, batches[0].QuantityRemaining);
-            Assert.Equal(1000, batches[0].UnitCostMinor);
+            Assert.Equal(1100, batches[0].UnitCostMinor);
         }
     }
 

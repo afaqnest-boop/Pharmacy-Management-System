@@ -169,6 +169,25 @@ public sealed class PartyStatementRepository
                 AddAging(rows, reader.GetString(0), reader.GetString(1), reader.GetInt64(2), asOf);
         }
 
+        using (var last = conn.CreateCommand())
+        {
+            last.CommandText = """
+                SELECT CustomerId, MAX(PaidAtUtc)
+                FROM SalePayments
+                WHERE CustomerId IS NOT NULL AND PaidAtUtc < @AsOf
+                  AND IFNULL(ClientRequestId, '') NOT LIKE 'sale-init:%'
+                  AND IFNULL(Notes, '') NOT LIKE 'دفعة عند البيع%'
+                GROUP BY CustomerId;
+                """;
+            last.Parameters.AddWithValue("@AsOf", asOfExclusive);
+            using var reader = last.ExecuteReader();
+            while (reader.Read())
+            {
+                if (rows.TryGetValue(reader.GetString(0), out var row))
+                    row.LastPaymentAtUtc = reader.GetString(1);
+            }
+        }
+
         var report = new CustomerAgingReport { AsOfLocalDate = asOf };
         foreach (var row in rows.Values.Where(r => r.TotalMinor > 0).OrderBy(r => r.CustomerName, StringComparer.OrdinalIgnoreCase))
         {

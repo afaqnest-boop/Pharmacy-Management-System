@@ -21,6 +21,10 @@ public sealed class PharmacyTabHost : UserControl
     /// <summary>Return false from the callback to keep the current page.</summary>
     public void SetBeforeSelect(Func<int, int, bool> guard) => _beforeSelect = guard;
 
+    public int SelectedPage => _selected;
+    public int PageCount => _pages.Count;
+    public event EventHandler? PageSelected;
+
     public PharmacyTabHost(bool emphasized = false)
     {
         _emphasized = emphasized;
@@ -189,6 +193,7 @@ public sealed class PharmacyTabHost : UserControl
             if (active)
                 page.BringToFront();
         }
+        PageSelected?.Invoke(this, EventArgs.Empty);
     }
 
     private void PaintTab(KryptonButton button, bool active)

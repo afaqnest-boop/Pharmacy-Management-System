@@ -5,6 +5,8 @@ namespace Pharmacy.Core.Security;
 public enum PharmacyOperation
 {
     SaleCheckout,
+    /// <summary>Give, or approve for a cashier, a discount above the limit in the settings.</summary>
+    SaleDiscountApprove,
     SaleVoid,
     SaleReturn,
     QuickSaleReturn,
@@ -68,9 +70,11 @@ public static class OperationAuthorization
         var manager = AccessPolicy.IsManager(user);
         var warehouse = AccessPolicy.HasRole(user, UserRoles.Warehouse);
         var purchasing = AccessPolicy.HasRole(user, UserRoles.Purchasing);
+        var accountant = AccessPolicy.HasRole(user, UserRoles.Accountant);
         return operation switch
         {
             PharmacyOperation.SaleCheckout => tabs.Contains(AppNavKeys.Pos),
+            PharmacyOperation.SaleDiscountApprove => manager,
             PharmacyOperation.SaleVoid => manager,
             PharmacyOperation.SaleReturn => manager,
             PharmacyOperation.QuickSaleReturn => manager,
@@ -92,15 +96,15 @@ public static class OperationAuthorization
                 || tabs.Contains(AppNavKeys.Inventory),
             PharmacyOperation.CashboxView => tabs.Contains(AppNavKeys.Cashbox) && !user.UsesCashierBoxes,
             PharmacyOperation.CashReceiptWrite => tabs.Contains(AppNavKeys.Cashbox) && !user.UsesCashierBoxes,
-            PharmacyOperation.CashPaymentWrite => manager && tabs.Contains(AppNavKeys.Cashbox),
+            PharmacyOperation.CashPaymentWrite => (manager || accountant) && tabs.Contains(AppNavKeys.Cashbox),
             PharmacyOperation.CashVoucherReverse => manager && tabs.Contains(AppNavKeys.Cashbox),
             PharmacyOperation.CashCountWrite => tabs.Contains(AppNavKeys.Cashbox) && !user.UsesCashierBoxes,
             PharmacyOperation.CashReconciliationApprove => manager && tabs.Contains(AppNavKeys.Cashbox),
             PharmacyOperation.CashboxOpen => admin,
-            PharmacyOperation.AccountingReports => admin && tabs.Contains(AppNavKeys.Accounting),
-            PharmacyOperation.FinancialAccountsView => admin && tabs.Contains(AppNavKeys.Accounting),
-            PharmacyOperation.FinancialAccountsManage => admin && tabs.Contains(AppNavKeys.Accounting),
-            PharmacyOperation.FinancialAccountsTransfer => admin && tabs.Contains(AppNavKeys.Accounting),
+            PharmacyOperation.AccountingReports => tabs.Contains(AppNavKeys.Accounting),
+            PharmacyOperation.FinancialAccountsView => tabs.Contains(AppNavKeys.Accounting),
+            PharmacyOperation.FinancialAccountsManage => tabs.Contains(AppNavKeys.Accounting),
+            PharmacyOperation.FinancialAccountsTransfer => tabs.Contains(AppNavKeys.Accounting),
             PharmacyOperation.FinancialAccountsSelect =>
                 IsAllowed(user, PharmacyOperation.SaleCheckout)
                 || IsAllowed(user, PharmacyOperation.CustomerWrite)
@@ -113,8 +117,8 @@ public static class OperationAuthorization
                 || IsAllowed(user, PharmacyOperation.PurchaseReturn)
                 || IsAllowed(user, PharmacyOperation.CashPaymentWrite),
             PharmacyOperation.CashierShiftUse => user.UsesCashierBoxes,
-            PharmacyOperation.CashierBoxesManage => admin && tabs.Contains(AppNavKeys.CashierBoxes),
-            PharmacyOperation.ShiftHandoverApprove => admin && tabs.Contains(AppNavKeys.CashierBoxes),
+            PharmacyOperation.CashierBoxesManage => tabs.Contains(AppNavKeys.CashierBoxes),
+            PharmacyOperation.ShiftHandoverApprove => tabs.Contains(AppNavKeys.CashierBoxes),
             _ => false
         };
     }
